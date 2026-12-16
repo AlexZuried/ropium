@@ -21,15 +21,13 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_animation",
     "png",
     "jpeg",
-    "tonemapping_luts",
-    "zstd_rust",
 ] }
 avian3d = "0.8"
-wasm-bindgen = "0.2"
-console_error_panic_hook = "0.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { version = "0.20", default-features = false, features = ["webgl2"] }
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "TouchEvent"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -53,3 +51,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+debug = false
+debug-assertions = false
+overflow-checks = false

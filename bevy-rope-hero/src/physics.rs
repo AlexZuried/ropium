@@ -1,9 +1,44 @@
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
-use crate::city::{DynamicProp, TrafficCar};
+use crate::city::{
+    DynamicProp, Helicopter, MAP_HALF_EXTENT, MainRotor, TailRotor, Tank, TankTurret, TrafficCar,
+};
 use crate::hero::{Hero, HeroCamera};
 use crate::touch_controls::TouchInputState;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VehicleKind {
+    Car,
+    Police,
+    Helicopter,
+    Tank,
+}
+
+impl VehicleKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            VehicleKind::Car => "CAR",
+            VehicleKind::Police => "POLICE",
+            VehicleKind::Helicopter => "HELI",
+            VehicleKind::Tank => "TANK",
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct ActiveVehicle {
+    pub kind: Option<VehicleKind>,
+    pub entity: Option<Entity>,
+    pub nearby_kind: Option<VehicleKind>,
+    pub nearby_entity: Option<Entity>,
+}
+
+#[derive(Resource, Default)]
+pub struct WaypointState {
+    pub target: Option<Vec2>,
+    pub pending_teleport: Option<Vec2>,
+}
 
 #[derive(Resource, Default)]
 pub struct RopeState {
@@ -15,21 +50,178 @@ pub struct RopeState {
     pub slam_pending_impact: bool,
 }
 
+#[derive(Resource, Default)]
+struct CannonFlash {
+    start: Vec3,
+    end: Vec3,
+    timer: f32,
+}
+
 pub struct RopePhysicsPlugin;
 
 impl Plugin for RopePhysicsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RopeState>()
+            .init_resource::<ActiveVehicle>()
+            .init_resource::<WaypointState>()
+            .init_resource::<CannonFlash>()
             .add_systems(
                 FixedUpdate,
                 (
+                    process_map_teleport,
+                    detect_and_toggle_vehicles,
                     handle_rope_grapple,
                     apply_hero_movement_and_pendulum,
+                    control_active_car,
+                    control_active_helicopter,
+                    control_active_tank,
                     apply_shockwave_slam,
                 )
                     .chain(),
             )
-            .add_systems(Update, render_energy_rope_gizmos);
+            .add_systems(
+                Update,
+                (animate_rotors_and_turrets, render_world_gizmos),
+            );
+    }
+}
+
+fn process_map_teleport(
+    mut waypoint: ResMut<WaypointState>,
+    mut active_vehicle: ResMut<ActiveVehicle>,
+    mut rope: ResMut<RopeState>,
+    mut hero_q: Query<(&mut Transform, &mut LinearVelocity), With<Hero>>,
+    mut cars_q: Query<&mut TrafficCar>,
+    mut helis_q: Query<&mut Helicopter>,
+) {
+    let Some(dest) = waypoint.pending_teleport.take() else {
+        return;
+    };
+
+    // Safely dismount if inside a vehicle before teleporting
+    if let Some(ent) = active_vehicle.entity.take() {
+        if let Ok(mut car) = cars_q.get_mut(ent) {
+            car.driver_controlled = false;
+            car.parked = true;
+        }
+        if let Ok(mut heli) = helis_q.get_mut(ent) {
+            heli.pilot_controlled = false;
+        }
+    }
+    active_vehicle.kind = None;
+    rope.active = false;
+
+    if let Ok((mut tf, mut vel)) = hero_q.single_mut() {
+        let clamped_x = dest.x.clamp(-(MAP_HALF_EXTENT - 14.0), MAP_HALF_EXTENT - 14.0);
+        let clamped_z = dest.y.clamp(-(MAP_HALF_EXTENT - 14.0), MAP_HALF_EXTENT - 14.0);
+        // Drop smoothly from sky height so teleport never lands inside a skyscraper
+        tf.translation = Vec3::new(clamped_x, 42.0, clamped_z);
+        vel.0 = Vec3::ZERO;
+    }
+}
+
+fn detect_and_toggle_vehicles(
+    mut input: ResMut<TouchInputState>,
+    mut active_vehicle: ResMut<ActiveVehicle>,
+    mut rope: ResMut<RopeState>,
+    mut hero_q: Query<(&mut Transform, &mut LinearVelocity), With<Hero>>,
+    mut cars_q: Query<(Entity, &Transform, &mut TrafficCar), Without<Hero>>,
+    mut helis_q: Query<
+        (Entity, &Transform, &mut Helicopter, &mut GravityScale),
+        (Without<Hero>, Without<TrafficCar>),
+    >,
+    tanks_q: Query<
+        (Entity, &Transform),
+        (With<Tank>, Without<Hero>, Without<TrafficCar>, Without<Helicopter>),
+    >,
+) {
+    let Ok((mut hero_tf, mut hero_vel)) = hero_q.single_mut() else {
+        return;
+    };
+
+    // Find nearest enterable vehicle when on foot
+    active_vehicle.nearby_entity = None;
+    active_vehicle.nearby_kind = None;
+
+    if active_vehicle.entity.is_none() {
+        let mut best_dist = 8.5_f32;
+
+        for (ent, tf, car) in &cars_q {
+            let d = tf.translation.distance(hero_tf.translation);
+            if d < best_dist {
+                best_dist = d;
+                active_vehicle.nearby_entity = Some(ent);
+                active_vehicle.nearby_kind = Some(if car.is_police {
+                    VehicleKind::Police
+                } else {
+                    VehicleKind::Car
+                });
+            }
+        }
+        for (ent, tf, _, _) in &helis_q {
+            let d = tf.translation.distance(hero_tf.translation);
+            if d < best_dist + 2.0 {
+                best_dist = d;
+                active_vehicle.nearby_entity = Some(ent);
+                active_vehicle.nearby_kind = Some(VehicleKind::Helicopter);
+            }
+        }
+        for (ent, tf) in &tanks_q {
+            let d = tf.translation.distance(hero_tf.translation);
+            if d < best_dist + 1.5 {
+                best_dist = d;
+                active_vehicle.nearby_entity = Some(ent);
+                active_vehicle.nearby_kind = Some(VehicleKind::Tank);
+            }
+        }
+    }
+
+    if !input.vehicle_toggle_queued {
+        return;
+    }
+    input.vehicle_toggle_queued = false;
+
+    // Exit active vehicle
+    if let Some(ent) = active_vehicle.entity.take() {
+        let mut exit_pos = hero_tf.translation + Vec3::new(3.8, 1.0, 0.0);
+        if let Ok((_, tf, mut car)) = cars_q.get_mut(ent) {
+            car.driver_controlled = false;
+            car.parked = true;
+            exit_pos = tf.translation + Vec3::new(3.2, 0.9, 0.0);
+        } else if let Ok((_, tf, mut heli, mut grav)) = helis_q.get_mut(ent) {
+            heli.pilot_controlled = false;
+            grav.0 = 1.0;
+            exit_pos = tf.translation + Vec3::new(4.0, 0.5, 0.0);
+        } else if let Ok((_, tf)) = tanks_q.get(ent) {
+            exit_pos = tf.translation + Vec3::new(4.2, 1.0, 0.0);
+        }
+        active_vehicle.kind = None;
+        hero_tf.translation = exit_pos;
+        hero_vel.0 = Vec3::new(0.0, 3.0, 0.0);
+        return;
+    }
+
+    // Enter nearby vehicle
+    if let (Some(ent), Some(kind)) = (active_vehicle.nearby_entity, active_vehicle.nearby_kind) {
+        rope.active = false;
+        active_vehicle.entity = Some(ent);
+        active_vehicle.kind = Some(kind);
+        match kind {
+            VehicleKind::Car | VehicleKind::Police => {
+                if let Ok((_, _, mut car)) = cars_q.get_mut(ent) {
+                    car.driver_controlled = true;
+                    car.parked = false;
+                    car.stun_timer = 0.0;
+                }
+            }
+            VehicleKind::Helicopter => {
+                if let Ok((_, _, mut heli, mut grav)) = helis_q.get_mut(ent) {
+                    heli.pilot_controlled = true;
+                    grav.0 = 0.0;
+                }
+            }
+            VehicleKind::Tank => {}
+        }
     }
 }
 
@@ -55,7 +247,7 @@ fn find_cone_grapple_hit(
     for (rx, ry) in probes {
         let aim = (base_fwd + right * rx + up * ry).normalize_or_zero();
         if let Ok(dir) = Dir3::new(aim) {
-            if let Some(hit) = spatial_query.cast_ray(origin, dir, 165.0, true, filter) {
+            if let Some(hit) = spatial_query.cast_ray(origin, dir, 170.0, true, filter) {
                 if hit.distance > 3.5 {
                     return Some((origin + *dir * hit.distance, hit.distance));
                 }
@@ -67,11 +259,18 @@ fn find_cone_grapple_hit(
 
 fn handle_rope_grapple(
     mut rope: ResMut<RopeState>,
+    active_vehicle: Res<ActiveVehicle>,
     input: Res<TouchInputState>,
     spatial_query: SpatialQuery,
     hero_q: Query<(Entity, &Transform), With<Hero>>,
     cam_q: Query<&Transform, (With<HeroCamera>, Without<Hero>)>,
 ) {
+    if active_vehicle.entity.is_some() || input.map_open {
+        rope.active = false;
+        rope.candidate_hit = None;
+        return;
+    }
+
     let Ok((hero_entity, hero_tf)) = hero_q.single() else {
         return;
     };
@@ -104,11 +303,16 @@ fn handle_rope_grapple(
 fn apply_hero_movement_and_pendulum(
     time: Res<Time>,
     mut rope: ResMut<RopeState>,
-    input: Res<TouchInputState>,
+    active_vehicle: Res<ActiveVehicle>,
+    mut input: ResMut<TouchInputState>,
     spatial_query: SpatialQuery,
     cam_q: Query<&HeroCamera>,
     mut hero_q: Query<(Entity, &Transform, &mut LinearVelocity), With<Hero>>,
 ) {
+    if active_vehicle.entity.is_some() || input.map_open {
+        return;
+    }
+
     let dt = time.delta_secs();
     let Ok((hero_entity, hero_tf, mut vel)) = hero_q.single_mut() else {
         return;
@@ -122,7 +326,7 @@ fn apply_hero_movement_and_pendulum(
         .cast_ray(
             hero_tf.translation + Vec3::Y * 0.25,
             Dir3::NEG_Y,
-            1.2,
+            1.25,
             true,
             &ground_filter,
         )
@@ -131,23 +335,27 @@ fn apply_hero_movement_and_pendulum(
     let (sin_yaw, cos_yaw) = cam.yaw.sin_cos();
     let cam_forward = Vec3::new(-sin_yaw, 0.0, -cos_yaw);
     let cam_right = Vec3::new(cos_yaw, 0.0, -sin_yaw);
-    let move_dir = (cam_right * input.move_axis.x + cam_forward * input.move_axis.y).normalize_or_zero();
+    let move_dir =
+        (cam_right * input.move_axis.x + cam_forward * input.move_axis.y).normalize_or_zero();
+
+    let jump_pressed = input.jump_queued;
+    input.jump_queued = false;
 
     if grounded {
-        let target_speed = if input.reel_held { 25.0 } else { 15.0 };
+        let target_speed = if input.reel_held { 26.0 } else { 15.5 };
         let desired_vel = move_dir * target_speed;
         let horiz_vel = Vec3::new(vel.x, 0.0, vel.z);
         let accel = (desired_vel - horiz_vel) * 14.0;
         vel.0 += accel * dt;
 
-        if input.jump_just_pressed {
+        if jump_pressed {
             vel.y = 14.5;
         }
     } else {
         let air_control = if rope.active { 38.0 } else { 19.0 };
         vel.0 += move_dir * air_control * dt;
 
-        if input.jump_just_pressed && rope.active {
+        if jump_pressed && rope.active {
             rope.active = false;
             vel.y = vel.y.max(4.0) + 12.5;
             vel.0 += cam_forward * 10.0;
@@ -189,14 +397,261 @@ fn apply_hero_movement_and_pendulum(
     vel.0 += drag;
 }
 
-fn apply_shockwave_slam(
+fn control_active_car(
+    time: Res<Time>,
+    active_vehicle: Res<ActiveVehicle>,
     input: Res<TouchInputState>,
+    mut hero_q: Query<(&mut Transform, &mut LinearVelocity), With<Hero>>,
+    mut cars_q: Query<
+        (&mut Transform, &mut LinearVelocity, &mut AngularVelocity),
+        (With<TrafficCar>, Without<Hero>),
+    >,
+) {
+    let Some(ent) = active_vehicle.entity else {
+        return;
+    };
+    if !matches!(
+        active_vehicle.kind,
+        Some(VehicleKind::Car | VehicleKind::Police)
+    ) {
+        return;
+    }
+    let Ok((mut car_tf, mut car_vel, mut car_ang)) = cars_q.get_mut(ent) else {
+        return;
+    };
+
+    let dt = time.delta_secs();
+    let throttle = input.move_axis.y;
+    let steer = -input.move_axis.x;
+    let max_speed = if input.reel_held { 44.0 } else { 29.0 };
+
+    // Extract car yaw from rotation
+    let (mut yaw, _, _) = car_tf.rotation.to_euler(EulerRot::YXZ);
+    let forward = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+    let forward_speed = car_vel.0.dot(forward);
+
+    if forward_speed.abs() > 0.6 || throttle.abs() > 0.1 {
+        let dir_sign = if forward_speed >= -0.5 { 1.0 } else { -1.0 };
+        yaw += steer * 2.1 * dir_sign * dt;
+    }
+
+    car_tf.rotation = Quat::from_rotation_y(yaw);
+    car_tf.translation.y = car_tf.translation.y.max(0.68);
+    car_ang.0 = Vec3::ZERO;
+
+    let new_fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+    let target_speed = if input.rope_held {
+        0.0
+    } else {
+        throttle * max_speed
+    };
+    let blended = forward_speed + (target_speed - forward_speed) * (dt * 4.5).min(1.0);
+    car_vel.x = new_fwd.x * blended;
+    car_vel.z = new_fwd.z * blended;
+
+    if let Ok((mut hero_tf, mut hero_vel)) = hero_q.single_mut() {
+        hero_tf.translation = car_tf.translation + Vec3::Y * 0.5;
+        hero_vel.0 = car_vel.0;
+    }
+}
+
+fn control_active_helicopter(
+    time: Res<Time>,
+    active_vehicle: Res<ActiveVehicle>,
+    input: Res<TouchInputState>,
+    cam_q: Query<&HeroCamera>,
+    mut hero_q: Query<(&mut Transform, &mut LinearVelocity), With<Hero>>,
+    mut helis_q: Query<
+        (
+            &mut Helicopter,
+            &mut Transform,
+            &mut LinearVelocity,
+            &mut AngularVelocity,
+        ),
+        Without<Hero>,
+    >,
+) {
+    let Some(ent) = active_vehicle.entity else {
+        return;
+    };
+    if active_vehicle.kind != Some(VehicleKind::Helicopter) {
+        return;
+    }
+    let Ok((mut heli, mut tf, mut vel, mut ang)) = helis_q.get_mut(ent) else {
+        return;
+    };
+    let Ok(cam) = cam_q.single() else {
+        return;
+    };
+
+    let dt = time.delta_secs();
+    heli.rotor_speed = (heli.rotor_speed + dt * 14.0).min(24.0);
+
+    let (sin_yaw, cos_yaw) = cam.yaw.sin_cos();
+    let cam_fwd = Vec3::new(-sin_yaw, 0.0, -cos_yaw);
+    let cam_right = Vec3::new(cos_yaw, 0.0, -sin_yaw);
+
+    let horiz_speed = if input.reel_held { 46.0 } else { 30.0 };
+    let desired_horiz =
+        (cam_right * input.move_axis.x + cam_fwd * input.move_axis.y) * horiz_speed;
+
+    let desired_y = if input.ascend_held {
+        20.0
+    } else if input.descend_held {
+        -16.0
+    } else {
+        0.0
+    };
+
+    let blend = (dt * 4.2).min(1.0);
+    vel.x += (desired_horiz.x - vel.x) * blend;
+    vel.z += (desired_horiz.z - vel.z) * blend;
+    vel.y += (desired_y - vel.y) * (dt * 5.0).min(1.0);
+    ang.0 = Vec3::ZERO;
+
+    tf.translation.y = tf.translation.y.clamp(1.6, 135.0);
+    tf.translation.x = tf.translation.x.clamp(-MAP_HALF_EXTENT, MAP_HALF_EXTENT);
+    tf.translation.z = tf.translation.z.clamp(-MAP_HALF_EXTENT, MAP_HALF_EXTENT);
+
+    let target_rot = Quat::from_rotation_y(cam.yaw);
+    tf.rotation = tf.rotation.slerp(target_rot, (dt * 6.0).min(1.0));
+
+    if let Ok((mut hero_tf, mut hero_vel)) = hero_q.single_mut() {
+        hero_tf.translation = tf.translation;
+        hero_vel.0 = vel.0;
+    }
+}
+
+fn control_active_tank(
+    time: Res<Time>,
+    active_vehicle: Res<ActiveVehicle>,
+    mut input: ResMut<TouchInputState>,
+    mut flash: ResMut<CannonFlash>,
+    cam_q: Query<&HeroCamera>,
+    spatial_query: SpatialQuery,
+    mut hero_q: Query<(&mut Transform, &mut LinearVelocity), With<Hero>>,
+    mut tanks_q: Query<
+        (
+            Entity,
+            &mut Tank,
+            &mut Transform,
+            &mut LinearVelocity,
+            &mut AngularVelocity,
+        ),
+        Without<Hero>,
+    >,
+    mut cars_q: Query<
+        (&mut TrafficCar, &Transform, &mut LinearVelocity, &mut AngularVelocity),
+        (Without<Hero>, Without<Tank>),
+    >,
+    mut props_q: Query<
+        (&Transform, &mut LinearVelocity),
+        (With<DynamicProp>, Without<Hero>, Without<Tank>, Without<TrafficCar>),
+    >,
+) {
+    let Some(ent) = active_vehicle.entity else {
+        return;
+    };
+    if active_vehicle.kind != Some(VehicleKind::Tank) {
+        return;
+    }
+    let Ok((tank_entity, mut tank, mut tf, mut vel, mut ang)) = tanks_q.get_mut(ent) else {
+        return;
+    };
+    let Ok(cam) = cam_q.single() else {
+        return;
+    };
+
+    let dt = time.delta_secs();
+    tank.fire_cooldown = (tank.fire_cooldown - dt).max(0.0);
+
+    let (mut yaw, _, _) = tf.rotation.to_euler(EulerRot::YXZ);
+    yaw += -input.move_axis.x * 1.45 * dt;
+    tf.rotation = Quat::from_rotation_y(yaw);
+    tf.translation.y = tf.translation.y.max(1.1);
+    ang.0 = Vec3::ZERO;
+
+    let fwd = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+    let max_speed = if input.reel_held { 23.0 } else { 15.0 };
+    let target_v = fwd * (input.move_axis.y * max_speed);
+    vel.x += (target_v.x - vel.x) * (dt * 5.0).min(1.0);
+    vel.z += (target_v.z - vel.z) * (dt * 5.0).min(1.0);
+
+    // Aim turret toward camera yaw relative to hull
+    tank.turret_yaw = cam.yaw - yaw;
+
+    if let Ok((mut hero_tf, mut hero_vel)) = hero_q.single_mut() {
+        hero_tf.translation = tf.translation + Vec3::Y * 0.8;
+        hero_vel.0 = vel.0;
+    }
+
+    // Fire explosive tank cannon when pressing Slam/Fire button
+    if input.slam_queued && tank.fire_cooldown <= 0.0 {
+        input.slam_queued = false;
+        tank.fire_cooldown = 0.75;
+
+        let (sy, cy) = cam.yaw.sin_cos();
+        let aim_dir = Vec3::new(-sy, 0.04, -cy).normalize();
+        let muzzle = tf.translation + Vec3::Y * 1.5 + aim_dir * 4.5;
+        let filter = SpatialQueryFilter::default().with_excluded_entities([tank_entity]);
+        let hit_dist = if let Ok(dir) = Dir3::new(aim_dir) {
+            spatial_query
+                .cast_ray(muzzle, dir, 140.0, true, &filter)
+                .map(|h| h.distance)
+                .unwrap_or(120.0)
+        } else {
+            120.0
+        };
+        let impact = muzzle + aim_dir * hit_dist;
+        flash.start = muzzle;
+        flash.end = impact;
+        flash.timer = 0.35;
+
+        // Blast nearby cars & crates at impact point
+        for (mut car, c_tf, mut c_vel, mut c_ang) in &mut cars_q {
+            let offset = c_tf.translation - impact;
+            let dist = offset.length();
+            if dist < 24.0 {
+                let falloff = (1.0 - dist / 24.0).max(0.25);
+                let dir = Vec3::new(offset.x, 0.0, offset.z).normalize_or(Vec3::X);
+                c_vel.0 += dir * (28.0 * falloff);
+                c_vel.y = c_vel.y.max(15.0 * falloff);
+                c_ang.0 = Vec3::new(2.6, 3.2, -2.0);
+                car.stun_timer = 3.5;
+            }
+        }
+        for (p_tf, mut p_vel) in &mut props_q {
+            let offset = p_tf.translation - impact;
+            let dist = offset.length();
+            if dist < 24.0 {
+                let falloff = (1.0 - dist / 24.0).max(0.25);
+                let dir = Vec3::new(offset.x, 0.0, offset.z).normalize_or(Vec3::X);
+                p_vel.0 += dir * (30.0 * falloff);
+                p_vel.y = p_vel.y.max(16.0 * falloff);
+            }
+        }
+    }
+}
+
+fn apply_shockwave_slam(
+    mut input: ResMut<TouchInputState>,
+    active_vehicle: Res<ActiveVehicle>,
     mut rope: ResMut<RopeState>,
     spatial_query: SpatialQuery,
     mut hero_q: Query<(Entity, &Transform, &mut LinearVelocity), With<Hero>>,
-    mut props_q: Query<(&Transform, &mut LinearVelocity), (With<DynamicProp>, Without<Hero>, Without<TrafficCar>)>,
-    mut cars_q: Query<(&mut TrafficCar, &Transform, &mut LinearVelocity, &mut AngularVelocity), Without<Hero>>,
+    mut props_q: Query<
+        (&Transform, &mut LinearVelocity),
+        (With<DynamicProp>, Without<Hero>, Without<TrafficCar>),
+    >,
+    mut cars_q: Query<
+        (&mut TrafficCar, &Transform, &mut LinearVelocity, &mut AngularVelocity),
+        Without<Hero>,
+    >,
 ) {
+    if active_vehicle.entity.is_some() {
+        return;
+    }
+
     let Ok((hero_entity, hero_tf, mut hero_vel)) = hero_q.single_mut() else {
         return;
     };
@@ -206,14 +661,17 @@ fn apply_shockwave_slam(
         .cast_ray(
             hero_tf.translation + Vec3::Y * 0.25,
             Dir3::NEG_Y,
-            1.2,
+            1.25,
             true,
             &ground_filter,
         )
         .is_some();
 
+    let slam_pressed = input.slam_queued;
+    input.slam_queued = false;
+
     let mut trigger_now = false;
-    if input.slam_just_pressed {
+    if slam_pressed {
         if grounded {
             trigger_now = true;
         } else {
@@ -257,8 +715,42 @@ fn apply_shockwave_slam(
     }
 }
 
-fn render_energy_rope_gizmos(
+fn animate_rotors_and_turrets(
+    time: Res<Time>,
+    mut helis_q: Query<&mut Helicopter>,
+    mut main_rotors: Query<&mut Transform, (With<MainRotor>, Without<TailRotor>, Without<TankTurret>)>,
+    mut tail_rotors: Query<&mut Transform, (With<TailRotor>, Without<MainRotor>, Without<TankTurret>)>,
+    tanks_q: Query<&Tank>,
+    mut turrets_q: Query<(&TankTurret, &mut Transform), (Without<MainRotor>, Without<TailRotor>)>,
+) {
+    let dt = time.delta_secs();
+    let mut active_spin = 2.0_f32;
+    for mut heli in &mut helis_q {
+        if !heli.pilot_controlled {
+            heli.rotor_speed = (heli.rotor_speed - dt * 4.0).max(1.5);
+        }
+        active_spin = active_spin.max(heli.rotor_speed);
+    }
+
+    for mut tf in &mut main_rotors {
+        tf.rotate_y(dt * active_spin);
+    }
+    for mut tf in &mut tail_rotors {
+        tf.rotate_x(dt * active_spin * 1.4);
+    }
+
+    for (turret, mut turret_tf) in &mut turrets_q {
+        if let Ok(tank) = tanks_q.get(turret.0) {
+            turret_tf.rotation = Quat::from_rotation_y(tank.turret_yaw);
+        }
+    }
+}
+
+fn render_world_gizmos(
+    time: Res<Time>,
     rope: Res<RopeState>,
+    waypoint: Res<WaypointState>,
+    mut flash: ResMut<CannonFlash>,
     hero_q: Query<&Transform, With<Hero>>,
     mut gizmos: Gizmos,
 ) {
@@ -274,6 +766,27 @@ fn render_energy_rope_gizmos(
             Isometry3d::from_translation(target),
             0.5,
             Color::srgb(0.14, 0.85, 0.96),
+        );
+    }
+
+    // Glowing emerald 3D Waypoint Beacon column
+    if let Some(wp) = waypoint.target {
+        let base = Vec3::new(wp.x, 0.2, wp.y);
+        let top = Vec3::new(wp.x, 120.0, wp.y);
+        let col = Color::srgb(0.18, 0.92, 0.56);
+        gizmos.line(base, top, col);
+        gizmos.sphere(Isometry3d::from_translation(base + Vec3::Y * 2.0), 1.6, col);
+    }
+
+    // Tank cannon tracer + blast sphere
+    if flash.timer > 0.0 {
+        flash.timer -= time.delta_secs();
+        let col = Color::srgb(1.0, 0.52, 0.10);
+        gizmos.line(flash.start, flash.end, col);
+        gizmos.sphere(
+            Isometry3d::from_translation(flash.end),
+            4.5 * (flash.timer / 0.35).clamp(0.2, 1.0),
+            col,
         );
     }
 }

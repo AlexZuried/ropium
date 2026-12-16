@@ -19,30 +19,39 @@ export default function App() {
     reelHeld: false,
     jumpQueued: false,
     slamQueued: false,
+    vehicleToggleQueued: false,
+    ascendHeld: false,
+    descendHeld: false,
   });
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
     speed: 0,
     altitude: 0,
     coresCollected: 0,
-    totalCores: 14,
+    totalCores: 24,
     ropeActive: false,
     hasGrappleTarget: false,
     ropeTension: 0,
+    activeVehicle: null,
+    nearbyVehicle: null,
     minimap: {
       heroX: 0,
       heroZ: 0,
       heroYaw: Math.PI,
       camYaw: 0,
       ropeAnchor: null,
+      waypoint: null,
       buildings: [],
       cars: [],
+      helicopters: [],
+      tanks: [],
       cores: [],
     },
   });
 
   const [muted, setMuted] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
   const [contextLost, setContextLost] = useState(false);
 
   const handleUserInteract = useCallback(() => {
@@ -68,8 +77,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setPaused(drawerOpen);
-  }, [drawerOpen]);
+    engineRef.current?.setPaused(drawerOpen || mapOpen);
+  }, [drawerOpen, mapOpen]);
 
   useEffect(() => {
     const pressed = new Set<string>();
@@ -87,6 +96,18 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (drawerOpen) return;
+      if (e.code === 'KeyM' && !pressed.has('KeyM')) {
+        e.preventDefault();
+        setMapOpen((prev) => !prev);
+        pressed.add(e.code);
+        return;
+      }
+      if (e.code === 'Escape' && mapOpen) {
+        setMapOpen(false);
+        return;
+      }
+      if (mapOpen) return;
+
       engineRef.current?.unlockAudio();
       if (!pressed.has(e.code)) {
         if (e.code === 'Space') {
@@ -96,9 +117,14 @@ export default function App() {
         if (e.code === 'KeyF') {
           inputRef.current.slamQueued = true;
         }
+        if (e.code === 'KeyV') {
+          inputRef.current.vehicleToggleQueued = true;
+        }
       }
       pressed.add(e.code);
       if (e.code === 'KeyE') inputRef.current.ropeHeld = true;
+      if (e.code === 'Space') inputRef.current.ascendHeld = true;
+      if (e.code === 'KeyF' || e.code === 'KeyC') inputRef.current.descendHeld = true;
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         inputRef.current.reelHeld = true;
       }
@@ -108,6 +134,8 @@ export default function App() {
     const onKeyUp = (e: KeyboardEvent) => {
       pressed.delete(e.code);
       if (e.code === 'KeyE') inputRef.current.ropeHeld = false;
+      if (e.code === 'Space') inputRef.current.ascendHeld = false;
+      if (e.code === 'KeyF' || e.code === 'KeyC') inputRef.current.descendHeld = false;
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         inputRef.current.reelHeld = false;
       }
@@ -120,6 +148,8 @@ export default function App() {
       inputRef.current.moveY = 0;
       inputRef.current.ropeHeld = false;
       inputRef.current.reelHeld = false;
+      inputRef.current.ascendHeld = false;
+      inputRef.current.descendHeld = false;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -130,7 +160,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [drawerOpen]);
+  }, [drawerOpen, mapOpen]);
 
   const toggleMute = () => {
     engineRef.current?.unlockAudio();
@@ -148,11 +178,13 @@ export default function App() {
     <div className="relative h-full w-full overflow-hidden bg-slate-950">
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {!drawerOpen && (
+      {!drawerOpen && !mapOpen && (
         <div className="pointer-events-none fixed left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2">
           <div
             className={`h-2.5 w-2.5 rounded-full border transition-colors ${
-              telemetry.ropeActive
+              telemetry.activeVehicle?.type === 'tank'
+                ? 'border-orange-300 bg-orange-500/80'
+                : telemetry.ropeActive
                 ? 'border-amber-300 bg-amber-400'
                 : telemetry.hasGrappleTarget
                 ? 'border-cyan-300 bg-cyan-400/75'
@@ -177,7 +209,15 @@ export default function App() {
           <span className="text-cyan-300">
             {telemetry.coresCollected}/{telemetry.totalCores} Cores
           </span>
-          {telemetry.ropeActive && (
+          {telemetry.activeVehicle && (
+            <>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className="text-emerald-400 font-semibold">
+                {telemetry.activeVehicle.label}
+              </span>
+            </>
+          )}
+          {telemetry.ropeActive && !telemetry.activeVehicle && (
             <>
               <span aria-hidden="true" className="text-slate-600">·</span>
               <span className="text-amber-400">
@@ -217,8 +257,18 @@ export default function App() {
         </div>
       </header>
 
-      {/* Live City Radar Minimap */}
-      {!drawerOpen && <Minimap data={telemetry.minimap} />}
+      {/* Clickable City Radar Minimap + Full-Screen Interactive City Map */}
+      {!drawerOpen && (
+        <Minimap
+          data={telemetry.minimap}
+          expanded={mapOpen}
+          onExpand={() => setMapOpen(true)}
+          onClose={() => setMapOpen(false)}
+          onSetWaypoint={(x, z) => engineRef.current?.setWaypoint(x, z)}
+          onClearWaypoint={() => engineRef.current?.clearWaypoint()}
+          onTeleport={(x, z) => engineRef.current?.teleportTo(x, z)}
+        />
+      )}
 
       {/* Mobile Compact Telemetry Strip */}
       <div className="pointer-events-none fixed left-32 top-16 z-20 flex items-center gap-2 text-[11px] font-mono-tabular text-slate-300 md:hidden">
@@ -232,14 +282,16 @@ export default function App() {
       </div>
 
       <div className="pointer-events-none fixed bottom-4 left-1/2 z-10 hidden -translate-x-1/2 rounded-lg border border-white/10 bg-slate-950/70 px-3.5 py-1.5 text-[11px] text-slate-400 lg:block whitespace-nowrap">
-        Drag to aim · WASD move · E hold rope · Shift reel · Space jump · F slam
+        Drag aim · WASD move/drive · E rope · V enter/exit car/heli/tank · Space jump/up · F slam/fire/down · M map
       </div>
 
-      {!drawerOpen && (
+      {!drawerOpen && !mapOpen && (
         <TouchControls
           inputRef={inputRef}
           ropeActive={telemetry.ropeActive}
           hasGrappleTarget={telemetry.hasGrappleTarget}
+          activeVehicle={telemetry.activeVehicle}
+          nearbyVehicle={telemetry.nearbyVehicle}
           onUserInteract={handleUserInteract}
         />
       )}

@@ -1,9 +1,15 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GameAudio } from './audio';
-import { buildCityWorld, type CityWorld } from './city';
+import { buildCityWorld, MAP_HALF_EXTENT, type CityWorld } from './city';
 import { animateHeroRig, createHeroRig, type HeroRig } from './heroModel';
-import { stepSimulation, type HeroPhysicsState, type InputControls } from './physics';
+import {
+  findSafeTeleportY,
+  stepSimulation,
+  type ActiveVehicleRef,
+  type HeroPhysicsState,
+  type InputControls,
+} from './physics';
 
 export interface MinimapSnapshot {
   heroX: number;
@@ -11,8 +17,11 @@ export interface MinimapSnapshot {
   heroYaw: number;
   camYaw: number;
   ropeAnchor: { x: number; z: number } | null;
+  waypoint: { x: number; z: number } | null;
   buildings: Array<{ x: number; z: number; w: number; d: number }>;
-  cars: Array<{ x: number; z: number }>;
+  cars: Array<{ x: number; z: number; isPolice: boolean }>;
+  helicopters: Array<{ x: number; z: number }>;
+  tanks: Array<{ x: number; z: number }>;
   cores: Array<{ x: number; z: number }>;
 }
 
@@ -24,6 +33,8 @@ export interface TelemetrySnapshot {
   ropeActive: boolean;
   hasGrappleTarget: boolean;
   ropeTension: number;
+  activeVehicle: ActiveVehicleRef | null;
+  nearbyVehicle: ActiveVehicleRef | null;
   minimap: MinimapSnapshot;
 }
 
@@ -43,6 +54,10 @@ export class RopeHeroEngine {
   private anchorMarker: THREE.Mesh;
   private targetReticle: THREE.Mesh;
   private shockwaveRing: THREE.Mesh;
+  private waypointBeam: THREE.Mesh;
+  private shellMeshes: THREE.Mesh[] = [];
+  private shellGeo: THREE.SphereGeometry;
+  private shellMat: THREE.MeshStandardMaterial;
   private shockwaveTimer = 0;
 
   private physics: HeroPhysicsState;
@@ -116,13 +131,13 @@ export class RopeHeroEngine {
     this.scene = new THREE.Scene();
     const skyColor = 0x101d35;
     this.scene.background = new THREE.Color(skyColor);
-    this.scene.fog = new THREE.FogExp2(skyColor, 0.0042);
+    this.scene.fog = new THREE.FogExp2(skyColor, 0.0032);
 
     this.camera = new THREE.PerspectiveCamera(
       68,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.2,
-      500
+      650
     );
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -137,13 +152,13 @@ export class RopeHeroEngine {
     this.keyLight.position.copy(this._keyLightOffset);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.set(1024, 1024);
-    const d = 60;
+    const d = 65;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
     this.keyLight.shadow.camera.near = 10;
-    this.keyLight.shadow.camera.far = 220;
+    this.keyLight.shadow.camera.far = 230;
     this.keyLight.shadow.bias = -0.0005;
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
@@ -215,6 +230,25 @@ export class RopeHeroEngine {
     this.shockwaveRing.visible = false;
     this.scene.add(this.shockwaveRing);
 
+    const beamGeo = new THREE.CylinderGeometry(0.55, 0.95, 140, 14, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.38,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.waypointBeam = new THREE.Mesh(beamGeo, beamMat);
+    this.waypointBeam.visible = false;
+    this.scene.add(this.waypointBeam);
+
+    this.shellGeo = new THREE.SphereGeometry(0.32, 10, 8);
+    this.shellMat = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xf97316,
+      emissiveIntensity: 2.4,
+    });
+
     this.physics = {
       position: new THREE.Vector3(0, 0.28, 0),
       velocity: new THREE.Vector3(0, 0, 0),
@@ -237,6 +271,11 @@ export class RopeHeroEngine {
       justJumped: false,
       justSwingReleased: false,
       justPickedCore: false,
+      justFiredCannon: false,
+      activeVehicle: null,
+      nearbyVehicle: null,
+      shells: [],
+      waypoint: null,
     };
 
     if (!this.isSoftwareGl) {
@@ -266,10 +305,64 @@ export class RopeHeroEngine {
       this.input.reelHeld = false;
       this.input.jumpQueued = false;
       this.input.slamQueued = false;
+      this.input.ascendHeld = false;
+      this.input.descendHeld = false;
     }
   }
 
+  public setWaypoint(x: number, z: number) {
+    const cx = THREE.MathUtils.clamp(x, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
+    const cz = THREE.MathUtils.clamp(z, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
+    this.physics.waypoint = { x: cx, z: cz };
+    this.waypointBeam.position.set(cx, 70, cz);
+    this.waypointBeam.visible = true;
+  }
+
+  public clearWaypoint() {
+    this.physics.waypoint = null;
+    this.waypointBeam.visible = false;
+  }
+
+  public teleportTo(x: number, z: number) {
+    const cx = THREE.MathUtils.clamp(x, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
+    const cz = THREE.MathUtils.clamp(z, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
+    const safeY = findSafeTeleportY(cx, cz, this.city.colliders);
+
+    if (this.physics.activeVehicle) {
+      const av = this.physics.activeVehicle;
+      if (av.type === 'car') {
+        const car = this.city.cars[av.index];
+        car.position.set(cx, 0.04, cz);
+        car.velocity.set(0, 0, 0);
+        car.forwardSpeed = 0;
+        car.group.position.copy(car.position);
+      } else if (av.type === 'helicopter') {
+        const heli = this.city.helicopters[av.index];
+        heli.position.set(cx, Math.max(safeY + 12, 16), cz);
+        heli.velocity.set(0, 0, 0);
+        heli.group.position.copy(heli.position);
+      } else if (av.type === 'tank') {
+        const tank = this.city.tanks[av.index];
+        tank.position.set(cx, 0.24, cz);
+        tank.velocity.set(0, 0, 0);
+        tank.forwardSpeed = 0;
+        tank.group.position.copy(tank.position);
+      }
+    }
+
+    this.physics.position.set(cx, safeY, cz);
+    this.physics.velocity.set(0, 0, 0);
+    this.physics.ropeActive = false;
+    this.physics.ropeTension = 0;
+    this.physics.slamPendingImpact = false;
+    this.physics.waypoint = null;
+    this.waypointBeam.visible = false;
+  }
+
   public resetHeroPosition() {
+    if (this.physics.activeVehicle) {
+      this.input.vehicleToggleQueued = true;
+    }
     this.physics.position.set(0, 0.28, 0);
     this.physics.velocity.set(0, 0, 0);
     this.physics.ropeActive = false;
@@ -365,6 +458,8 @@ export class RopeHeroEngine {
         this.city.colliders,
         this.city.props,
         this.city.cars,
+        this.city.helicopters,
+        this.city.tanks,
         this.city.cores,
         dt
       );
@@ -373,6 +468,7 @@ export class RopeHeroEngine {
       if (this.physics.justJumped) this.audio.playJump(false);
       if (this.physics.justSwingReleased) this.audio.playJump(true);
       if (this.physics.justPickedCore) this.audio.playCorePickup();
+      if (this.physics.justFiredCannon) this.audio.playShockwave();
       if (this.physics.shockwaveJustTriggered) {
         this.audio.playShockwave();
         this.shockwaveTimer = 0.45;
@@ -383,42 +479,71 @@ export class RopeHeroEngine {
       }
 
       const speed = this.physics.velocity.length();
-      this.audio.updateWind(speed, this.physics.ropeActive);
+      this.audio.updateWind(speed, this.physics.ropeActive || this.physics.activeVehicle?.type === 'helicopter');
 
-      this.heroRig.root.position.copy(this.physics.position);
-      this.heroRig.root.rotation.y = this.physics.yaw;
-      animateHeroRig(
-        this.heroRig,
-        elapsed,
-        Math.hypot(this.physics.velocity.x, this.physics.velocity.z),
-        this.physics.velocity.y,
-        this.physics.grounded,
-        this.physics.ropeActive,
-        this.physics.ropeActive ? this.physics.ropeAnchor : null,
-        dt
-      );
+      const inVehicle = this.physics.activeVehicle !== null;
+      this.heroRig.root.visible = !inVehicle;
+      this.heroRig.contactShadow.visible = !inVehicle;
 
-      const heightAboveGround = Math.max(0, this.physics.position.y - this.physics.groundY);
-      this.heroRig.contactShadow.position.set(
-        this.physics.position.x,
-        this.physics.groundY + 0.03,
-        this.physics.position.z
-      );
-      const shadowScale = THREE.MathUtils.clamp(1 + heightAboveGround * 0.04, 1, 2.2);
-      this.heroRig.contactShadow.scale.set(shadowScale, shadowScale, 1);
-      (this.heroRig.contactShadow.material as THREE.MeshBasicMaterial).opacity =
-        THREE.MathUtils.clamp(0.62 - heightAboveGround * 0.025, 0.08, 0.62);
+      if (!inVehicle) {
+        this.heroRig.root.position.copy(this.physics.position);
+        this.heroRig.root.rotation.y = this.physics.yaw;
+        animateHeroRig(
+          this.heroRig,
+          elapsed,
+          Math.hypot(this.physics.velocity.x, this.physics.velocity.z),
+          this.physics.velocity.y,
+          this.physics.grounded,
+          this.physics.ropeActive,
+          this.physics.ropeActive ? this.physics.ropeAnchor : null,
+          dt
+        );
 
-      if (this.physics.ropeActive) {
+        const heightAboveGround = Math.max(0, this.physics.position.y - this.physics.groundY);
+        this.heroRig.contactShadow.position.set(
+          this.physics.position.x,
+          this.physics.groundY + 0.03,
+          this.physics.position.z
+        );
+        const shadowScale = THREE.MathUtils.clamp(1 + heightAboveGround * 0.04, 1, 2.2);
+        this.heroRig.contactShadow.scale.set(shadowScale, shadowScale, 1);
+        (this.heroRig.contactShadow.material as THREE.MeshBasicMaterial).opacity =
+          THREE.MathUtils.clamp(0.62 - heightAboveGround * 0.025, 0.08, 0.62);
+      }
+
+      // Sync tank shell visuals
+      while (this.shellMeshes.length < this.physics.shells.length) {
+        const m = new THREE.Mesh(this.shellGeo, this.shellMat);
+        this.scene.add(m);
+        this.shellMeshes.push(m);
+      }
+      for (let i = 0; i < this.shellMeshes.length; i++) {
+        if (i < this.physics.shells.length) {
+          this.shellMeshes[i].visible = true;
+          this.shellMeshes[i].position.copy(this.physics.shells[i].position);
+        } else {
+          this.shellMeshes[i].visible = false;
+        }
+      }
+
+      // Sync waypoint beam visibility
+      if (this.physics.waypoint) {
+        this.waypointBeam.position.set(this.physics.waypoint.x, 70, this.physics.waypoint.z);
+        this.waypointBeam.visible = true;
+      } else {
+        this.waypointBeam.visible = false;
+      }
+
+      if (!inVehicle && this.physics.ropeActive) {
         this.drawRopeBeam(this.physics.ropeAnchor, true);
         this.targetReticle.visible = false;
-      } else if (this.physics.ropeShotFlashTimer > 0) {
+      } else if (!inVehicle && this.physics.ropeShotFlashTimer > 0) {
         this.drawRopeBeam(this.physics.ropeShotTarget, false);
         this.targetReticle.visible = false;
       } else {
         this.ropeMesh.visible = false;
         this.anchorMarker.visible = false;
-        if (this.physics.candidateHit && this.physics.candidateNormal) {
+        if (!inVehicle && this.physics.candidateHit && this.physics.candidateNormal) {
           this.targetReticle.position
             .copy(this.physics.candidateHit)
             .addScaledVector(this.physics.candidateNormal, 0.25);
@@ -438,7 +563,7 @@ export class RopeHeroEngine {
       if (this.shockwaveTimer > 0) {
         this.shockwaveTimer -= dt;
         const progress = 1 - Math.max(0, this.shockwaveTimer / 0.45);
-        const s = 1 + progress * 15;
+        const s = 1 + progress * 16;
         this.shockwaveRing.scale.set(s, s, 1);
         (this.shockwaveRing.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - progress);
         if (this.shockwaveTimer <= 0) {
@@ -451,25 +576,42 @@ export class RopeHeroEngine {
       const sy = Math.sin(this.camYaw);
       const cy = Math.cos(this.camYaw);
 
-      const camDist = this.physics.ropeActive ? 11.5 : 9.2;
+      const camDist =
+        this.physics.activeVehicle?.type === 'helicopter'
+          ? 16.5
+          : this.physics.activeVehicle?.type === 'tank'
+            ? 14.5
+            : this.physics.activeVehicle?.type === 'car'
+              ? 12.0
+              : this.physics.ropeActive
+                ? 11.5
+                : 9.2;
+
+      const targetHeight =
+        this.physics.activeVehicle?.type === 'helicopter'
+          ? 2.2
+          : this.physics.activeVehicle?.type === 'tank'
+            ? 2.4
+            : 1.85;
+
       this._camDesiredTarget.set(
         this.physics.position.x,
-        this.physics.position.y + 1.85,
+        this.physics.position.y + targetHeight,
         this.physics.position.z
       );
       this._camDesiredPos.set(
         this._camDesiredTarget.x + sy * cp * camDist,
-        Math.max(1.2, this._camDesiredTarget.y - sp * camDist + 1.1),
+        Math.max(1.4, this._camDesiredTarget.y - sp * camDist + 1.5),
         this._camDesiredTarget.z + cy * cp * camDist
       );
 
-      const camAlpha = 1 - Math.exp(-15 * dt);
+      const camAlpha = 1 - Math.exp(-14 * dt);
       this.camTarget.lerp(this._camDesiredTarget, camAlpha);
       this.camPos.lerp(this._camDesiredPos, camAlpha);
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camTarget);
 
-      const targetFov = 66 + Math.min(22, speed * 0.55);
+      const targetFov = 66 + Math.min(22, speed * 0.5);
       if (Math.abs(this.camera.fov - targetFov) > 0.05) {
         this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, camAlpha);
         this.camera.updateProjectionMatrix();
@@ -485,7 +627,7 @@ export class RopeHeroEngine {
       }
 
       this.telemetryTimer += dt;
-      if (this.telemetryTimer >= 0.065) {
+      if (this.telemetryTimer >= 0.07) {
         this.telemetryTimer = 0;
         this.onTelemetry({
           speed: Math.round(speed * 10) / 10,
@@ -495,6 +637,8 @@ export class RopeHeroEngine {
           ropeActive: this.physics.ropeActive,
           hasGrappleTarget: this.physics.candidateHit !== null,
           ropeTension: this.physics.ropeTension,
+          activeVehicle: this.physics.activeVehicle,
+          nearbyVehicle: this.physics.nearbyVehicle,
           minimap: {
             heroX: this.physics.position.x,
             heroZ: this.physics.position.z,
@@ -503,8 +647,21 @@ export class RopeHeroEngine {
             ropeAnchor: this.physics.ropeActive
               ? { x: this.physics.ropeAnchor.x, z: this.physics.ropeAnchor.z }
               : null,
+            waypoint: this.physics.waypoint,
             buildings: this.buildingFootprints,
-            cars: this.city.cars.map((c) => ({ x: c.position.x, z: c.position.z })),
+            cars: this.city.cars.map((c) => ({
+              x: c.position.x,
+              z: c.position.z,
+              isPolice: c.isPolice,
+            })),
+            helicopters: this.city.helicopters.map((h) => ({
+              x: h.position.x,
+              z: h.position.z,
+            })),
+            tanks: this.city.tanks.map((t) => ({
+              x: t.position.x,
+              z: t.position.z,
+            })),
             cores: this.city.cores
               .filter((c) => !c.collected)
               .map((c) => ({ x: c.position.x, z: c.position.z })),
@@ -543,6 +700,10 @@ export class RopeHeroEngine {
     (this.targetReticle.material as THREE.Material).dispose();
     this.shockwaveRing.geometry.dispose();
     (this.shockwaveRing.material as THREE.Material).dispose();
+    this.waypointBeam.geometry.dispose();
+    (this.waypointBeam.material as THREE.Material).dispose();
+    this.shellGeo.dispose();
+    this.shellMat.dispose();
 
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

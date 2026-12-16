@@ -22,7 +22,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK Platform 34 & NDK
+      - name: Setup Android SDK Platform 35 & NDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)"
@@ -31,7 +31,7 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;${{ env.NDK_VERSION }}"
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;${{ env.NDK_VERSION }}"
           echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/${{ env.NDK_VERSION }}" >> $GITHUB_ENV
@@ -79,14 +79,14 @@ jobs:
           cp -f "$LIBCXX" "$JNI_DIR/libc++_shared.so"
           LLVM_STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
           if [ -x "$LLVM_STRIP" ]; then
-            "$LLVM_STRIP" --strip-unneeded "$JNI_DIR"/*.so
+            "$LLVM_STRIP" --strip-all "$JNI_DIR"/*.so
           fi
           ls -lh "$JNI_DIR"
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.7"
+          gradle-version: "8.11.1"
 
       - name: Build Debug APK
         working-directory: bevy-rope-hero/android

@@ -36,6 +36,37 @@ export interface TrafficCar {
   laneCoord: number;
   baseSpeed: number;
   stunTimer: number;
+  isPolice: boolean;
+  playerDriven: boolean;
+  yaw: number;
+  forwardSpeed: number;
+}
+
+export interface HelicopterVehicle {
+  group: THREE.Group;
+  mainRotor: THREE.Group;
+  tailRotor: THREE.Group;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  rotorSpeed: number;
+  engineOn: boolean;
+  playerDriven: boolean;
+}
+
+export interface TankVehicle {
+  group: THREE.Group;
+  turret: THREE.Group;
+  muzzlePoint: THREE.Object3D;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  yaw: number;
+  turretYaw: number;
+  forwardSpeed: number;
+  fireCooldown: number;
+  playerDriven: boolean;
 }
 
 export interface EnergyCore {
@@ -45,14 +76,17 @@ export interface EnergyCore {
   phase: number;
 }
 
-export const AVENUE_CENTERS = [-128, -64, 0, 64, 128];
-export const BLOCK_CENTERS = [-96, -32, 32, 96];
+export const AVENUE_CENTERS = [-192, -128, -64, 0, 64, 128, 192];
+export const BLOCK_CENTERS = [-160, -96, -32, 32, 96, 160];
+export const MAP_HALF_EXTENT = 225;
 
 export interface CityWorld {
   root: THREE.Group;
   colliders: BuildingCollider[];
   props: DynamicPropBody[];
   cars: TrafficCar[];
+  helicopters: HelicopterVehicle[];
+  tanks: TankVehicle[];
   cores: EnergyCore[];
   disposables: Array<{ dispose: () => void }>;
 }
@@ -71,6 +105,8 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
   const colliders: BuildingCollider[] = [];
   const props: DynamicPropBody[] = [];
   const cars: TrafficCar[] = [];
+  const helicopters: HelicopterVehicle[] = [];
+  const tanks: TankVehicle[] = [];
   const cores: EnergyCore[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
 
@@ -79,7 +115,7 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
   // Extended urban base ground plane
   const asphaltTex = createAsphaltTexture(maxAnisotropy);
   disposables.push(asphaltTex);
-  const groundGeo = new THREE.PlaneGeometry(900, 900);
+  const groundGeo = new THREE.PlaneGeometry(1100, 1100);
   const groundMat = new THREE.MeshStandardMaterial({
     map: asphaltTex,
     roughness: 0.88,
@@ -92,9 +128,9 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
   ground.receiveShadow = !isSoftwareGl;
   root.add(ground);
 
-  // Proper paved 4-lane avenues at AVENUE_CENTERS (-128, -64, 0, 64, 128), width 20m
-  const roadTexZ = createRoadStripTexture(maxAnisotropy, 16);
-  const roadGeoZ = new THREE.PlaneGeometry(20, 340);
+  // Paved 4-lane avenues across 7x7 grid (-192..192), length 460m
+  const roadTexZ = createRoadStripTexture(maxAnisotropy, 22);
+  const roadGeoZ = new THREE.PlaneGeometry(20, 460);
   const roadMatZ = new THREE.MeshStandardMaterial({
     map: roadTexZ,
     roughness: 0.78,
@@ -119,7 +155,7 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     root.add(roadX);
   }
 
-  // Intersection asphalt pads + crosswalk stripes so overlapping roads never z-fight
+  // Intersection asphalt pads
   const interGeo = new THREE.PlaneGeometry(21.5, 21.5);
   const interMat = new THREE.MeshStandardMaterial({
     color: 0x111827,
@@ -141,7 +177,6 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       pad.receiveShadow = !isSoftwareGl;
       root.add(pad);
 
-      // Crosswalk zebra markings on 4 sides of each inner intersection
       if (Math.abs(ax) <= 64 && Math.abs(az) <= 64 && !(ax === 0 && az === 0)) {
         for (let s = -3; s <= 3; s += 2) {
           const zNorth = new THREE.Mesh(stripeGeo, stripeMat);
@@ -158,7 +193,7 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     }
   }
 
-  // Central Spawn Plaza Island at (0, 0) (radius 8.5m, completely clear of outer avenues)
+  // Central Spawn Plaza Island at (0, 0)
   const plazaGeo = new THREE.CylinderGeometry(8.2, 8.8, 0.28, 32);
   const plazaMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
@@ -223,31 +258,94 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     roughness: 0.25,
     metalness: 0.6,
   });
+  const heliPadMat = new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    emissive: 0x10b981,
+    emissiveIntensity: 0.9,
+    side: THREE.DoubleSide,
+  });
   const poleMat = new THREE.MeshStandardMaterial({
     color: 0x475569,
     roughness: 0.4,
     metalness: 0.8,
   });
-  disposables.push(towerMatCool, towerMatWarm, trimMat, beaconMat, cyanAccentMat, poleMat);
+  disposables.push(
+    towerMatCool,
+    towerMatWarm,
+    trimMat,
+    beaconMat,
+    cyanAccentMat,
+    heliPadMat,
+    poleMat
+  );
 
   const sidewalkGeo = new THREE.BoxGeometry(42, 0.24, 42);
   const poleGeo = new THREE.CylinderGeometry(0.12, 0.16, 6.0, 6);
   const lampGeo = new THREE.BoxGeometry(0.9, 0.22, 0.4);
   disposables.push(sidewalkGeo, poleGeo, lampGeo);
 
-  // Build 16 strictly aligned City Blocks (4x4 grid at ±32, ±96)
-  // Every avenue is 20m wide (e.g. -10..10, 54..74), so block pads [11..53] (42m) NEVER touch roads!
+  // Reserve 2 open military/helipad blocks so helicopters & tanks have spacious open yards:
+  // (32, -32) -> Open Central Helipad Yard (super close to spawn!)
+  // (-32, -32) -> Open Central Armor Tank Yard (super close to spawn!)
+  // (160, -96) -> East Airport Helipad
+  // (-160, 96) -> West Armor Depot
   let blockIdx = 0;
   for (const bx of BLOCK_CENTERS) {
     for (const bz of BLOCK_CENTERS) {
-      // Raised Concrete Sidewalk Pad (42m x 42m)
       const pad = new THREE.Mesh(sidewalkGeo, sidewalkMat);
       pad.position.set(bx, 0.12, bz);
       pad.receiveShadow = !isSoftwareGl;
       root.add(pad);
 
-      // Corner Streetlights on inner blocks
-      if (Math.abs(bx) < 60 && Math.abs(bz) < 60) {
+      const isHelipadBlock =
+        (bx === 32 && bz === -32) || (bx === 160 && bz === -96);
+      const isTankYardBlock =
+        (bx === -32 && bz === -32) || (bx === -160 && bz === 96);
+
+      if (isHelipadBlock) {
+        const ringGeo = new THREE.RingGeometry(8.5, 9.5, 36);
+        const hBarGeo = new THREE.PlaneGeometry(1.4, 7.5);
+        const hMidGeo = new THREE.PlaneGeometry(5.2, 1.4);
+        disposables.push(ringGeo, hBarGeo, hMidGeo);
+
+        const ring = new THREE.Mesh(ringGeo, heliPadMat);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(bx, 0.26, bz);
+        const hL = new THREE.Mesh(hBarGeo, heliPadMat);
+        hL.rotation.x = -Math.PI / 2;
+        hL.position.set(bx - 2.6, 0.265, bz);
+        const hR = new THREE.Mesh(hBarGeo, heliPadMat);
+        hR.rotation.x = -Math.PI / 2;
+        hR.position.set(bx + 2.6, 0.265, bz);
+        const hM = new THREE.Mesh(hMidGeo, heliPadMat);
+        hM.rotation.x = -Math.PI / 2;
+        hM.position.set(bx, 0.265, bz);
+        root.add(ring, hL, hR, hM);
+
+        helicopters.push(
+          createHelicopter(root, new THREE.Vector3(bx, 0.24, bz), disposables, isSoftwareGl)
+        );
+        blockIdx++;
+        continue;
+      }
+
+      if (isTankYardBlock) {
+        const padRingGeo = new THREE.RingGeometry(9.0, 10.0, 4);
+        disposables.push(padRingGeo);
+        const depotRing = new THREE.Mesh(padRingGeo, beaconMat);
+        depotRing.rotation.x = -Math.PI / 2;
+        depotRing.rotation.z = Math.PI / 4;
+        depotRing.position.set(bx, 0.26, bz);
+        root.add(depotRing);
+
+        tanks.push(
+          createTank(root, new THREE.Vector3(bx, 0.24, bz), disposables, isSoftwareGl)
+        );
+        blockIdx++;
+        continue;
+      }
+
+      if (Math.abs(bx) <= 96 && Math.abs(bz) <= 96) {
         const sx = bx > 0 ? bx - 19.5 : bx + 19.5;
         const sz = bz > 0 ? bz - 19.5 : bz + 19.5;
         const pole = new THREE.Mesh(poleGeo, poleMat);
@@ -257,15 +355,13 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
         root.add(pole, lamp);
       }
 
-      // Skyscraper strictly inside [bx - 13, bx + 13] -> max width/depth 26m, leaves 8m sidewalk margin!
       const w = 18 + Math.floor(rand() * 8);
       const d = 18 + Math.floor(rand() * 8);
-      const h = 34 + Math.floor(rand() * 58);
+      const h = 34 + Math.floor(rand() * 68);
 
       const towerGroup = new THREE.Group();
       towerGroup.position.set(bx, 0.24, bz);
 
-      // 1. Podium base
       const podiumH = 4.5;
       const podiumGeo = new THREE.BoxGeometry(w + 2.4, podiumH, d + 2.4);
       const podium = new THREE.Mesh(podiumGeo, trimMat);
@@ -275,7 +371,6 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       towerGroup.add(podium);
       disposables.push(podiumGeo);
 
-      // 2. Main curtain-wall shaft
       const shaftH = h - podiumH;
       const shaftGeo = new THREE.BoxGeometry(w, shaftH, d);
       const useWarm = rand() > 0.45;
@@ -286,7 +381,6 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       towerGroup.add(shaft);
       disposables.push(shaftGeo);
 
-      // 3. Stepped crown + rooftop parapet
       const crownW = w * 0.65;
       const crownD = d * 0.65;
       const crownH = 4.6;
@@ -296,14 +390,12 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       towerGroup.add(crown);
       disposables.push(crownGeo);
 
-      // 4. Rooftop antenna spire
       const spireGeo = new THREE.CylinderGeometry(0.16, 0.4, 7.5, 8);
       const spire = new THREE.Mesh(spireGeo, useWarm ? beaconMat : cyanAccentMat);
       spire.position.y = h + crownH + 3.75;
       towerGroup.add(spire);
       disposables.push(spireGeo);
 
-      // 5. Roof ledge strip for strong silhouette readability
       const ledgeGeo = new THREE.BoxGeometry(w + 0.7, 0.75, d + 0.7);
       const ledge = new THREE.Mesh(ledgeGeo, useWarm ? beaconMat : cyanAccentMat);
       ledge.position.y = h - 0.35;
@@ -325,8 +417,7 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
         depth: d,
       });
 
-      // Place rooftop Energy Cores offset safely on the roof ledge (not inside crown)
-      if (blockIdx % 2 === 0 && cores.length < 8) {
+      if (blockIdx % 2 === 0 && cores.length < 14) {
         cores.push(
           createEnergyCore(
             root,
@@ -339,7 +430,7 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     }
   }
 
-  // Mid-air avenue corridor Energy Cores to reward high-speed rope swings
+  // Mid-air avenue corridor Energy Cores across the expanded 450m city
   const aerialCorridors: Array<[number, number, number]> = [
     [0, 18, -32],
     [0, 22, 32],
@@ -347,12 +438,16 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     [32, 24, 0],
     [-64, 26, -32],
     [64, 28, 32],
+    [128, 30, 0],
+    [-128, 28, -64],
+    [0, 32, -128],
+    [0, 30, 128],
   ];
   for (const [cx, cy, cz] of aerialCorridors) {
     cores.push(createEnergyCore(root, new THREE.Vector3(cx, cy, cz), disposables));
   }
 
-  // Dynamic Physics Crates on block corners & plaza perimeter (away from road lanes)
+  // Dynamic Physics Crates around corners
   const crateGeo = new THREE.BoxGeometry(1.6, 1.6, 1.6);
   const crateBandGeo = new THREE.BoxGeometry(1.66, 0.3, 1.66);
   const crateMat = new THREE.MeshStandardMaterial({
@@ -369,9 +464,9 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
 
   const crateSpots: Array<[number, number]> = [
     [15, 15], [17, 15], [-15, 15], [-17, 15],
-    [15, -15], [17, -15], [-15, -15], [-17, -15],
-    [15, 48], [-15, 48], [15, -48], [-15, -48],
+    [15, -15], [-15, -15], [15, 48], [-15, 48],
     [48, 15], [-48, 15], [48, -15], [-48, -15],
+    [80, 15], [-80, 15], [15, 80], [-15, -80],
   ];
   for (const [cx, cz] of crateSpots) {
     const crateGroup = new THREE.Group();
@@ -395,8 +490,8 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     });
   }
 
-  // Moving Multi-Part Urban Traffic Vehicles + Police Cruisers STRICTLY on clear avenue lanes (±64 ± 4.8, ±128 ± 4.8)
-  const carColors = [0xef4444, 0x0f172a, 0xf59e0b, 0x10b981, 0x0f172a, 0x3b82f6];
+  // Moving Urban Traffic Vehicles + Police Cruisers (all drivable!) + 1 parked Hero Sports Car right next to Spawn Plaza
+  const carColors = [0xef4444, 0x0f172a, 0xf59e0b, 0x10b981, 0x0f172a, 0x3b82f6, 0xa855f7];
   const chassisGeo = new THREE.BoxGeometry(2.1, 0.72, 4.4);
   const cabinGeo = new THREE.BoxGeometry(1.75, 0.65, 2.2);
   const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.32, 12);
@@ -423,26 +518,30 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     taillightMat
   );
 
-  const lanes: Array<{ axis: 'x' | 'z'; offset: number; dir: 1 | -1; start: number }> = [
-    { axis: 'z', offset: -64 + 4.8, dir: 1, start: -110 },
-    { axis: 'z', offset: -64 - 4.8, dir: -1, start: 95 },
-    { axis: 'z', offset: 64 + 4.8, dir: 1, start: -45 },
-    { axis: 'z', offset: 64 - 4.8, dir: -1, start: 115 },
-    { axis: 'x', offset: -64 + 4.8, dir: 1, start: -90 },
-    { axis: 'x', offset: -64 - 4.8, dir: -1, start: 80 },
-    { axis: 'x', offset: 64 + 4.8, dir: 1, start: -30 },
-    { axis: 'x', offset: 64 - 4.8, dir: -1, start: 60 },
-    { axis: 'z', offset: 128 - 4.8, dir: -1, start: 40 },
+  const lanes: Array<{ axis: 'x' | 'z'; offset: number; dir: 1 | -1; start: number; parked?: boolean }> = [
+    { axis: 'z', offset: 5.0, dir: 1, start: 14, parked: true }, // Parked sports car right near spawn!
+    { axis: 'z', offset: -64 + 4.8, dir: 1, start: -150 },
+    { axis: 'z', offset: -64 - 4.8, dir: -1, start: 135 },
+    { axis: 'z', offset: 64 + 4.8, dir: 1, start: -70 },
+    { axis: 'z', offset: 64 - 4.8, dir: -1, start: 155 },
+    { axis: 'x', offset: -64 + 4.8, dir: 1, start: -120 },
+    { axis: 'x', offset: -64 - 4.8, dir: -1, start: 110 },
+    { axis: 'x', offset: 64 + 4.8, dir: 1, start: -40 },
+    { axis: 'x', offset: 64 - 4.8, dir: -1, start: 90 },
+    { axis: 'z', offset: 128 - 4.8, dir: -1, start: 60 },
+    { axis: 'z', offset: -128 + 4.8, dir: 1, start: -80 },
     { axis: 'x', offset: -128 + 4.8, dir: 1, start: -50 },
+    { axis: 'x', offset: 128 - 4.8, dir: -1, start: 70 },
+    { axis: 'z', offset: 192 - 4.8, dir: -1, start: 30 },
   ];
 
   lanes.forEach((lane, idx) => {
-    const isPolice = idx === 1 || idx === 4 || idx === 7;
+    const isPolice = idx === 2 || idx === 5 || idx === 8 || idx === 11;
     const carGroup = new THREE.Group();
     const paintMat = new THREE.MeshStandardMaterial({
-      color: isPolice ? 0x0f172a : carColors[idx % carColors.length],
+      color: idx === 0 ? 0xf59e0b : isPolice ? 0x0f172a : carColors[idx % carColors.length],
       roughness: 0.25,
-      metalness: 0.7,
+      metalness: 0.72,
     });
     disposables.push(paintMat);
 
@@ -491,12 +590,17 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       lane.axis === 'z'
         ? new THREE.Vector3(lane.offset, 0.04, lane.start)
         : new THREE.Vector3(lane.start, 0.04, lane.offset);
+    const initialYaw =
+      lane.axis === 'z'
+        ? lane.dir === 1
+          ? 0
+          : Math.PI
+        : lane.dir === 1
+          ? Math.PI / 2
+          : -Math.PI / 2;
+
     carGroup.position.copy(pos);
-    if (lane.axis === 'z') {
-      carGroup.rotation.y = lane.dir === 1 ? 0 : Math.PI;
-    } else {
-      carGroup.rotation.y = lane.dir === 1 ? Math.PI / 2 : -Math.PI / 2;
-    }
+    carGroup.rotation.y = initialYaw;
 
     root.add(carGroup);
     cars.push({
@@ -507,8 +611,12 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       axis: lane.axis,
       dir: lane.dir,
       laneCoord: lane.offset,
-      baseSpeed: isPolice ? 17 + (idx % 2) * 2 : 12 + (idx % 3) * 3,
+      baseSpeed: lane.parked ? 0 : isPolice ? 17 + (idx % 2) * 2 : 13 + (idx % 3) * 2.5,
       stunTimer: 0,
+      isPolice,
+      playerDriven: false,
+      yaw: initialYaw,
+      forwardSpeed: 0,
     });
   });
 
@@ -517,8 +625,196 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     colliders,
     props,
     cars,
+    helicopters,
+    tanks,
     cores,
     disposables,
+  };
+}
+
+function createHelicopter(
+  root: THREE.Group,
+  pos: THREE.Vector3,
+  disposables: Array<{ dispose: () => void }>,
+  isSoftwareGl: boolean
+): HelicopterVehicle {
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0x0f766e,
+    roughness: 0.32,
+    metalness: 0.62,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.45,
+    roughness: 0.3,
+    metalness: 0.7,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    roughness: 0.12,
+    metalness: 0.88,
+  });
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.5,
+    metalness: 0.8,
+  });
+  disposables.push(bodyMat, accentMat, glassMat, metalMat);
+
+  // Skids
+  const skidGeo = new THREE.BoxGeometry(0.18, 0.16, 4.6);
+  const strutGeo = new THREE.BoxGeometry(0.12, 0.75, 0.16);
+  const hullGeo = new THREE.BoxGeometry(2.3, 1.55, 4.8);
+  const cockpitGeo = new THREE.BoxGeometry(2.05, 1.15, 1.8);
+  const tailGeo = new THREE.BoxGeometry(0.55, 0.55, 4.6);
+  const finGeo = new THREE.BoxGeometry(0.18, 1.65, 0.9);
+  const mastGeo = new THREE.CylinderGeometry(0.16, 0.2, 0.85, 10);
+  const bladeGeo = new THREE.BoxGeometry(10.2, 0.08, 0.34);
+  const tailBladeGeo = new THREE.BoxGeometry(0.08, 1.85, 0.2);
+  disposables.push(
+    skidGeo,
+    strutGeo,
+    hullGeo,
+    cockpitGeo,
+    tailGeo,
+    finGeo,
+    mastGeo,
+    bladeGeo,
+    tailBladeGeo
+  );
+
+  for (const sx of [-1.25, 1.25]) {
+    const skid = new THREE.Mesh(skidGeo, metalMat);
+    skid.position.set(sx, 0.08, 0);
+    group.add(skid);
+    for (const sz of [-1.2, 1.2]) {
+      const strut = new THREE.Mesh(strutGeo, metalMat);
+      strut.position.set(sx * 0.88, 0.48, sz);
+      group.add(strut);
+    }
+  }
+
+  const hull = new THREE.Mesh(hullGeo, bodyMat);
+  hull.position.set(0, 1.45, -0.1);
+  hull.castShadow = !isSoftwareGl;
+  const cockpit = new THREE.Mesh(cockpitGeo, glassMat);
+  cockpit.position.set(0, 1.42, 2.25);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.36, 0.25, 4.4), accentMat);
+  stripe.position.set(0, 1.35, -0.1);
+  const tail = new THREE.Mesh(tailGeo, bodyMat);
+  tail.position.set(0, 1.65, -4.4);
+  const fin = new THREE.Mesh(finGeo, accentMat);
+  fin.position.set(0, 2.15, -6.45);
+  const mast = new THREE.Mesh(mastGeo, metalMat);
+  mast.position.set(0, 2.6, 0);
+  group.add(hull, cockpit, stripe, tail, fin, mast);
+
+  const mainRotor = new THREE.Group();
+  mainRotor.position.set(0, 3.05, 0);
+  const blade1 = new THREE.Mesh(bladeGeo, metalMat);
+  const blade2 = new THREE.Mesh(bladeGeo, metalMat);
+  blade2.rotation.y = Math.PI / 2;
+  mainRotor.add(blade1, blade2);
+  group.add(mainRotor);
+
+  const tailRotor = new THREE.Group();
+  tailRotor.position.set(0.32, 2.15, -6.5);
+  const tb1 = new THREE.Mesh(tailBladeGeo, accentMat);
+  const tb2 = new THREE.Mesh(tailBladeGeo, accentMat);
+  tb2.rotation.x = Math.PI / 2;
+  tailRotor.add(tb1, tb2);
+  group.add(tailRotor);
+
+  group.position.copy(pos);
+  root.add(group);
+
+  return {
+    group,
+    mainRotor,
+    tailRotor,
+    position: pos.clone(),
+    velocity: new THREE.Vector3(),
+    yaw: Math.PI,
+    pitch: 0,
+    roll: 0,
+    rotorSpeed: 0,
+    engineOn: false,
+    playerDriven: false,
+  };
+}
+
+function createTank(
+  root: THREE.Group,
+  pos: THREE.Vector3,
+  disposables: Array<{ dispose: () => void }>,
+  isSoftwareGl: boolean
+): TankVehicle {
+  const group = new THREE.Group();
+  const armorMat = new THREE.MeshStandardMaterial({
+    color: 0x3f6212,
+    roughness: 0.62,
+    metalness: 0.35,
+  });
+  const treadMat = new THREE.MeshStandardMaterial({
+    color: 0x111827,
+    roughness: 0.88,
+    metalness: 0.25,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.4,
+    roughness: 0.35,
+    metalness: 0.7,
+  });
+  disposables.push(armorMat, treadMat, trimMat);
+
+  const hullGeo = new THREE.BoxGeometry(3.3, 1.25, 6.2);
+  const treadGeo = new THREE.BoxGeometry(0.85, 1.05, 6.5);
+  const turretGeo = new THREE.BoxGeometry(2.5, 0.95, 3.1);
+  const barrelGeo = new THREE.CylinderGeometry(0.18, 0.22, 4.6, 10);
+  barrelGeo.rotateX(Math.PI / 2);
+  disposables.push(hullGeo, treadGeo, turretGeo, barrelGeo);
+
+  const hull = new THREE.Mesh(hullGeo, armorMat);
+  hull.position.set(0, 1.05, 0);
+  hull.castShadow = !isSoftwareGl;
+  const treadL = new THREE.Mesh(treadGeo, treadMat);
+  treadL.position.set(-1.75, 0.56, 0);
+  const treadR = new THREE.Mesh(treadGeo, treadMat);
+  treadR.position.set(1.75, 0.56, 0);
+  group.add(hull, treadL, treadR);
+
+  const turret = new THREE.Group();
+  turret.position.set(0, 1.75, -0.15);
+  const turretBody = new THREE.Mesh(turretGeo, armorMat);
+  turretBody.position.y = 0.4;
+  turretBody.castShadow = !isSoftwareGl;
+  const hatch = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.48, 0.22, 10), trimMat);
+  hatch.position.set(0, 0.92, -0.35);
+  const barrel = new THREE.Mesh(barrelGeo, treadMat);
+  barrel.position.set(0, 0.45, 3.4);
+  const muzzlePoint = new THREE.Object3D();
+  muzzlePoint.position.set(0, 0.45, 5.8);
+  turret.add(turretBody, hatch, barrel, muzzlePoint);
+  group.add(turret);
+
+  group.position.copy(pos);
+  root.add(group);
+
+  return {
+    group,
+    turret,
+    muzzlePoint,
+    position: pos.clone(),
+    velocity: new THREE.Vector3(),
+    yaw: 0,
+    turretYaw: 0,
+    forwardSpeed: 0,
+    fireCooldown: 0,
+    playerDriven: false,
   };
 }
 
