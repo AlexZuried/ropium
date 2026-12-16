@@ -1,0 +1,6 @@
+{
+  "name": "Apex Rope Hero — Bevy Mobile & 3D Sandbox",
+  "description": "Mobile-first 3D Rope Hero physics game built for Bevy 0.20 + Avian3D on GitHub Pages with an interactive Three.js WebGL sandbox and touch controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
