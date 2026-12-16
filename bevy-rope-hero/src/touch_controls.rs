@@ -612,6 +612,8 @@ fn gather_mobile_touch_and_keyboard_input(
 }
 
 fn update_touch_hud_visuals(
+    time: Res<Time>,
+    mut hud_timer: Local<f32>,
     state: Res<TouchInputState>,
     rope: Res<RopeState>,
     score: Res<CoreScore>,
@@ -632,63 +634,96 @@ fn update_touch_hud_visuals(
         knob.top = Val::Px(-state.move_axis.y * 40.0);
     }
 
+    *hud_timer += time.delta_secs();
     if let Ok((tf, vel)) = hero_q.single() {
-        if let Ok(mut text) = hud_q.single_mut() {
-            let mode_str = vehicle.kind.map(|k| k.label()).unwrap_or("HERO");
-            **text = format!(
-                "{} · {:.0} m/s · Alt {:.0}m · Cores {}/{}",
-                mode_str,
-                vel.length(),
-                tf.translation.y.max(0.0),
-                score.collected,
-                score.total
-            );
+        if *hud_timer >= 0.2 {
+            *hud_timer = 0.0;
+            if let Ok(mut text) = hud_q.single_mut() {
+                let mode_str = vehicle.kind.map(|k| k.label()).unwrap_or("HERO");
+                let next_hud = format!(
+                    "{} · {:.0} m/s · Alt {:.0}m · Cores {}/{}",
+                    mode_str,
+                    vel.length(),
+                    tf.translation.y.max(0.0),
+                    score.collected,
+                    score.total
+                );
+                if **text != next_hud {
+                    **text = next_hud;
+                }
+            }
         }
-        if let Ok(mut dot) = map_dot_q.single_mut() {
-            let mx = 130.0 + (tf.translation.x / MAP_HALF_EXTENT) * 120.0;
-            let mz = 130.0 + (tf.translation.z / MAP_HALF_EXTENT) * 120.0;
-            dot.left = Val::Px((mx - 5.0).clamp(4.0, 246.0));
-            dot.top = Val::Px((mz - 5.0).clamp(4.0, 246.0));
+        if state.map_open {
+            if let Ok(mut dot) = map_dot_q.single_mut() {
+                let mx = 130.0 + (tf.translation.x / MAP_HALF_EXTENT) * 120.0;
+                let mz = 130.0 + (tf.translation.z / MAP_HALF_EXTENT) * 120.0;
+                dot.left = Val::Px((mx - 5.0).clamp(4.0, 246.0));
+                dot.top = Val::Px((mz - 5.0).clamp(4.0, 246.0));
+            }
         }
     }
 
     if let Ok((mut vis, mut bg)) = veh_root_q.single_mut() {
         if let Some(kind) = vehicle.kind {
-            *vis = Visibility::Visible;
-            *bg = BackgroundColor(Color::srgba(0.92, 0.25, 0.32, 0.92));
+            if *vis != Visibility::Visible {
+                *vis = Visibility::Visible;
+            }
+            let exit_col = Color::srgba(0.92, 0.25, 0.32, 0.92);
+            if bg.0 != exit_col {
+                bg.0 = exit_col;
+            }
             if let Ok(mut label) = veh_label_q.single_mut() {
-                **label = format!("EXIT {}", kind.label());
+                let next_lbl = format!("EXIT {}", kind.label());
+                if **label != next_lbl {
+                    **label = next_lbl;
+                }
             }
         } else if let Some(kind) = vehicle.nearby_kind {
-            *vis = Visibility::Visible;
-            *bg = BackgroundColor(Color::srgba(0.08, 0.78, 0.50, 0.92));
-            if let Ok(mut label) = veh_label_q.single_mut() {
-                **label = match kind {
-                    VehicleKind::Helicopter => "FLY HELI".into(),
-                    VehicleKind::Tank => "DRIVE TANK".into(),
-                    VehicleKind::Police => "DRIVE COP".into(),
-                    VehicleKind::Car => "DRIVE CAR".into(),
-                };
+            if *vis != Visibility::Visible {
+                *vis = Visibility::Visible;
             }
-        } else {
+            let enter_col = Color::srgba(0.08, 0.78, 0.50, 0.92);
+            if bg.0 != enter_col {
+                bg.0 = enter_col;
+            }
+            if let Ok(mut label) = veh_label_q.single_mut() {
+                let next_lbl = match kind {
+                    VehicleKind::Helicopter => "FLY HELI",
+                    VehicleKind::Tank => "DRIVE TANK",
+                    VehicleKind::Police => "DRIVE COP",
+                    VehicleKind::Car => "DRIVE CAR",
+                };
+                if **label != next_lbl {
+                    **label = next_lbl.into();
+                }
+            }
+        } else if *vis != Visibility::Hidden {
             *vis = Visibility::Hidden;
         }
     }
 
     if let Ok(mut map_vis) = map_root_q.single_mut() {
-        *map_vis = if state.map_open {
+        let target_vis = if state.map_open {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
+        if *map_vis != target_vis {
+            *map_vis = target_vis;
+        }
     }
 
-    if let Ok(mut mode_txt) = map_mode_q.single_mut() {
-        **mode_txt = if state.map_teleport_mode {
-            "CITY MAP — TAP TO SET PIN (TAP HERE: TELEPORT)".into()
-        } else {
-            "CITY MAP — TAP TO TELEPORT (TAP HERE: PIN)".into()
-        };
+    if state.map_open {
+        if let Ok(mut mode_txt) = map_mode_q.single_mut() {
+            let next_mode = if state.map_teleport_mode {
+                "CITY MAP — TAP TO SET PIN (TAP HERE: TELEPORT)"
+            } else {
+                "CITY MAP — TAP TO TELEPORT (TAP HERE: PIN)"
+            };
+            if **mode_txt != next_mode {
+                **mode_txt = next_mode.into();
+            }
+        }
     }
 
     for (slot, mut text) in &mut action_labels_q {
@@ -710,7 +745,9 @@ fn update_touch_hud_visuals(
             (None, ActionButtonLabel::Mid) => "REEL",
             (None, ActionButtonLabel::Low) => "SLAM",
         };
-        **text = next.into();
+        if **text != next {
+            **text = next.into();
+        }
     }
 
     if let Ok(mut border) = crosshair_q.single_mut() {

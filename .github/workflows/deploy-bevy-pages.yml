@@ -40,6 +40,8 @@ jobs:
             ~/.cargo/git/db/
             bevy-rope-hero/target/
           key: ${{ runner.os }}-bevy-wasm-${{ hashFiles('bevy-rope-hero/Cargo.toml', 'bevy-rope-hero/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bevy-wasm-
 
       - name: Install binaryen (wasm-opt)
         run: sudo apt-get update && sudo apt-get install -y binaryen
@@ -65,7 +67,7 @@ jobs:
             WASM_BIN="target/wasm32-unknown-unknown/release/apex_rope_hero.wasm"
           fi
           wasm-bindgen --out-dir dist/pkg --out-name apex_rope_hero --target web "$WASM_BIN"
-          wasm-opt -Oz --all-features -o dist/pkg/apex_rope_hero_bg.wasm dist/pkg/apex_rope_hero_bg.wasm || true
+          wasm-opt -O3 --all-features -o dist/pkg/apex_rope_hero_bg.wasm dist/pkg/apex_rope_hero_bg.wasm || true
           cp index.html dist/index.html
           if [ -d assets ]; then cp -r assets dist/assets; fi
 

@@ -41,6 +41,7 @@ pub fn run_app() {
             affects_lightmapped_meshes: true,
         })
         .insert_resource(Gravity(Vec3::NEG_Y * 24.0))
+        .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_plugins((
             DefaultPlugins
                 .set(WindowPlugin {

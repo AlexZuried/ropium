@@ -87,12 +87,13 @@ impl Plugin for RopePhysicsPlugin {
 }
 
 fn process_map_teleport(
+    mut commands: Commands,
     mut waypoint: ResMut<WaypointState>,
     mut active_vehicle: ResMut<ActiveVehicle>,
     mut rope: ResMut<RopeState>,
-    mut hero_q: Query<(&mut Transform, &mut LinearVelocity), With<Hero>>,
+    mut hero_q: Query<(Entity, &mut Transform, &mut LinearVelocity), With<Hero>>,
     mut cars_q: Query<&mut TrafficCar>,
-    mut helis_q: Query<&mut Helicopter>,
+    mut helis_q: Query<(&mut Helicopter, &mut GravityScale)>,
 ) {
     let Some(dest) = waypoint.pending_teleport.take() else {
         return;
@@ -104,14 +105,18 @@ fn process_map_teleport(
             car.driver_controlled = false;
             car.parked = true;
         }
-        if let Ok(mut heli) = helis_q.get_mut(ent) {
+        if let Ok((mut heli, mut grav)) = helis_q.get_mut(ent) {
             heli.pilot_controlled = false;
+            grav.0 = 0.35;
         }
     }
     active_vehicle.kind = None;
     rope.active = false;
 
-    if let Ok((mut tf, mut vel)) = hero_q.single_mut() {
+    if let Ok((hero_entity, mut tf, mut vel)) = hero_q.single_mut() {
+        commands
+            .entity(hero_entity)
+            .remove::<(RigidBodyDisabled, ColliderDisabled)>();
         let clamped_x = dest.x.clamp(-(MAP_HALF_EXTENT - 14.0), MAP_HALF_EXTENT - 14.0);
         let clamped_z = dest.y.clamp(-(MAP_HALF_EXTENT - 14.0), MAP_HALF_EXTENT - 14.0);
         // Drop smoothly from sky height so teleport never lands inside a skyscraper
@@ -121,10 +126,12 @@ fn process_map_teleport(
 }
 
 fn detect_and_toggle_vehicles(
+    mut commands: Commands,
     mut input: ResMut<TouchInputState>,
     mut active_vehicle: ResMut<ActiveVehicle>,
     mut rope: ResMut<RopeState>,
-    mut hero_q: Query<(&mut Transform, &mut LinearVelocity), With<Hero>>,
+    spatial_query: SpatialQuery,
+    mut hero_q: Query<(Entity, &mut Transform, &mut LinearVelocity), With<Hero>>,
     mut cars_q: Query<(Entity, &Transform, &mut TrafficCar), Without<Hero>>,
     mut helis_q: Query<
         (Entity, &Transform, &mut Helicopter, &mut GravityScale),
@@ -135,7 +142,7 @@ fn detect_and_toggle_vehicles(
         (With<Tank>, Without<Hero>, Without<TrafficCar>, Without<Helicopter>),
     >,
 ) {
-    let Ok((mut hero_tf, mut hero_vel)) = hero_q.single_mut() else {
+    let Ok((hero_entity, mut hero_tf, mut hero_vel)) = hero_q.single_mut() else {
         return;
     };
 
@@ -183,21 +190,45 @@ fn detect_and_toggle_vehicles(
 
     // Exit active vehicle
     if let Some(ent) = active_vehicle.entity.take() {
-        let mut exit_pos = hero_tf.translation + Vec3::new(3.8, 1.0, 0.0);
+        let mut veh_pos = hero_tf.translation;
+        let mut exit_dist = 3.5_f32;
         if let Ok((_, tf, mut car)) = cars_q.get_mut(ent) {
             car.driver_controlled = false;
             car.parked = true;
-            exit_pos = tf.translation + Vec3::new(3.2, 0.9, 0.0);
+            veh_pos = tf.translation;
+            exit_dist = 3.2;
         } else if let Ok((_, tf, mut heli, mut grav)) = helis_q.get_mut(ent) {
             heli.pilot_controlled = false;
-            grav.0 = 1.0;
-            exit_pos = tf.translation + Vec3::new(4.0, 0.5, 0.0);
+            grav.0 = 0.35; // Soft descent onto rooftops or ground with solid Avian3D collision
+            veh_pos = tf.translation;
+            exit_dist = 4.0;
         } else if let Ok((_, tf)) = tanks_q.get(ent) {
-            exit_pos = tf.translation + Vec3::new(4.2, 1.0, 0.0);
+            veh_pos = tf.translation;
+            exit_dist = 4.2;
         }
+
+        // Probe outward directions so Hero never exits inside a skyscraper wall
+        let filter = SpatialQueryFilter::default().with_excluded_entities([hero_entity, ent]);
+        let dirs = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
+        let mut exit_pos = veh_pos + Vec3::Y * 2.6;
+        for d in dirs {
+            if let Ok(dir3) = Dir3::new(d) {
+                let blocked = spatial_query
+                    .cast_ray(veh_pos + Vec3::Y * 0.8, dir3, exit_dist + 0.8, true, &filter)
+                    .is_some();
+                if !blocked {
+                    exit_pos = veh_pos + d * exit_dist + Vec3::Y * 0.7;
+                    break;
+                }
+            }
+        }
+
         active_vehicle.kind = None;
+        commands
+            .entity(hero_entity)
+            .remove::<(RigidBodyDisabled, ColliderDisabled)>();
         hero_tf.translation = exit_pos;
-        hero_vel.0 = Vec3::new(0.0, 3.0, 0.0);
+        hero_vel.0 = Vec3::new(0.0, 2.5, 0.0);
         return;
     }
 
@@ -206,6 +237,10 @@ fn detect_and_toggle_vehicles(
         rope.active = false;
         active_vehicle.entity = Some(ent);
         active_vehicle.kind = Some(kind);
+        // Disable hero physics while seated so hero capsule NEVER fights vehicle collider!
+        commands
+            .entity(hero_entity)
+            .insert((RigidBodyDisabled, ColliderDisabled));
         match kind {
             VehicleKind::Car | VehicleKind::Police => {
                 if let Ok((_, _, mut car)) = cars_q.get_mut(ent) {

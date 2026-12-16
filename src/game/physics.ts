@@ -234,13 +234,63 @@ export function findSafeTeleportY(
   z: number,
   colliders: BuildingCollider[]
 ): number {
+  let maxY = 0.28;
   for (let i = 0; i < colliders.length; i++) {
     const b = colliders[i];
     if (x >= b.minX - 1.5 && x <= b.maxX + 1.5 && z >= b.minZ - 1.5 && z <= b.maxZ + 1.5) {
-      return b.maxY + 0.2;
+      maxY = Math.max(maxY, b.maxY + 0.2);
     }
   }
-  return 0.28;
+  return maxY;
+}
+
+function isInsideBuildingSide(
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  colliders: BuildingCollider[]
+): boolean {
+  for (let i = 0; i < colliders.length; i++) {
+    const b = colliders[i];
+    if (
+      x > b.minX - radius &&
+      x < b.maxX + radius &&
+      z > b.minZ - radius &&
+      z < b.maxZ + radius &&
+      y < b.maxY - 0.35
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findSafeExitPosition(
+  vehPos: THREE.Vector3,
+  vehYaw: number,
+  sideDist: number,
+  minY: number,
+  colliders: BuildingCollider[],
+  out: THREE.Vector3
+) {
+  const cosY = Math.cos(vehYaw);
+  const sinY = Math.sin(vehYaw);
+  const baseY = Math.max(minY, vehPos.y + 0.35);
+  const candidates: Array<[number, number, number]> = [
+    [vehPos.x + cosY * sideDist, baseY, vehPos.z - sinY * sideDist],
+    [vehPos.x - cosY * sideDist, baseY, vehPos.z + sinY * sideDist],
+    [vehPos.x - sinY * sideDist, baseY, vehPos.z - cosY * sideDist],
+    [vehPos.x, vehPos.y + 2.4, vehPos.z],
+  ];
+  for (let i = 0; i < candidates.length; i++) {
+    const [cx, cy, cz] = candidates[i];
+    if (!isInsideBuildingSide(cx, cy, cz, HERO_RADIUS + 0.2, colliders)) {
+      out.set(cx, cy, cz);
+      return;
+    }
+  }
+  out.set(vehPos.x, vehPos.y + 2.6, vehPos.z);
 }
 
 function findNearestVehicle(
@@ -331,20 +381,19 @@ export function stepSimulation(
         car.playerDriven = false;
         car.forwardSpeed = 0;
         car.baseSpeed = 0; // Stays parked where player left it
-        state.position.set(car.position.x + 2.6, Math.max(0.25, car.position.y + 0.3), car.position.z);
+        findSafeExitPosition(car.position, car.yaw, 2.7, 0.25, colliders, state.position);
       } else if (av.type === 'helicopter') {
         const heli = helicopters[av.index];
         heli.playerDriven = false;
         heli.engineOn = false;
-        state.position.set(heli.position.x + 3.4, heli.position.y + 0.5, heli.position.z);
+        findSafeExitPosition(heli.position, heli.yaw, 3.6, 0.25, colliders, state.position);
       } else if (av.type === 'tank') {
         const tank = tanks[av.index];
         tank.playerDriven = false;
         tank.forwardSpeed = 0;
-        state.position.set(tank.position.x + 3.4, Math.max(0.25, tank.position.y + 0.3), tank.position.z);
+        findSafeExitPosition(tank.position, tank.yaw, 3.6, 0.25, colliders, state.position);
       }
-      resolveAABBEntityCollision(state.position, state.velocity, HERO_RADIUS, colliders, 0);
-      state.velocity.set(0, 3.0, 0);
+      state.velocity.set(0, 2.5, 0);
       state.activeVehicle = null;
       state.ropeActive = false;
     } else if (state.nearbyVehicle) {
@@ -392,6 +441,9 @@ export function stepSimulation(
         car.forwardSpeed *= Math.max(0, 1 - 3.6 * dt);
       }
 
+      if (input.ropeHeld) {
+        car.forwardSpeed *= Math.max(0, 1 - 11.0 * dt);
+      }
       if (input.jumpQueued) {
         input.jumpQueued = false;
         car.forwardSpeed *= 0.35; // Handbrake
@@ -418,6 +470,33 @@ export function stepSimulation(
 
       if (resolveAABBEntityCollision(car.position, car.velocity, 2.2, colliders, 0.25)) {
         car.forwardSpeed *= -0.25;
+      }
+      // Solid pushback against tanks and grounded helicopters
+      for (let t = 0; t < tanks.length; t++) {
+        const dx = car.position.x - tanks[t].position.x;
+        const dz = car.position.z - tanks[t].position.z;
+        const dSq = dx * dx + dz * dz;
+        const minR = 4.6;
+        if (dSq < minR * minR && dSq > 0.001) {
+          const d = Math.sqrt(dSq);
+          car.position.x = tanks[t].position.x + (dx / d) * minR;
+          car.position.z = tanks[t].position.z + (dz / d) * minR;
+          car.forwardSpeed *= -0.25;
+        }
+      }
+      for (let hIdx = 0; hIdx < helicopters.length; hIdx++) {
+        const hh = helicopters[hIdx];
+        if (hh.position.y > 2.5) continue;
+        const dx = car.position.x - hh.position.x;
+        const dz = car.position.z - hh.position.z;
+        const dSq = dx * dx + dz * dz;
+        const minR = 4.4;
+        if (dSq < minR * minR && dSq > 0.001) {
+          const d = Math.sqrt(dSq);
+          car.position.x = hh.position.x + (dx / d) * minR;
+          car.position.z = hh.position.z + (dz / d) * minR;
+          car.forwardSpeed *= -0.25;
+        }
       }
       car.group.position.copy(car.position);
       car.group.rotation.set(0, car.yaw, 0);
@@ -487,16 +566,14 @@ export function stepSimulation(
       for (let i = 0; i < colliders.length; i++) {
         const b = colliders[i];
         if (
-          heli.position.x > b.minX - 2.6 &&
-          heli.position.x < b.maxX + 2.6 &&
-          heli.position.z > b.minZ - 2.6 &&
-          heli.position.z < b.maxZ + 2.6
+          heli.position.x > b.minX - 2.4 &&
+          heli.position.x < b.maxX + 2.4 &&
+          heli.position.z > b.minZ - 2.4 &&
+          heli.position.z < b.maxZ + 2.4
         ) {
-          if (prevY >= b.maxY - 0.6 && heli.position.y <= b.maxY) {
-            heli.position.y = b.maxY;
-            heli.velocity.y = Math.max(0, heli.velocity.y);
-            groundFloor = b.maxY;
-          } else if (heli.position.y < b.maxY - 0.3) {
+          if (prevY >= b.maxY - 0.85 && heli.position.y <= b.maxY + 0.05) {
+            groundFloor = Math.max(groundFloor, b.maxY);
+          } else if (heli.position.y < b.maxY - 0.85) {
             resolveAABBEntityCollision(heli.position, heli.velocity, 2.8, [b], 0.2);
           }
         }
@@ -846,22 +923,72 @@ export function stepSimulation(
     }
   }
 
-  // Update passive/idle helicopters (spool down rotors + gently settle to ground if abandoned mid-air)
+  // Update passive/idle helicopters (spool down rotors + land SOLIDLY on rooftops or ground without clipping through buildings!)
   for (let i = 0; i < helicopters.length; i++) {
     const heli = helicopters[i];
     if (!heli.playerDriven) {
       heli.rotorSpeed = Math.max(0, heli.rotorSpeed - dt * 0.45);
-      if (heli.position.y > 0.25) {
-        heli.velocity.y = Math.max(heli.velocity.y - GRAVITY * 0.35 * dt, -10.0);
-        heli.position.y = Math.max(0.24, heli.position.y + heli.velocity.y * dt);
-        heli.group.position.copy(heli.position);
+      const prevY = heli.position.y;
+
+      // Damp horizontal drift and block against skyscraper walls
+      heli.velocity.x *= Math.max(0, 1 - 2.8 * dt);
+      heli.velocity.z *= Math.max(0, 1 - 2.8 * dt);
+      heli.position.x = THREE.MathUtils.clamp(
+        heli.position.x + heli.velocity.x * dt,
+        -MAP_HALF_EXTENT,
+        MAP_HALF_EXTENT
+      );
+      heli.position.z = THREE.MathUtils.clamp(
+        heli.position.z + heli.velocity.z * dt,
+        -MAP_HALF_EXTENT,
+        MAP_HALF_EXTENT
+      );
+
+      // Compute rooftop or ground support floor beneath helicopter
+      let supportFloor = 0.24;
+      for (let bIdx = 0; bIdx < colliders.length; bIdx++) {
+        const b = colliders[bIdx];
+        if (
+          heli.position.x > b.minX - 2.4 &&
+          heli.position.x < b.maxX + 2.4 &&
+          heli.position.z > b.minZ - 2.4 &&
+          heli.position.z < b.maxZ + 2.4
+        ) {
+          if (prevY >= b.maxY - 0.85) {
+            supportFloor = Math.max(supportFloor, b.maxY);
+          } else if (heli.position.y < b.maxY - 0.85) {
+            resolveAABBEntityCollision(heli.position, heli.velocity, 2.8, [b], 0.15);
+          }
+        }
       }
+
+      if (heli.position.y > supportFloor + 0.01) {
+        heli.velocity.y = Math.max(heli.velocity.y - GRAVITY * 0.35 * dt, -10.0);
+        heli.position.y = Math.max(supportFloor, heli.position.y + heli.velocity.y * dt);
+      } else {
+        heli.position.y = supportFloor;
+        heli.velocity.set(0, 0, 0);
+      }
+
       heli.pitch = THREE.MathUtils.lerp(heli.pitch, 0, Math.min(1, dt * 4));
       heli.roll = THREE.MathUtils.lerp(heli.roll, 0, Math.min(1, dt * 4));
+      heli.group.position.copy(heli.position);
       heli.group.rotation.set(heli.pitch, heli.yaw, heli.roll);
+
+      // Solid collision between on-foot hero and idle helicopter
+      if (!state.activeVehicle) {
+        resolveHeroSolidHull(state, heli.position, 2.35, 2.35, 2.4);
+      }
     }
     heli.mainRotor.rotation.y += heli.rotorSpeed * 26.0 * dt;
     heli.tailRotor.rotation.x += heli.rotorSpeed * 32.0 * dt;
+  }
+
+  // Solid collision between on-foot hero and idle tanks
+  if (!state.activeVehicle) {
+    for (let i = 0; i < tanks.length; i++) {
+      resolveHeroSolidHull(state, tanks[i].position, 2.2, 3.1, 2.25);
+    }
   }
 
   // Update Tank Cannon Shells (explosions on ground, building, or car hit!)
@@ -989,6 +1116,23 @@ export function stepSimulation(
       }
     }
 
+    // AI traffic cars also bounce off tanks instead of ghosting through them
+    if (car.stunTimer <= 0 && car.baseSpeed > 0) {
+      for (let t = 0; t < tanks.length; t++) {
+        const dx = car.position.x - tanks[t].position.x;
+        const dz = car.position.z - tanks[t].position.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 4.5 * 4.5 && dSq > 0.01) {
+          const d = Math.sqrt(dSq);
+          car.velocity.x = (dx / d) * 16.0;
+          car.velocity.z = (dz / d) * 16.0;
+          car.velocity.y = 6.5;
+          car.angularVelocity.set(2.0, 2.8, -1.6);
+          car.stunTimer = 2.8;
+        }
+      }
+    }
+
     car.group.position.copy(car.position);
   }
 
@@ -1045,6 +1189,41 @@ export function stepSimulation(
       core.mesh.visible = false;
       state.coresCollected += 1;
       state.justPickedCore = true;
+    }
+  }
+}
+
+function resolveHeroSolidHull(
+  state: HeroPhysicsState,
+  center: THREE.Vector3,
+  halfX: number,
+  halfZ: number,
+  height: number
+) {
+  const dx = state.position.x - center.x;
+  const dz = state.position.z - center.z;
+  const exX = halfX + HERO_RADIUS;
+  const exZ = halfZ + HERO_RADIUS;
+  if (Math.abs(dx) >= exX || Math.abs(dz) >= exZ) return;
+
+  const topY = center.y + height;
+  if (state.position.y >= topY - 0.55 && state.position.y <= topY + 0.25 && state.velocity.y <= 1.0) {
+    state.position.y = topY;
+    if (state.velocity.y < 0) state.velocity.y = 0;
+    state.grounded = true;
+    state.groundY = topY;
+    return;
+  }
+
+  if (state.position.y < topY - 0.2 && state.position.y + HERO_HEIGHT > center.y) {
+    const penX = exX - Math.abs(dx);
+    const penZ = exZ - Math.abs(dz);
+    if (penX < penZ) {
+      state.position.x += dx >= 0 ? penX : -penX;
+      state.velocity.x = 0;
+    } else {
+      state.position.z += dz >= 0 ? penZ : -penZ;
+      state.velocity.z = 0;
     }
   }
 }

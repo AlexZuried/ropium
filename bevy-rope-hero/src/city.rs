@@ -61,7 +61,8 @@ impl Plugin for CityPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CoreScore>()
             .add_systems(Startup, build_metropolis_world)
-            .add_systems(Update, (update_traffic_cars, update_energy_cores));
+            .add_systems(FixedUpdate, update_traffic_cars)
+            .add_systems(Update, update_energy_cores);
     }
 }
 
@@ -414,6 +415,7 @@ fn build_metropolis_world(
             MeshMaterial3d(crate_mat.clone()),
             Transform::from_xyz(cx, 1.2, cz),
             RigidBody::Dynamic,
+            TransformInterpolation,
             Collider::cuboid(1.8, 1.8, 1.8),
             Mass(25.0),
         ));
@@ -454,6 +456,7 @@ fn spawn_helicopter(
             Transform::from_translation(pos),
             Visibility::Visible,
             RigidBody::Dynamic,
+            TransformInterpolation,
             Collider::cuboid(2.8, 2.2, 6.2),
             LockedAxes::new().lock_rotation_x().lock_rotation_z(),
             Mass(1800.0),
@@ -557,6 +560,7 @@ fn spawn_tank(
             Transform::from_translation(pos),
             Visibility::Visible,
             RigidBody::Dynamic,
+            TransformInterpolation,
             Collider::cuboid(3.6, 1.9, 5.8),
             LockedAxes::new().lock_rotation_x().lock_rotation_z(),
             Mass(9000.0),
@@ -701,6 +705,7 @@ fn spawn_city_cars(
                 Transform::from_translation(pos).with_rotation(rot),
                 Visibility::Visible,
                 RigidBody::Dynamic,
+                TransformInterpolation,
                 Collider::cuboid(2.1, 1.1, 4.3),
                 Mass(1200.0),
                 Friction::new(0.45),

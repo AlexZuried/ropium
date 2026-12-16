@@ -53,6 +53,8 @@ jobs:
             ~/.cargo/git/db/
             bevy-rope-hero/target/
           key: ${{ runner.os }}-bevy-android-${{ hashFiles('bevy-rope-hero/Cargo.toml', 'bevy-rope-hero/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bevy-android-
 
       - name: Install prebuilt cargo-ndk
         run: |
@@ -91,7 +93,7 @@ jobs:
       - name: Build Debug APK
         working-directory: bevy-rope-hero/android
         run: |
-          gradle assembleDebug --no-daemon
+          gradle assembleDebug --no-daemon --refresh-dependencies
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK Artifact

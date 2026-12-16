@@ -85,6 +85,7 @@ fn spawn_hero_and_camera(
             Transform::from_xyz(0.0, 2.5, 0.0),
             Visibility::Visible,
             RigidBody::Dynamic,
+            TransformInterpolation,
             Collider::capsule(0.45, 1.1),
             LockedAxes::ROTATION_LOCKED,
             Mass(75.0),
@@ -358,8 +359,9 @@ fn update_third_person_camera(
     time: Res<Time>,
     input: Res<TouchInputState>,
     vehicle: Res<ActiveVehicle>,
-    hero_q: Query<(&Transform, &LinearVelocity), With<Hero>>,
-    mut cam_q: Query<(&mut HeroCamera, &mut Transform, &mut Projection), Without<Hero>>,
+    hero_q: Query<(&Transform, &LinearVelocity), (With<Hero>, Without<HeroCamera>)>,
+    veh_tf_q: Query<&Transform, (Without<Hero>, Without<HeroCamera>)>,
+    mut cam_q: Query<(&mut HeroCamera, &mut Transform, &mut Projection)>,
 ) {
     let Ok((hero_tf, hero_vel)) = hero_q.single() else {
         return;
@@ -380,11 +382,18 @@ fn update_third_person_camera(
         None => (10.0, 0.85, 1.85),
     };
 
+    let focus_pos = vehicle
+        .entity
+        .and_then(|ent| veh_tf_q.get(ent).ok())
+        .map(|tf| tf.translation)
+        .unwrap_or(hero_tf.translation);
+
     let rot = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
-    let target_pivot = hero_tf.translation + Vec3::Y * pivot_y;
+    let target_pivot = focus_pos + Vec3::Y * pivot_y;
     let desired_pos = target_pivot + rot * Vec3::new(0.0, lift, dist);
 
-    let alpha = 1.0 - (-14.0 * time.delta_secs()).exp();
+    let dt = time.delta_secs().min(0.05);
+    let alpha = 1.0 - (-16.0 * dt).exp();
     cam_tf.translation = cam_tf.translation.lerp(desired_pos, alpha);
     cam_tf.look_at(target_pivot, Vec3::Y);
 
