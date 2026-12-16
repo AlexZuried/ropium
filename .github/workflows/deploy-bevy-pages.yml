@@ -54,8 +54,12 @@ jobs:
           WASM_BINDGEN_VER=$(python3 -c "import tomllib, pathlib; d=tomllib.loads(pathlib.Path('Cargo.lock').read_text()); print(next(p['version'] for p in d['package'] if p['name']=='wasm-bindgen'))")
           cargo install --locked wasm-bindgen-cli --version "$WASM_BINDGEN_VER" || true
           mkdir -p dist/pkg
-          wasm-bindgen --out-dir dist/pkg --target web target/wasm32-unknown-unknown/release/apex_rope_hero.wasm
-          wasm-opt -Oz -o dist/pkg/apex_rope_hero_bg.wasm dist/pkg/apex_rope_hero_bg.wasm
+          WASM_BIN="target/wasm32-unknown-unknown/release/apex-rope-hero.wasm"
+          if [ ! -f "$WASM_BIN" ]; then
+            WASM_BIN="target/wasm32-unknown-unknown/release/apex_rope_hero.wasm"
+          fi
+          wasm-bindgen --out-dir dist/pkg --out-name apex_rope_hero --target web "$WASM_BIN"
+          wasm-opt -Oz --all-features -o dist/pkg/apex_rope_hero_bg.wasm dist/pkg/apex_rope_hero_bg.wasm || true
           cp index.html dist/index.html
 
       - name: Setup GitHub Pages
