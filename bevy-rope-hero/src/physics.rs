@@ -76,17 +76,15 @@ fn apply_hero_movement_and_pendulum(
     input: Res<TouchInputState>,
     spatial_query: SpatialQuery,
     cam_q: Query<&HeroCamera>,
-    mut hero_q: Query<(Entity, &Transform, &mut LinearVelocity, &mut ExternalForce), With<Hero>>,
+    mut hero_q: Query<(Entity, &Transform, &mut LinearVelocity), With<Hero>>,
 ) {
     let dt = time.delta_secs();
-    let Ok((hero_entity, hero_tf, mut vel, mut ext_force)) = hero_q.single_mut() else {
+    let Ok((hero_entity, hero_tf, mut vel)) = hero_q.single_mut() else {
         return;
     };
     let Ok(cam) = cam_q.single() else {
         return;
     };
-
-    ext_force.clear();
 
     // Ground probe via Avian SpatialQuery
     let ground_filter = SpatialQueryFilter::default().with_excluded_entities([hero_entity]);
@@ -111,7 +109,7 @@ fn apply_hero_movement_and_pendulum(
         let desired_vel = move_dir * target_speed;
         let horiz_vel = Vec3::new(vel.x, 0.0, vel.z);
         let accel = (desired_vel - horiz_vel) * 14.0;
-        ext_force.apply_force(accel * 75.0);
+        vel.0 += accel * dt;
 
         if input.jump_just_pressed {
             vel.y = 14.5;
@@ -119,7 +117,7 @@ fn apply_hero_movement_and_pendulum(
     } else {
         // Mid-air directional swing pumping
         let air_control = if rope.active { 38.0 } else { 18.0 };
-        ext_force.apply_force(move_dir * air_control * 75.0);
+        vel.0 += move_dir * air_control * dt;
 
         if input.jump_just_pressed && rope.active {
             // Release jump boost off the rope
@@ -143,7 +141,7 @@ fn apply_hero_movement_and_pendulum(
                 let damper_c = 12.0;
                 let force_mag = (stretch * spring_k - radial_speed * damper_c).max(0.0);
                 rope.tension = (force_mag / 600.0).clamp(0.0, 1.0);
-                ext_force.apply_force(dir * force_mag * 75.0);
+                vel.0 += dir * force_mag * dt;
 
                 // Remove outward radial velocity when taut so the arc feels crisp
                 if radial_speed < 0.0 {
@@ -154,7 +152,7 @@ fn apply_hero_movement_and_pendulum(
             }
 
             if input.reel_held {
-                ext_force.apply_force(dir * 52.0 * 75.0);
+                vel.0 += dir * 52.0 * dt;
             }
         }
     }

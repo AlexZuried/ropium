@@ -49,7 +49,6 @@ fn spawn_hero_and_camera(
             Mass(75.0),
             LinearDamping(0.25),
             Friction::new(0.4),
-            ExternalForce::default(),
         ))
         .with_children(|parent| {
             // Torso

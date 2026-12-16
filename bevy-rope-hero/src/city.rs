@@ -21,7 +21,7 @@ fn build_metropolis_world(
     commands.spawn((
         DirectionalLight {
             illuminance: 18_000.0,
-            shadows_enabled: true,
+            shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(60.0, 120.0, 45.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -53,12 +53,12 @@ fn build_metropolis_world(
         ..default()
     });
 
-    for gx in -3..=3 {
-        for gz in -3..=3 {
+    for gx in -3_i32..=3 {
+        for gz in -3_i32..=3 {
             if gx == 0 && gz == 0 {
                 continue;
             }
-            let hash = ((gx * 73856093) ^ (gz * 19349663)).abs();
+            let hash = (gx.wrapping_mul(73856093) ^ gz.wrapping_mul(19349663)).unsigned_abs();
             let height = 26.0 + (hash % 55) as f32;
             let width = 16.0 + (hash % 7) as f32;
             let x = gx as f32 * 36.0;
