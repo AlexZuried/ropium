@@ -395,17 +395,33 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     });
   }
 
-  // Moving Multi-Part Urban Traffic Vehicles STRICTLY on clear avenue lanes (±64 ± 4.8, ±128 ± 4.8)
-  const carColors = [0xef4444, 0x3b82f6, 0xf59e0b, 0x10b981, 0xe2e8f0, 0xa855f7];
+  // Moving Multi-Part Urban Traffic Vehicles + Police Cruisers STRICTLY on clear avenue lanes (±64 ± 4.8, ±128 ± 4.8)
+  const carColors = [0xef4444, 0x0f172a, 0xf59e0b, 0x10b981, 0x0f172a, 0x3b82f6];
   const chassisGeo = new THREE.BoxGeometry(2.1, 0.72, 4.4);
   const cabinGeo = new THREE.BoxGeometry(1.75, 0.65, 2.2);
   const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.32, 12);
   wheelGeo.rotateZ(Math.PI / 2);
+  const sirenGeo = new THREE.BoxGeometry(0.65, 0.22, 0.44);
   const wheelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9, metalness: 0.1 });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x020617, roughness: 0.15, metalness: 0.85 });
+  const policeRoofMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3, metalness: 0.2 });
+  const sirenRedMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 2.2 });
+  const sirenBlueMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 2.2 });
   const headlightMat = new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfef08a, emissiveIntensity: 1.2 });
   const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.1 });
-  disposables.push(chassisGeo, cabinGeo, wheelGeo, wheelMat, glassMat, headlightMat, taillightMat);
+  disposables.push(
+    chassisGeo,
+    cabinGeo,
+    wheelGeo,
+    sirenGeo,
+    wheelMat,
+    glassMat,
+    policeRoofMat,
+    sirenRedMat,
+    sirenBlueMat,
+    headlightMat,
+    taillightMat
+  );
 
   const lanes: Array<{ axis: 'x' | 'z'; offset: number; dir: 1 | -1; start: number }> = [
     { axis: 'z', offset: -64 + 4.8, dir: 1, start: -110 },
@@ -421,9 +437,10 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
   ];
 
   lanes.forEach((lane, idx) => {
+    const isPolice = idx === 1 || idx === 4 || idx === 7;
     const carGroup = new THREE.Group();
     const paintMat = new THREE.MeshStandardMaterial({
-      color: carColors[idx % carColors.length],
+      color: isPolice ? 0x0f172a : carColors[idx % carColors.length],
       roughness: 0.25,
       metalness: 0.7,
     });
@@ -434,9 +451,17 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     chassis.castShadow = !isSoftwareGl;
     carGroup.add(chassis);
 
-    const cabin = new THREE.Mesh(cabinGeo, glassMat);
+    const cabin = new THREE.Mesh(cabinGeo, isPolice ? policeRoofMat : glassMat);
     cabin.position.set(0, 1.32, -0.15);
     carGroup.add(cabin);
+
+    if (isPolice) {
+      const barRed = new THREE.Mesh(sirenGeo, sirenRedMat);
+      barRed.position.set(-0.34, 1.72, -0.15);
+      const barBlue = new THREE.Mesh(sirenGeo, sirenBlueMat);
+      barBlue.position.set(0.34, 1.72, -0.15);
+      carGroup.add(barRed, barBlue);
+    }
 
     const wheelOffsets: Array<[number, number]> = [
       [-1.05, 1.35],
@@ -482,7 +507,7 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       axis: lane.axis,
       dir: lane.dir,
       laneCoord: lane.offset,
-      baseSpeed: 12 + (idx % 3) * 3,
+      baseSpeed: isPolice ? 17 + (idx % 2) * 2 : 12 + (idx % 3) * 3,
       stunTimer: 0,
     });
   });

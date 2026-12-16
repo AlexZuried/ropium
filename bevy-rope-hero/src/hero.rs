@@ -1,6 +1,7 @@
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
+use crate::physics::RopeState;
 use crate::touch_controls::TouchInputState;
 
 #[derive(Component)]
@@ -12,12 +13,33 @@ pub struct HeroCamera {
     pub pitch: f32,
 }
 
+#[derive(Component)]
+struct HeroLimb {
+    kind: LimbKind,
+}
+
+#[derive(Clone, Copy)]
+enum LimbKind {
+    LeftLeg,
+    RightLeg,
+    LeftArm,
+    RightArm,
+    Cape,
+    Torso,
+}
+
 pub struct HeroPlugin;
 
 impl Plugin for HeroPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_hero_and_camera)
-            .add_systems(Update, (update_hero_orientation, update_third_person_camera));
+        app.add_systems(Startup, spawn_hero_and_camera).add_systems(
+            Update,
+            (
+                update_hero_orientation,
+                animate_hero_limbs,
+                update_third_person_camera,
+            ),
+        );
     }
 }
 
@@ -27,30 +49,31 @@ fn spawn_hero_and_camera(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let armor_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.14, 0.34, 0.78),
-        metallic: 0.55,
-        perceptual_roughness: 0.3,
+        base_color: Color::srgb(0.14, 0.36, 0.84),
+        metallic: 0.62,
+        perceptual_roughness: 0.28,
         ..default()
     });
     let suit_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.08, 0.12, 0.22),
-        perceptual_roughness: 0.75,
+        base_color: Color::srgb(0.08, 0.11, 0.20),
+        perceptual_roughness: 0.72,
         ..default()
     });
     let gold_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.98, 0.65, 0.08),
-        emissive: LinearRgba::rgb(0.6, 0.3, 0.02),
-        metallic: 0.75,
+        emissive: LinearRgba::rgb(0.55, 0.28, 0.02),
+        metallic: 0.8,
+        perceptual_roughness: 0.24,
         ..default()
     });
     let visor_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.18, 0.85, 0.98),
-        emissive: LinearRgba::rgb(0.4, 1.8, 2.2),
+        base_color: Color::srgb(0.18, 0.88, 0.99),
+        emissive: LinearRgba::rgb(0.45, 1.9, 2.3),
         ..default()
     });
     let cape_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.78, 0.12, 0.14),
-        perceptual_roughness: 0.8,
+        base_color: Color::srgb(0.80, 0.11, 0.13),
+        perceptual_roughness: 0.82,
         ..default()
     });
 
@@ -67,62 +90,135 @@ fn spawn_hero_and_camera(
             Friction::new(0.4),
         ))
         .with_children(|parent| {
-            // Torso chest armor
+            // Pelvis & Gold Belt
             parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.62, 0.68, 0.36))),
-                MeshMaterial3d(armor_mat.clone()),
-                Transform::from_xyz(0.0, 1.25, 0.0),
-            ));
-            // Chest reactor core
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.18, 0.18, 0.1))),
-                MeshMaterial3d(visor_mat.clone()),
-                Transform::from_xyz(0.0, 1.32, -0.18),
-            ));
-            // Head + glowing visor
-            parent.spawn((
-                Mesh3d(meshes.add(Sphere::new(0.22))),
-                MeshMaterial3d(armor_mat.clone()),
-                Transform::from_xyz(0.0, 1.80, 0.0),
-            ));
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.32, 0.10, 0.18))),
-                MeshMaterial3d(visor_mat),
-                Transform::from_xyz(0.0, 1.82, -0.16),
-            ));
-            // Arms + right grapple gauntlet
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.18, 0.58, 0.18))),
+                Mesh3d(meshes.add(Cuboid::new(0.48, 0.22, 0.30))),
                 MeshMaterial3d(suit_mat.clone()),
-                Transform::from_xyz(-0.44, 1.22, 0.0),
+                Transform::from_xyz(0.0, 0.86, 0.0),
             ));
             parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.18, 0.58, 0.18))),
-                MeshMaterial3d(suit_mat.clone()),
-                Transform::from_xyz(0.44, 1.22, 0.0),
+                Mesh3d(meshes.add(Cuboid::new(0.51, 0.09, 0.32))),
+                MeshMaterial3d(gold_mat.clone()),
+                Transform::from_xyz(0.0, 0.97, 0.0),
             ));
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.22, 0.22, 0.22))),
-                MeshMaterial3d(gold_mat),
-                Transform::from_xyz(0.44, 0.92, -0.05),
-            ));
-            // Legs
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.22, 0.85, 0.24))),
-                MeshMaterial3d(suit_mat.clone()),
-                Transform::from_xyz(-0.18, 0.48, 0.0),
-            ));
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.22, 0.85, 0.24))),
-                MeshMaterial3d(suit_mat),
-                Transform::from_xyz(0.18, 0.48, 0.0),
-            ));
-            // Hero cape
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.56, 1.05, 0.05))),
-                MeshMaterial3d(cape_mat),
-                Transform::from_xyz(0.0, 1.05, 0.24).with_rotation(Quat::from_rotation_x(0.22)),
-            ));
+
+            // Articulated Legs + Armored Boots
+            for (is_left, x_off) in [(true, -0.15_f32), (false, 0.15_f32)] {
+                parent
+                    .spawn((
+                        HeroLimb {
+                            kind: if is_left {
+                                LimbKind::LeftLeg
+                            } else {
+                                LimbKind::RightLeg
+                            },
+                        },
+                        Transform::from_xyz(x_off, 0.82, 0.0),
+                        Visibility::default(),
+                    ))
+                    .with_children(|leg| {
+                        leg.spawn((
+                            Mesh3d(meshes.add(Cuboid::new(0.20, 0.62, 0.22))),
+                            MeshMaterial3d(suit_mat.clone()),
+                            Transform::from_xyz(0.0, -0.32, 0.0),
+                        ));
+                        leg.spawn((
+                            Mesh3d(meshes.add(Cuboid::new(0.22, 0.24, 0.32))),
+                            MeshMaterial3d(armor_mat.clone()),
+                            Transform::from_xyz(0.0, -0.70, -0.04),
+                        ));
+                    });
+            }
+
+            // Articulated Upper Body (Torso, Reactor, Pauldrons, Head/Visor, Arms, Cape)
+            parent
+                .spawn((
+                    HeroLimb {
+                        kind: LimbKind::Torso,
+                    },
+                    Transform::from_xyz(0.0, 1.0, 0.0),
+                    Visibility::default(),
+                ))
+                .with_children(|torso| {
+                    // Chest armor
+                    torso.spawn((
+                        Mesh3d(meshes.add(Cuboid::new(0.58, 0.64, 0.35))),
+                        MeshMaterial3d(armor_mat.clone()),
+                        Transform::from_xyz(0.0, 0.32, 0.0),
+                    ));
+                    // Glowing chest reactor core
+                    torso.spawn((
+                        Mesh3d(meshes.add(Cuboid::new(0.18, 0.18, 0.08))),
+                        MeshMaterial3d(visor_mat.clone()),
+                        Transform::from_xyz(0.0, 0.36, -0.18),
+                    ));
+                    // Gold shoulder pauldrons
+                    for px in [-0.36_f32, 0.36_f32] {
+                        torso.spawn((
+                            Mesh3d(meshes.add(Cuboid::new(0.22, 0.18, 0.32))),
+                            MeshMaterial3d(gold_mat.clone()),
+                            Transform::from_xyz(px, 0.56, 0.0),
+                        ));
+                    }
+                    // Helmet + glowing cyan visor
+                    torso.spawn((
+                        Mesh3d(meshes.add(Sphere::new(0.21))),
+                        MeshMaterial3d(armor_mat.clone()),
+                        Transform::from_xyz(0.0, 0.82, 0.0),
+                    ));
+                    torso.spawn((
+                        Mesh3d(meshes.add(Cuboid::new(0.30, 0.09, 0.16))),
+                        MeshMaterial3d(visor_mat),
+                        Transform::from_xyz(0.0, 0.84, -0.15),
+                    ));
+
+                    // Left & Right Arms + Golden Rope Gauntlet
+                    for (is_left, ax) in [(true, -0.38_f32), (false, 0.38_f32)] {
+                        torso
+                            .spawn((
+                                HeroLimb {
+                                    kind: if is_left {
+                                        LimbKind::LeftArm
+                                    } else {
+                                        LimbKind::RightArm
+                                    },
+                                },
+                                Transform::from_xyz(ax, 0.54, 0.0),
+                                Visibility::default(),
+                            ))
+                            .with_children(|arm| {
+                                arm.spawn((
+                                    Mesh3d(meshes.add(Cuboid::new(0.17, 0.54, 0.17))),
+                                    MeshMaterial3d(suit_mat.clone()),
+                                    Transform::from_xyz(0.0, -0.26, 0.0),
+                                ));
+                                if !is_left {
+                                    arm.spawn((
+                                        Mesh3d(meshes.add(Cuboid::new(0.22, 0.22, 0.22))),
+                                        MeshMaterial3d(gold_mat.clone()),
+                                        Transform::from_xyz(0.0, -0.46, -0.04),
+                                    ));
+                                }
+                            });
+                    }
+
+                    // Dynamic Hero Cape
+                    torso
+                        .spawn((
+                            HeroLimb {
+                                kind: LimbKind::Cape,
+                            },
+                            Transform::from_xyz(0.0, 0.58, 0.19),
+                            Visibility::default(),
+                        ))
+                        .with_children(|cape| {
+                            cape.spawn((
+                                Mesh3d(meshes.add(Cuboid::new(0.56, 1.05, 0.04))),
+                                MeshMaterial3d(cape_mat),
+                                Transform::from_xyz(0.0, -0.52, 0.0),
+                            ));
+                        });
+                });
         });
 
     commands.spawn((
@@ -153,8 +249,94 @@ fn update_hero_orientation(
     };
     let planar = Vec3::new(vel.x, 0.0, vel.z);
     if planar.length_squared() > 0.8 {
-        let target_rot = Transform::IDENTITY.looking_to(planar.normalize(), Vec3::Y).rotation;
-        tf.rotation = tf.rotation.slerp(target_rot, (time.delta_secs() * 12.0).min(1.0));
+        let target_rot = Transform::IDENTITY
+            .looking_to(planar.normalize(), Vec3::Y)
+            .rotation;
+        tf.rotation = tf
+            .rotation
+            .slerp(target_rot, (time.delta_secs() * 12.0).min(1.0));
+    }
+}
+
+fn animate_hero_limbs(
+    time: Res<Time>,
+    rope: Res<RopeState>,
+    hero_q: Query<&LinearVelocity, With<Hero>>,
+    mut limbs_q: Query<(&HeroLimb, &mut Transform)>,
+) {
+    let Ok(vel) = hero_q.single() else {
+        return;
+    };
+    let t = time.elapsed_secs();
+    let alpha = (time.delta_secs() * 14.0).min(1.0);
+    let planar_speed = Vec2::new(vel.x, vel.z).length();
+    let airborne = vel.y.abs() > 1.8;
+
+    for (limb, mut tf) in &mut limbs_q {
+        let target_x = match limb.kind {
+            LimbKind::LeftLeg => {
+                if rope.active {
+                    -0.42
+                } else if airborne {
+                    0.35
+                } else if planar_speed > 0.8 {
+                    (t * (7.5 + planar_speed * 0.4)).sin() * (0.25 + planar_speed * 0.035).min(0.85)
+                } else {
+                    0.0
+                }
+            }
+            LimbKind::RightLeg => {
+                if rope.active {
+                    0.28
+                } else if airborne {
+                    -0.30
+                } else if planar_speed > 0.8 {
+                    -(t * (7.5 + planar_speed * 0.4)).sin()
+                        * (0.25 + planar_speed * 0.035).min(0.85)
+                } else {
+                    0.0
+                }
+            }
+            LimbKind::LeftArm => {
+                if rope.active {
+                    -0.45
+                } else if airborne {
+                    0.65
+                } else if planar_speed > 0.8 {
+                    -(t * (7.5 + planar_speed * 0.4)).sin() * 0.65
+                } else {
+                    (t * 2.2).sin() * 0.04
+                }
+            }
+            LimbKind::RightArm => {
+                if rope.active {
+                    std::f32::consts::PI * 0.82
+                } else if airborne {
+                    0.65
+                } else if planar_speed > 0.8 {
+                    (t * (7.5 + planar_speed * 0.4)).sin() * 0.65
+                } else {
+                    -(t * 2.2).sin() * 0.04
+                }
+            }
+            LimbKind::Torso => {
+                if rope.active {
+                    -0.24
+                } else if planar_speed > 0.8 {
+                    -(planar_speed * 0.015).min(0.28)
+                } else {
+                    0.0
+                }
+            }
+            LimbKind::Cape => {
+                let lift = (0.14 + planar_speed * 0.035 + vel.y.abs() * 0.015).min(1.15);
+                let flutter = (t * (6.0 + planar_speed * 0.4)).sin() * (0.06 + planar_speed * 0.004);
+                lift + flutter
+            }
+        };
+
+        let target_rot = Quat::from_rotation_x(target_x);
+        tf.rotation = tf.rotation.slerp(target_rot, alpha);
     }
 }
 
