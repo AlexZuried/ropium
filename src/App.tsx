@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Code2, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { BevyDrawer } from './components/BevyDrawer';
+import { Minimap } from './components/Minimap';
 import { TouchControls } from './components/TouchControls';
 import type { InputControls } from './game/physics';
 import { RopeHeroEngine, type TelemetrySnapshot } from './game/RopeHeroEngine';
@@ -24,10 +25,20 @@ export default function App() {
     speed: 0,
     altitude: 0,
     coresCollected: 0,
-    totalCores: 12,
+    totalCores: 14,
     ropeActive: false,
     hasGrappleTarget: false,
     ropeTension: 0,
+    minimap: {
+      heroX: 0,
+      heroZ: 0,
+      heroYaw: Math.PI,
+      camYaw: 0,
+      ropeAnchor: null,
+      buildings: [],
+      cars: [],
+      cores: [],
+    },
   });
 
   const [muted, setMuted] = useState(false);
@@ -38,7 +49,6 @@ export default function App() {
     engineRef.current?.unlockAudio();
   }, []);
 
-  // Mount Three.js engine once
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -57,12 +67,10 @@ export default function App() {
     };
   }, []);
 
-  // Pause simulation while inspecting Bevy source drawer
   useEffect(() => {
     engineRef.current?.setPaused(drawerOpen);
   }, [drawerOpen]);
 
-  // Desktop keyboard & mouse controls alongside mobile touch controls
   useEffect(() => {
     const pressed = new Set<string>();
 
@@ -138,10 +146,8 @@ export default function App() {
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-950">
-      {/* Dedicated WebGL Mount Container */}
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {/* Center Aim Dot */}
       {!drawerOpen && (
         <div className="pointer-events-none fixed left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2">
           <div
@@ -149,14 +155,13 @@ export default function App() {
               telemetry.ropeActive
                 ? 'border-amber-300 bg-amber-400'
                 : telemetry.hasGrappleTarget
-                ? 'border-cyan-300 bg-cyan-400/70'
+                ? 'border-cyan-300 bg-cyan-400/75'
                 : 'border-white/50 bg-transparent'
             }`}
           />
         </div>
       )}
 
-      {/* Compact Top Bar (<= 56px, clean unboxed telemetry, single primary CTA) */}
       <header className="pointer-events-none fixed left-0 right-0 top-0 z-20 flex items-center justify-between gap-4 px-4 py-3 sm:px-6">
         <div className="pointer-events-auto flex items-center gap-4">
           <span className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-lg">
@@ -164,7 +169,6 @@ export default function App() {
           </span>
         </div>
 
-        {/* Clean Unboxed Tabular Telemetry */}
         <div className="hidden items-center gap-3 rounded-lg border border-white/10 bg-slate-950/75 px-3.5 py-1.5 text-xs text-slate-300 font-mono-tabular md:flex">
           <span>{telemetry.speed.toFixed(1)} m/s</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
@@ -183,7 +187,6 @@ export default function App() {
           )}
         </div>
 
-        {/* Actions */}
         <div className="pointer-events-auto flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -214,23 +217,24 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile Compact Telemetry Strip (below header, unboxed) */}
-      <div className="pointer-events-none fixed left-4 top-14 z-20 flex items-center gap-2.5 text-[11px] font-mono-tabular text-slate-300 md:hidden">
+      {/* Live City Radar Minimap */}
+      {!drawerOpen && <Minimap data={telemetry.minimap} />}
+
+      {/* Mobile Compact Telemetry Strip */}
+      <div className="pointer-events-none fixed left-32 top-16 z-20 flex items-center gap-2 text-[11px] font-mono-tabular text-slate-300 md:hidden">
         <span>{telemetry.speed.toFixed(0)} m/s</span>
         <span aria-hidden="true" className="text-slate-600">·</span>
         <span>{telemetry.altitude.toFixed(0)}m</span>
         <span aria-hidden="true" className="text-slate-600">·</span>
         <span className="text-cyan-300">
-          {telemetry.coresCollected}/{telemetry.totalCores} Cores
+          {telemetry.coresCollected}/{telemetry.totalCores}
         </span>
       </div>
 
-      {/* Subtle Bottom Center Keyboard Hint on Desktop */}
       <div className="pointer-events-none fixed bottom-4 left-1/2 z-10 hidden -translate-x-1/2 rounded-lg border border-white/10 bg-slate-950/70 px-3.5 py-1.5 text-[11px] text-slate-400 lg:block whitespace-nowrap">
         Drag to aim · WASD move · E hold rope · Shift reel · Space jump · F slam
       </div>
 
-      {/* Mobile Multi-Touch Controls Overlay */}
       {!drawerOpen && (
         <TouchControls
           inputRef={inputRef}
@@ -240,7 +244,6 @@ export default function App() {
         />
       )}
 
-      {/* WebGL Context Lost Fallback */}
       {contextLost && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/95 p-6 text-center">
           <div className="max-w-sm space-y-2">
@@ -254,7 +257,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Bevy 0.20 + GitHub Pages Inspector & Zip Exporter */}
       <BevyDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
     </div>
   );

@@ -46,13 +46,19 @@ jobs:
 
       - name: Build Bevy 0.20 + Avian3D 0.8 for WebAssembly
         working-directory: bevy-rope-hero
-        run: cargo build --release --target wasm32-unknown-unknown
+        run: cargo build --release --target wasm32-unknown-unknown --bin apex-rope-hero
 
-      - name: Install matching wasm-bindgen-cli & optimize WASM for mobile
+      - name: Install prebuilt wasm-bindgen-cli & package for GitHub Pages
         working-directory: bevy-rope-hero
         run: |
           WASM_BINDGEN_VER=$(python3 -c "import tomllib, pathlib; d=tomllib.loads(pathlib.Path('Cargo.lock').read_text()); print(next(p['version'] for p in d['package'] if p['name']=='wasm-bindgen'))")
-          cargo install --locked wasm-bindgen-cli --version "$WASM_BINDGEN_VER" || true
+          CURRENT_VER=$(wasm-bindgen --version 2>/dev/null | awk '{print $2}' || true)
+          if [ "$CURRENT_VER" != "$WASM_BINDGEN_VER" ]; then
+            if ! command -v cargo-binstall >/dev/null 2>&1; then
+              curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+            fi
+            cargo binstall --no-confirm "wasm-bindgen-cli@${WASM_BINDGEN_VER}" || cargo install --locked wasm-bindgen-cli --version "$WASM_BINDGEN_VER"
+          fi
           mkdir -p dist/pkg
           WASM_BIN="target/wasm32-unknown-unknown/release/apex-rope-hero.wasm"
           if [ ! -f "$WASM_BIN" ]; then
@@ -61,6 +67,7 @@ jobs:
           wasm-bindgen --out-dir dist/pkg --out-name apex_rope_hero --target web "$WASM_BIN"
           wasm-opt -Oz --all-features -o dist/pkg/apex_rope_hero_bg.wasm dist/pkg/apex_rope_hero_bg.wasm || true
           cp index.html dist/index.html
+          if [ -d assets ]; then cp -r assets dist/assets; fi
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5

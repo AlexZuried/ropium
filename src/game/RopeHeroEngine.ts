@@ -5,6 +5,17 @@ import { buildCityWorld, type CityWorld } from './city';
 import { animateHeroRig, createHeroRig, type HeroRig } from './heroModel';
 import { stepSimulation, type HeroPhysicsState, type InputControls } from './physics';
 
+export interface MinimapSnapshot {
+  heroX: number;
+  heroZ: number;
+  heroYaw: number;
+  camYaw: number;
+  ropeAnchor: { x: number; z: number } | null;
+  buildings: Array<{ x: number; z: number; w: number; d: number }>;
+  cars: Array<{ x: number; z: number }>;
+  cores: Array<{ x: number; z: number }>;
+}
+
 export interface TelemetrySnapshot {
   speed: number;
   altitude: number;
@@ -13,6 +24,7 @@ export interface TelemetrySnapshot {
   ropeActive: boolean;
   hasGrappleTarget: boolean;
   ropeTension: number;
+  minimap: MinimapSnapshot;
 }
 
 export class RopeHeroEngine {
@@ -36,7 +48,7 @@ export class RopeHeroEngine {
   private physics: HeroPhysicsState;
   private input: InputControls;
   private camYaw = 0;
-  private camPitch = -0.18;
+  private camPitch = -0.14;
   private camPos = new THREE.Vector3(0, 5, 11);
   private camTarget = new THREE.Vector3(0, 1.8, 0);
 
@@ -47,8 +59,8 @@ export class RopeHeroEngine {
   private telemetryTimer = 0;
   private onTelemetry: (snap: TelemetrySnapshot) => void;
   private onContextLost: (lost: boolean) => void;
+  private buildingFootprints: Array<{ x: number; z: number; w: number; d: number }>;
 
-  // Pre-allocated render-loop helpers
   private _ropeStart = new THREE.Vector3();
   private _ropeMid = new THREE.Vector3();
   private _ropeDir = new THREE.Vector3();
@@ -72,7 +84,6 @@ export class RopeHeroEngine {
     this.onContextLost = onContextLost;
     this.audio = new GameAudio();
 
-    // Hardware vs Software WebGL probe
     this.isSoftwareGl = (() => {
       const gl = document.createElement('canvas').getContext('webgl2');
       if (!gl) return true;
@@ -89,7 +100,7 @@ export class RopeHeroEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.2;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
@@ -103,61 +114,65 @@ export class RopeHeroEngine {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.scene = new THREE.Scene();
-    const skyColor = 0x0b1528;
+    const skyColor = 0x101d35;
     this.scene.background = new THREE.Color(skyColor);
-    this.scene.fog = new THREE.FogExp2(skyColor, 0.0052);
+    this.scene.fog = new THREE.FogExp2(skyColor, 0.0042);
 
     this.camera = new THREE.PerspectiveCamera(
       68,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.2,
-      480
+      500
     );
 
-    // Mandatory Studio IBL Environment Map via RoomEnvironment
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
     this.scene.environment = this.envRT.texture;
     pmrem.dispose();
 
-    // Warm Key + Cool Hemisphere Fill + Rim Lighting
-    const hemi = new THREE.HemisphereLight(0x7dd3fc, 0x1e293b, 0.75);
+    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.95);
     this.scene.add(hemi);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff1d6, 2.1);
+    this.keyLight = new THREE.DirectionalLight(0xfff4de, 2.2);
     this.keyLight.position.copy(this._keyLightOffset);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.set(1024, 1024);
-    const d = 55;
+    const d = 60;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
     this.keyLight.shadow.camera.near = 10;
-    this.keyLight.shadow.camera.far = 210;
+    this.keyLight.shadow.camera.far = 220;
     this.keyLight.shadow.bias = -0.0005;
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.7);
-    rimLight.position.set(-50, 40, -60);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.85);
+    rimLight.position.set(-55, 45, -60);
     this.scene.add(rimLight);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.city = buildCityWorld(maxAniso, this.isSoftwareGl);
     this.scene.add(this.city.root);
 
+    this.buildingFootprints = this.city.colliders.map((b) => ({
+      x: b.center.x,
+      z: b.center.z,
+      w: b.width,
+      d: b.depth,
+    }));
+
     this.heroRig = createHeroRig(this.isSoftwareGl);
     this.scene.add(this.heroRig.root);
     this.scene.add(this.heroRig.contactShadow);
 
-    // Energy Rope Cylinder Mesh (scaled dynamically between wrist and anchor)
-    const ropeGeo = new THREE.CylinderGeometry(0.065, 0.065, 1, 8);
+    const ropeGeo = new THREE.CylinderGeometry(0.07, 0.07, 1, 8);
     const ropeMat = new THREE.MeshStandardMaterial({
       color: 0xfbbf24,
       emissive: 0xf59e0b,
-      emissiveIntensity: 1.8,
+      emissiveIntensity: 1.9,
       roughness: 0.2,
       metalness: 0.6,
     });
@@ -165,7 +180,7 @@ export class RopeHeroEngine {
     this.ropeMesh.visible = false;
     this.scene.add(this.ropeMesh);
 
-    const anchorGeo = new THREE.SphereGeometry(0.42, 12, 10);
+    const anchorGeo = new THREE.SphereGeometry(0.45, 12, 10);
     const anchorMat = new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
       emissive: 0xf59e0b,
@@ -175,21 +190,19 @@ export class RopeHeroEngine {
     this.anchorMarker.visible = false;
     this.scene.add(this.anchorMarker);
 
-    // Grapple Target Reticle Ring on building surface
-    const reticleGeo = new THREE.RingGeometry(0.65, 0.95, 24);
+    const reticleGeo = new THREE.RingGeometry(0.75, 1.1, 24);
     const reticleMat = new THREE.MeshBasicMaterial({
       color: 0x22d3ee,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.9,
       depthTest: false,
     });
     this.targetReticle = new THREE.Mesh(reticleGeo, reticleMat);
     this.targetReticle.visible = false;
     this.scene.add(this.targetReticle);
 
-    // Expanding Shockwave Ring
-    const shockGeo = new THREE.RingGeometry(0.8, 1.35, 36);
+    const shockGeo = new THREE.RingGeometry(0.8, 1.4, 36);
     const shockMat = new THREE.MeshBasicMaterial({
       color: 0xf59e0b,
       side: THREE.DoubleSide,
@@ -203,15 +216,17 @@ export class RopeHeroEngine {
     this.scene.add(this.shockwaveRing);
 
     this.physics = {
-      position: new THREE.Vector3(0, 0.25, 8),
+      position: new THREE.Vector3(0, 0.28, 0),
       velocity: new THREE.Vector3(0, 0, 0),
       yaw: Math.PI,
       grounded: true,
-      groundY: 0.25,
+      groundY: 0.28,
       ropeActive: false,
       ropeAnchor: new THREE.Vector3(),
       ropeRestLength: 20,
       ropeTension: 0,
+      ropeShotFlashTimer: 0,
+      ropeShotTarget: new THREE.Vector3(),
       candidateHit: null,
       candidateNormal: null,
       coresCollected: 0,
@@ -244,15 +259,27 @@ export class RopeHeroEngine {
     this.paused = paused;
     if (!paused) {
       this.clock.getDelta();
+    } else {
+      this.input.moveX = 0;
+      this.input.moveY = 0;
+      this.input.ropeHeld = false;
+      this.input.reelHeld = false;
+      this.input.jumpQueued = false;
+      this.input.slamQueued = false;
     }
   }
 
   public resetHeroPosition() {
-    this.physics.position.set(0, 0.25, 8);
+    this.physics.position.set(0, 0.28, 0);
     this.physics.velocity.set(0, 0, 0);
     this.physics.ropeActive = false;
+    this.physics.ropeTension = 0;
+    this.physics.ropeShotFlashTimer = 0;
+    this.physics.slamPendingImpact = false;
+    this.input.jumpQueued = false;
+    this.input.slamQueued = false;
     this.camYaw = 0;
-    this.camPitch = -0.18;
+    this.camPitch = -0.14;
   }
 
   private handleContextLost = (e: Event) => {
@@ -293,6 +320,27 @@ export class RopeHeroEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private drawRopeBeam(target: THREE.Vector3, showAnchor: boolean) {
+    this.heroRig.gauntletTip.getWorldPosition(this._ropeStart);
+    this._ropeDir.subVectors(target, this._ropeStart);
+    const len = this._ropeDir.length();
+    this._ropeMid.copy(this._ropeStart).addScaledVector(this._ropeDir, 0.5);
+    this.ropeMesh.position.copy(this._ropeMid);
+    this.ropeMesh.scale.set(1, Math.max(0.01, len), 1);
+    if (len > 0.001) {
+      this._ropeDir.divideScalar(len);
+      this._lookQuat.setFromUnitVectors(this._up, this._ropeDir);
+      this.ropeMesh.quaternion.copy(this._lookQuat);
+    }
+    this.ropeMesh.visible = true;
+    if (showAnchor) {
+      this.anchorMarker.position.copy(target);
+      this.anchorMarker.visible = true;
+    } else {
+      this.anchorMarker.visible = false;
+    }
+  }
+
   private tick = () => {
     if (this.disposed) return;
     const rawDt = this.clock.getDelta();
@@ -300,7 +348,6 @@ export class RopeHeroEngine {
     const elapsed = this.clock.elapsedTime;
 
     if (!this.paused) {
-      // Apply look delta from touch drag / mouse
       this.camYaw -= this.input.lookDeltaX * 0.0052;
       this.camPitch = THREE.MathUtils.clamp(
         this.camPitch - this.input.lookDeltaY * 0.0042,
@@ -322,7 +369,6 @@ export class RopeHeroEngine {
         dt
       );
 
-      // Trigger procedural Web Audio events
       if (this.physics.justLatched) this.audio.playGrappleLatch();
       if (this.physics.justJumped) this.audio.playJump(false);
       if (this.physics.justSwingReleased) this.audio.playJump(true);
@@ -339,7 +385,6 @@ export class RopeHeroEngine {
       const speed = this.physics.velocity.length();
       this.audio.updateWind(speed, this.physics.ropeActive);
 
-      // Sync hero visual rig
       this.heroRig.root.position.copy(this.physics.position);
       this.heroRig.root.rotation.y = this.physics.yaw;
       animateHeroRig(
@@ -353,7 +398,6 @@ export class RopeHeroEngine {
         dt
       );
 
-      // Ground contact shadow beneath hero
       const heightAboveGround = Math.max(0, this.physics.position.y - this.physics.groundY);
       this.heroRig.contactShadow.position.set(
         this.physics.position.x,
@@ -365,22 +409,11 @@ export class RopeHeroEngine {
       (this.heroRig.contactShadow.material as THREE.MeshBasicMaterial).opacity =
         THREE.MathUtils.clamp(0.62 - heightAboveGround * 0.025, 0.08, 0.62);
 
-      // Update Energy Rope visual mesh
       if (this.physics.ropeActive) {
-        this.heroRig.gauntletTip.getWorldPosition(this._ropeStart);
-        this._ropeDir.subVectors(this.physics.ropeAnchor, this._ropeStart);
-        const len = this._ropeDir.length();
-        this._ropeMid.copy(this._ropeStart).addScaledVector(this._ropeDir, 0.5);
-        this.ropeMesh.position.copy(this._ropeMid);
-        this.ropeMesh.scale.set(1, Math.max(0.01, len), 1);
-        if (len > 0.001) {
-          this._ropeDir.divideScalar(len);
-          this._lookQuat.setFromUnitVectors(this._up, this._ropeDir);
-          this.ropeMesh.quaternion.copy(this._lookQuat);
-        }
-        this.ropeMesh.visible = true;
-        this.anchorMarker.position.copy(this.physics.ropeAnchor);
-        this.anchorMarker.visible = true;
+        this.drawRopeBeam(this.physics.ropeAnchor, true);
+        this.targetReticle.visible = false;
+      } else if (this.physics.ropeShotFlashTimer > 0) {
+        this.drawRopeBeam(this.physics.ropeShotTarget, false);
         this.targetReticle.visible = false;
       } else {
         this.ropeMesh.visible = false;
@@ -402,7 +435,6 @@ export class RopeHeroEngine {
         }
       }
 
-      // Animate Shockwave Ring
       if (this.shockwaveTimer > 0) {
         this.shockwaveTimer -= dt;
         const progress = 1 - Math.max(0, this.shockwaveTimer / 0.45);
@@ -414,7 +446,6 @@ export class RopeHeroEngine {
         }
       }
 
-      // Update Third-Person Spring-Arm Chase Camera + Dynamic FOV
       const cp = Math.cos(this.camPitch);
       const sp = Math.sin(this.camPitch);
       const sy = Math.sin(this.camYaw);
@@ -444,7 +475,6 @@ export class RopeHeroEngine {
         this.camera.updateProjectionMatrix();
       }
 
-      // Keep directional key shadow frustum centered near hero
       if (!this.isSoftwareGl) {
         this.keyLight.position.set(
           this.physics.position.x + this._keyLightOffset.x,
@@ -454,7 +484,6 @@ export class RopeHeroEngine {
         this.keyLight.target.position.copy(this.physics.position);
       }
 
-      // Throttled HUD telemetry snapshot (~15 Hz)
       this.telemetryTimer += dt;
       if (this.telemetryTimer >= 0.065) {
         this.telemetryTimer = 0;
@@ -466,6 +495,20 @@ export class RopeHeroEngine {
           ropeActive: this.physics.ropeActive,
           hasGrappleTarget: this.physics.candidateHit !== null,
           ropeTension: this.physics.ropeTension,
+          minimap: {
+            heroX: this.physics.position.x,
+            heroZ: this.physics.position.z,
+            heroYaw: this.physics.yaw,
+            camYaw: this.camYaw,
+            ropeAnchor: this.physics.ropeActive
+              ? { x: this.physics.ropeAnchor.x, z: this.physics.ropeAnchor.z }
+              : null,
+            buildings: this.buildingFootprints,
+            cars: this.city.cars.map((c) => ({ x: c.position.x, z: c.position.z })),
+            cores: this.city.cores
+              .filter((c) => !c.collected)
+              .map((c) => ({ x: c.position.x, z: c.position.z })),
+          },
         });
       }
     }

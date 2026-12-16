@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import type { BuildingCollider, DynamicPropBody, EnergyCore, TrafficCar } from './city';
 
 export interface InputControls {
-  moveX: number; // -1..1
-  moveY: number; // -1..1 (forward positive)
+  moveX: number;
+  moveY: number;
   lookDeltaX: number;
   lookDeltaY: number;
   ropeHeld: boolean;
@@ -22,6 +22,8 @@ export interface HeroPhysicsState {
   ropeAnchor: THREE.Vector3;
   ropeRestLength: number;
   ropeTension: number;
+  ropeShotFlashTimer: number;
+  ropeShotTarget: THREE.Vector3;
   candidateHit: THREE.Vector3 | null;
   candidateNormal: THREE.Vector3 | null;
   coresCollected: number;
@@ -37,9 +39,8 @@ export interface HeroPhysicsState {
 const GRAVITY = 24.0;
 const HERO_RADIUS = 0.55;
 const HERO_HEIGHT = 1.85;
-const MAX_ROPE_RANGE = 145.0;
+const MAX_ROPE_RANGE = 165.0;
 
-// Pre-allocated math helpers (zero GC in physics loop)
 const _dir = new THREE.Vector3();
 const _origin = new THREE.Vector3();
 const _camFwd = new THREE.Vector3();
@@ -96,7 +97,7 @@ function raycastBuildings(
     }
     tmax = Math.min(tmax, tzMax);
 
-    if (tmax >= Math.max(0, tmin) && tmin > 3.5 && tmin < closestT) {
+    if (tmax >= Math.max(0, tmin) && tmin > 3.0 && tmin < closestT) {
       closestT = tmin;
       hitFound = true;
       outPoint.copy(origin).addScaledVector(dir, tmin);
@@ -119,27 +120,29 @@ export function findGrappleTarget(
   outPoint: THREE.Vector3,
   outNormal: THREE.Vector3
 ): number | null {
-  _origin.set(heroPos.x, heroPos.y + 1.45, heroPos.z);
+  _origin.set(heroPos.x, heroPos.y + 1.5, heroPos.z);
 
-  // Primary aim ray (slightly elevated above horizon for natural skyscraper swings)
-  const aimPitch = Math.max(camPitch + 0.14, -0.25);
+  // Bias aim upward slightly so swinging down avenues naturally hooks building upper stories
+  const aimPitch = THREE.MathUtils.clamp(camPitch + 0.22, -0.2, 1.05);
   const cp = Math.cos(aimPitch);
   _dir.set(-Math.sin(camYaw) * cp, Math.sin(aimPitch), -Math.cos(camYaw) * cp).normalize();
 
   const direct = raycastBuildings(_origin, _dir, MAX_ROPE_RANGE, colliders, outPoint, outNormal);
   if (direct !== null) return direct;
 
-  // Smart mobile grapple-assist cone probes
+  // Smart wide-cone grapple assist for mobile thumb ergonomics
   const offsets: Array<[number, number]> = [
-    [0, 0.22],
-    [0.18, 0.18],
-    [-0.18, 0.18],
-    [0.32, 0.25],
-    [-0.32, 0.25],
+    [0, 0.24],
+    [0.18, 0.2],
+    [-0.18, 0.2],
+    [0.34, 0.28],
+    [-0.34, 0.28],
+    [0.5, 0.34],
+    [-0.5, 0.34],
   ];
   for (let i = 0; i < offsets.length; i++) {
     const yawOff = camYaw + offsets[i][0];
-    const pitchOff = Math.min(aimPitch + offsets[i][1], 1.1);
+    const pitchOff = Math.min(aimPitch + offsets[i][1], 1.15);
     const cpo = Math.cos(pitchOff);
     _dir.set(-Math.sin(yawOff) * cpo, Math.sin(pitchOff), -Math.cos(yawOff) * cpo).normalize();
     const hit = raycastBuildings(_origin, _dir, MAX_ROPE_RANGE, colliders, outPoint, outNormal);
@@ -147,6 +150,49 @@ export function findGrappleTarget(
   }
 
   return null;
+}
+
+function resolveAABBEntityCollision(
+  pos: THREE.Vector3,
+  vel: THREE.Vector3,
+  radius: number,
+  colliders: BuildingCollider[]
+) {
+  for (let i = 0; i < colliders.length; i++) {
+    const b = colliders[i];
+    const exMinX = b.minX - radius;
+    const exMaxX = b.maxX + radius;
+    const exMinZ = b.minZ - radius;
+    const exMaxZ = b.maxZ + radius;
+
+    if (
+      pos.x > exMinX &&
+      pos.x < exMaxX &&
+      pos.z > exMinZ &&
+      pos.z < exMaxZ &&
+      pos.y < b.maxY
+    ) {
+      const penLeft = pos.x - exMinX;
+      const penRight = exMaxX - pos.x;
+      const penBack = pos.z - exMinZ;
+      const penFront = exMaxZ - pos.z;
+
+      const minPen = Math.min(penLeft, penRight, penBack, penFront);
+      if (minPen === penLeft) {
+        pos.x = exMinX;
+        vel.x = -Math.abs(vel.x) * 0.45;
+      } else if (minPen === penRight) {
+        pos.x = exMaxX;
+        vel.x = Math.abs(vel.x) * 0.45;
+      } else if (minPen === penBack) {
+        pos.z = exMinZ;
+        vel.z = -Math.abs(vel.z) * 0.45;
+      } else {
+        pos.z = exMaxZ;
+        vel.z = Math.abs(vel.z) * 0.45;
+      }
+    }
+  }
 }
 
 export function stepSimulation(
@@ -166,7 +212,11 @@ export function stepSimulation(
   state.justPickedCore = false;
   state.shockwaveJustTriggered = null;
 
-  // Find candidate grapple target every frame for crisp UI reticle feedback
+  if (state.ropeShotFlashTimer > 0) {
+    state.ropeShotFlashTimer = Math.max(0, state.ropeShotFlashTimer - dt);
+  }
+
+  // Find candidate grapple target every frame
   const candidateDist = findGrappleTarget(
     state.position,
     camYaw,
@@ -185,19 +235,26 @@ export function stepSimulation(
     state.candidateNormal = null;
   }
 
-  // Handle Rope Latch / Release
+  // Handle Rope Latch / Miss Beam / Release
   if (input.ropeHeld && !state.ropeActive) {
     if (state.candidateHit && candidateDist !== null) {
       state.ropeActive = true;
       state.ropeAnchor.copy(state.candidateHit);
-      state.ropeRestLength = THREE.MathUtils.clamp(candidateDist * 0.88, 5.5, 125.0);
+      state.ropeRestLength = THREE.MathUtils.clamp(candidateDist * 0.86, 5.5, 130.0);
       state.ropeTension = 0.25;
       state.justLatched = true;
-      // Give slight initial upward pop if latching from the street
       if (state.grounded) {
-        state.velocity.y = Math.max(state.velocity.y, 7.5);
+        state.velocity.y = Math.max(state.velocity.y, 9.0);
         state.grounded = false;
       }
+    } else if (state.ropeShotFlashTimer <= 0) {
+      // Show a crisp energy tether shot outward even if out of range
+      const aimPitch = THREE.MathUtils.clamp(camPitch + 0.22, -0.2, 1.0);
+      const cp = Math.cos(aimPitch);
+      _dir.set(-Math.sin(camYaw) * cp, Math.sin(aimPitch), -Math.cos(camYaw) * cp).normalize();
+      state.ropeShotTarget.copy(state.position).addScaledVector(_dir, 55);
+      state.ropeShotTarget.y = Math.max(1.5, state.ropeShotTarget.y);
+      state.ropeShotFlashTimer = 0.16;
     }
   } else if (!input.ropeHeld && state.ropeActive) {
     state.ropeActive = false;
@@ -223,8 +280,8 @@ export function stepSimulation(
       state.ropeActive = false;
       state.ropeTension = 0;
       _camFwd.set(-Math.sin(camYaw), 0, -Math.cos(camYaw));
-      state.velocity.y = Math.max(state.velocity.y, 4.0) + 12.5;
-      state.velocity.addScaledVector(_camFwd, 9.5);
+      state.velocity.y = Math.max(state.velocity.y, 5.0) + 13.0;
+      state.velocity.addScaledVector(_camFwd, 10.5);
       state.justSwingReleased = true;
     } else if (state.grounded) {
       state.velocity.y = 14.5;
@@ -248,27 +305,25 @@ export function stepSimulation(
   const h = dt / steps;
 
   for (let s = 0; s < steps; s++) {
-    // Gravity
     state.velocity.y -= GRAVITY * h;
 
-    // Planar movement force
     if (state.grounded) {
-      const targetSpeed = input.reelHeld ? 25.0 : 14.5;
+      const targetSpeed = input.reelHeld ? 25.0 : 15.0;
       const targetVx = _moveDir.x * targetSpeed;
       const targetVz = _moveDir.z * targetSpeed;
       const accelRate = _moveDir.lengthSq() > 0.01 ? 14.0 : 10.0;
       state.velocity.x += (targetVx - state.velocity.x) * Math.min(1, accelRate * h);
       state.velocity.z += (targetVz - state.velocity.z) * Math.min(1, accelRate * h);
     } else {
-      const airForce = state.ropeActive ? 34.0 : 18.0;
+      const airForce = state.ropeActive ? 38.0 : 19.0;
       state.velocity.x += _moveDir.x * airForce * h;
       state.velocity.z += _moveDir.z * airForce * h;
     }
 
-    // Realistic Rope Pendulum Constraint + Spring-Damper + Winch Reel
+    // Realistic Pendulum Constraint + Spring-Damper + Anti-Scrape Lift + Winch Reel
     if (state.ropeActive) {
       if (input.reelHeld) {
-        state.ropeRestLength = Math.max(3.5, state.ropeRestLength - 34.0 * h);
+        state.ropeRestLength = Math.max(3.5, state.ropeRestLength - 36.0 * h);
       }
 
       _toAnchor.set(
@@ -281,44 +336,46 @@ export function stepSimulation(
         _toAnchor.divideScalar(dist);
 
         if (input.reelHeld) {
-          state.velocity.addScaledVector(_toAnchor, 48.0 * h);
+          state.velocity.addScaledVector(_toAnchor, 52.0 * h);
+        }
+
+        // Gentle arc clearance so low street swings arc gracefully upward instead of scraping asphalt
+        if (state.position.y < 4.5 && state.velocity.y < 0 && state.ropeAnchor.y > 8.0) {
+          state.velocity.y += 28.0 * h;
         }
 
         if (dist > state.ropeRestLength) {
           const stretch = dist - state.ropeRestLength;
           const radialVel = state.velocity.dot(_toAnchor);
-          const springK = 105.0;
+          const springK = 110.0;
           const damperC = 11.0;
           const tensionAccel = Math.max(0, stretch * springK - radialVel * damperC);
-          state.ropeTension = THREE.MathUtils.clamp(tensionAccel / 75, 0.15, 1.0);
+          state.ropeTension = THREE.MathUtils.clamp(tensionAccel / 75, 0.18, 1.0);
           state.velocity.addScaledVector(_toAnchor, tensionAccel * h);
 
-          // Enforce inextensible arc feel by cancelling outward radial velocity
           if (radialVel < 0) {
-            state.velocity.addScaledVector(_toAnchor, -radialVel * 0.85);
+            state.velocity.addScaledVector(_toAnchor, -radialVel * 0.88);
           }
-          // Gently project position back inside max stretch envelope
-          if (stretch > 1.5) {
-            state.position.addScaledVector(_toAnchor, (stretch - 1.5) * 0.35);
+          if (stretch > 1.4) {
+            state.position.addScaledVector(_toAnchor, (stretch - 1.4) * 0.35);
           }
         } else {
-          state.ropeTension = 0.12;
+          state.ropeTension = 0.14;
         }
       }
     }
 
-    // Subtle aerodynamic drag
     const speedSq = state.velocity.lengthSq();
     if (speedSq > 0.01) {
-      const dragFactor = 1 - Math.min(0.4, 0.0028 * Math.sqrt(speedSq) * h);
+      const dragFactor = 1 - Math.min(0.4, 0.0025 * Math.sqrt(speedSq) * h);
       state.velocity.multiplyScalar(dragFactor);
     }
 
     const prevY = state.position.y;
     state.position.addScaledVector(state.velocity, h);
 
-    // Arena soft perimeter boundary (keeps player inside metropolis)
-    const maxBound = 180;
+    // Arena soft perimeter boundary
+    const maxBound = 165;
     if (state.position.x > maxBound) {
       state.position.x = maxBound;
       state.velocity.x = Math.min(0, state.velocity.x);
@@ -334,9 +391,9 @@ export function stepSimulation(
       state.velocity.z = Math.max(0, state.velocity.z);
     }
 
-    // Ground & Central Plaza collision
-    const onPlaza = state.position.x * state.position.x + state.position.z * state.position.z < 16.5 * 16.5;
-    const floorY = onPlaza ? 0.25 : 0.0;
+    // Ground & Sidewalk / Plaza surface height
+    const onPlaza = state.position.x * state.position.x + state.position.z * state.position.z < 8.6 * 8.6;
+    const floorY = onPlaza ? 0.28 : 0.04;
     state.grounded = false;
     state.groundY = floorY;
 
@@ -350,7 +407,7 @@ export function stepSimulation(
       }
     }
 
-    // Building AABB Collisions (rooftop landings + sliding wall collisions)
+    // Building AABB Collisions (rooftop landings + sliding wall collisions + wall run)
     for (let i = 0; i < colliders.length; i++) {
       const b = colliders[i];
       const exMinX = b.minX - HERO_RADIUS;
@@ -364,7 +421,6 @@ export function stepSimulation(
         state.position.z > exMinZ &&
         state.position.z < exMaxZ
       ) {
-        // Check rooftop landing
         if (prevY >= b.maxY - 0.55 && state.position.y <= b.maxY && state.velocity.y <= 0) {
           state.position.y = b.maxY;
           state.velocity.y = 0;
@@ -377,7 +433,6 @@ export function stepSimulation(
           continue;
         }
 
-        // Side wall push-out if overlapping vertically
         if (state.position.y < b.maxY - 0.2 && state.position.y + HERO_HEIGHT > b.minY) {
           const penLeft = state.position.x - exMinX;
           const penRight = exMaxX - state.position.x;
@@ -399,16 +454,15 @@ export function stepSimulation(
             state.velocity.z = Math.max(0, state.velocity.z);
           }
 
-          // Wall-run upward assist when pushing into a skyscraper while airborne or holding reel
-          if (input.reelHeld || (_moveDir.lengthSq() > 0.2 && state.velocity.y > -4)) {
-            state.velocity.y = Math.max(state.velocity.y, 8.5);
+          if (input.reelHeld || (_moveDir.lengthSq() > 0.2 && state.velocity.y > -5)) {
+            state.velocity.y = Math.max(state.velocity.y, 9.5);
           }
         }
       }
     }
   }
 
-  // Smooth hero facing yaw along horizontal velocity or camera look while swinging
+  // Smooth hero facing yaw
   const horizSpeedSq = state.velocity.x * state.velocity.x + state.velocity.z * state.velocity.z;
   if (horizSpeedSq > 1.2) {
     const targetYaw = Math.atan2(state.velocity.x, state.velocity.z);
@@ -424,10 +478,89 @@ export function stepSimulation(
     state.yaw += diff * Math.min(1, 10 * dt);
   }
 
-  // Update dynamic physics crates
+  // Update moving urban traffic cars & resolve car-vs-hero + car-vs-road collisions
+  for (let i = 0; i < cars.length; i++) {
+    const car = cars[i];
+    const prevCarX = car.position.x;
+    const prevCarZ = car.position.z;
+
+    if (car.stunTimer > 0) {
+      car.stunTimer -= dt;
+      car.velocity.y -= GRAVITY * dt;
+      car.position.addScaledVector(car.velocity, dt);
+      resolveAABBEntityCollision(car.position, car.velocity, 2.2, colliders);
+      car.group.rotation.x += car.angularVelocity.x * dt;
+      car.group.rotation.y += car.angularVelocity.y * dt;
+      car.group.rotation.z += car.angularVelocity.z * dt;
+      car.group.updateMatrix();
+
+      // Guarantee NO rotated bumper/roof/corner of the car clips below the road surface (y = 0.04)
+      const lowestLocalY = computeBoxLowestLocalY(
+        car.group.quaternion,
+        1.08,
+        0.0,
+        1.65,
+        2.22
+      );
+      const minCenterY = 0.04 - lowestLocalY;
+      if (car.position.y <= minCenterY) {
+        car.position.y = minCenterY;
+        car.velocity.y = car.velocity.y < -2.2 ? -car.velocity.y * 0.28 : 0;
+        car.velocity.x *= Math.max(0, 1 - 4.5 * dt);
+        car.velocity.z *= Math.max(0, 1 - 4.5 * dt);
+        car.angularVelocity.multiplyScalar(Math.max(0, 1 - 6.5 * dt));
+        // Gradually level pitch/roll once resting on asphalt
+        car.group.rotation.x *= Math.max(0, 1 - 2.5 * dt);
+        car.group.rotation.z *= Math.max(0, 1 - 2.5 * dt);
+      }
+
+      if (car.stunTimer <= 0) {
+        // Snap smoothly back onto its open lane
+        if (car.axis === 'z') {
+          car.position.x = car.laneCoord;
+          car.group.rotation.set(0, car.dir === 1 ? 0 : Math.PI, 0);
+        } else {
+          car.position.z = car.laneCoord;
+          car.group.rotation.set(0, car.dir === 1 ? Math.PI / 2 : -Math.PI / 2, 0);
+        }
+        car.position.y = 0.04;
+        car.velocity.set(0, 0, 0);
+        car.angularVelocity.set(0, 0, 0);
+      }
+    } else {
+      car.position.y = 0.04;
+      if (car.axis === 'z') {
+        car.position.z += car.dir * car.baseSpeed * dt;
+        if (car.position.z > 145) car.position.z = -145;
+        if (car.position.z < -145) car.position.z = 145;
+      } else {
+        car.position.x += car.dir * car.baseSpeed * dt;
+        if (car.position.x > 145) car.position.x = -145;
+        if (car.position.x < -145) car.position.x = 145;
+      }
+    }
+
+    const carDx = car.position.x - prevCarX;
+    const carDz = car.position.z - prevCarZ;
+
+    // Oriented Bounding Box (OBB) collision between Hero and Car so cars NEVER pass through a standing hero
+    resolveHeroCarCollision(
+      state,
+      car,
+      carDx,
+      carDz,
+      dt,
+      horizSpeedSq,
+      props,
+      cars
+    );
+
+    car.group.position.copy(car.position);
+  }
+
+  // Update dynamic physics crates (with building collision & tilted road clearance)
   for (let i = 0; i < props.length; i++) {
     const p = props[i];
-    // Hero-crate knock collision
     _offset.subVectors(p.position, state.position);
     const dist = _offset.length();
     if (dist < p.radius + HERO_RADIUS + 0.35 && dist > 0.01) {
@@ -444,76 +577,27 @@ export function stepSimulation(
 
     p.velocity.y -= GRAVITY * dt;
     p.position.addScaledVector(p.velocity, dt);
+    resolveAABBEntityCollision(p.position, p.velocity, p.radius, colliders);
     p.mesh.rotation.x += p.angularVelocity.x * dt;
     p.mesh.rotation.y += p.angularVelocity.y * dt;
     p.mesh.rotation.z += p.angularVelocity.z * dt;
 
-    if (p.position.y <= 0) {
-      p.position.y = 0;
-      if (p.velocity.y < -2) {
-        p.velocity.y = -p.velocity.y * 0.35;
-      } else {
-        p.velocity.y = 0;
-      }
+    const lowestCrateY = computeBoxLowestLocalY(
+      p.mesh.quaternion,
+      0.8,
+      0.0,
+      1.6,
+      0.8
+    );
+    const minCrateY = 0.24 - lowestCrateY;
+    if (p.position.y <= minCrateY) {
+      p.position.y = minCrateY;
+      p.velocity.y = p.velocity.y < -2 ? -p.velocity.y * 0.35 : 0;
       p.velocity.x *= Math.max(0, 1 - 5.5 * dt);
       p.velocity.z *= Math.max(0, 1 - 5.5 * dt);
       p.angularVelocity.multiplyScalar(Math.max(0, 1 - 6.0 * dt));
     }
     p.mesh.position.copy(p.position);
-  }
-
-  // Update moving urban traffic cars (cruise + physics launch recovery)
-  for (let i = 0; i < cars.length; i++) {
-    const car = cars[i];
-
-    // Hero collision with car
-    _offset.subVectors(car.position, state.position);
-    if (_offset.lengthSq() < 2.8 * 2.8) {
-      const heroSpd = Math.sqrt(horizSpeedSq);
-      if (heroSpd > 10 || state.slamPendingImpact) {
-        _offset.y = 0.4;
-        _offset.normalize();
-        car.velocity.addScaledVector(_offset, Math.max(14, heroSpd * 0.9));
-        car.velocity.y = 9.0;
-        car.angularVelocity.set(3.5, 4.0, -2.5);
-        car.stunTimer = 3.5;
-      }
-    }
-
-    if (car.stunTimer > 0) {
-      car.stunTimer -= dt;
-      car.velocity.y -= GRAVITY * dt;
-      car.position.addScaledVector(car.velocity, dt);
-      car.group.rotation.x += car.angularVelocity.x * dt;
-      car.group.rotation.y += car.angularVelocity.y * dt;
-      car.group.rotation.z += car.angularVelocity.z * dt;
-      if (car.position.y <= 0) {
-        car.position.y = 0;
-        car.velocity.y = Math.max(0, -car.velocity.y * 0.3);
-        car.velocity.x *= Math.max(0, 1 - 4 * dt);
-        car.velocity.z *= Math.max(0, 1 - 4 * dt);
-      }
-      if (car.stunTimer <= 0) {
-        car.group.rotation.set(
-          0,
-          car.axis === 'z' ? (car.dir === 1 ? 0 : Math.PI) : car.dir === 1 ? Math.PI / 2 : -Math.PI / 2,
-          0
-        );
-        car.velocity.set(0, 0, 0);
-        car.angularVelocity.set(0, 0, 0);
-      }
-    } else {
-      if (car.axis === 'z') {
-        car.position.z += car.dir * car.baseSpeed * dt;
-        if (car.position.z > 135) car.position.z = -135;
-        if (car.position.z < -135) car.position.z = 135;
-      } else {
-        car.position.x += car.dir * car.baseSpeed * dt;
-        if (car.position.x > 135) car.position.x = -135;
-        if (car.position.x < -135) car.position.x = 135;
-      }
-    }
-    car.group.position.copy(car.position);
   }
 
   // Check Energy Core pickups
@@ -526,11 +610,139 @@ export function stepSimulation(
 
     _offset.subVectors(core.position, state.position);
     _offset.y -= 0.9;
-    if (_offset.lengthSq() < 2.6 * 2.6) {
+    if (_offset.lengthSq() < 2.8 * 2.8) {
       core.collected = true;
       core.mesh.visible = false;
       state.coresCollected += 1;
       state.justPickedCore = true;
+    }
+  }
+}
+
+const _carQuatMat = new THREE.Matrix4();
+
+function computeBoxLowestLocalY(
+  quat: THREE.Quaternion,
+  hx: number,
+  minY: number,
+  maxY: number,
+  hz: number
+): number {
+  _carQuatMat.makeRotationFromQuaternion(quat);
+  const e = _carQuatMat.elements;
+  // Row 1 of rotation matrix gives world Y contribution of local X, Y, Z axes
+  const m10 = e[1];
+  const m11 = e[5];
+  const m12 = e[9];
+  const centerY = (minY + maxY) * 0.5;
+  const hy = (maxY - minY) * 0.5;
+  return centerY * m11 - (Math.abs(m10) * hx + Math.abs(m11) * hy + Math.abs(m12) * hz);
+}
+
+function resolveHeroCarCollision(
+  state: HeroPhysicsState,
+  car: TrafficCar,
+  carDx: number,
+  carDz: number,
+  dt: number,
+  horizSpeedSq: number,
+  props: DynamicPropBody[],
+  cars: TrafficCar[]
+) {
+  const carYaw =
+    car.stunTimer > 0
+      ? car.group.rotation.y
+      : car.axis === 'z'
+        ? car.dir === 1
+          ? 0
+          : Math.PI
+        : car.dir === 1
+          ? Math.PI / 2
+          : -Math.PI / 2;
+
+  const cosY = Math.cos(carYaw);
+  const sinY = Math.sin(carYaw);
+
+  // Transform hero relative position into car local XZ coordinates
+  const relX = state.position.x - car.position.x;
+  const relZ = state.position.z - car.position.z;
+  const localX = relX * cosY - relZ * sinY;
+  const localZ = relX * sinY + relZ * cosY;
+
+  const halfW = 1.08 + HERO_RADIUS;
+  const halfL = 2.24 + HERO_RADIUS;
+  const carBottom = car.position.y;
+  const carTop = car.position.y + 1.65;
+
+  if (Math.abs(localX) >= halfW || Math.abs(localZ) >= halfL) {
+    return;
+  }
+
+  // Hero landing or standing on the car roof
+  if (
+    state.position.y >= carTop - 0.55 &&
+    state.position.y <= carTop + 0.18 &&
+    state.velocity.y <= 1.5
+  ) {
+    state.position.y = carTop;
+    state.position.x += carDx;
+    state.position.z += carDz;
+    if (state.velocity.y < 0) state.velocity.y = 0;
+    state.grounded = true;
+    state.groundY = carTop;
+    if (state.slamPendingImpact) {
+      state.slamPendingImpact = false;
+      triggerShockwave(state, state.position, props, cars);
+    }
+    return;
+  }
+
+  // Side / front bumper overlap with standing or moving hero
+  if (state.position.y < carTop - 0.15 && state.position.y + HERO_HEIGHT > carBottom) {
+    const heroSpd = Math.sqrt(horizSpeedSq);
+
+    // Push hero cleanly outside the car's OBB along shortest axis
+    const penX = halfW - Math.abs(localX);
+    const penZ = halfL - Math.abs(localZ);
+    let pushLocalX = 0;
+    let pushLocalZ = 0;
+    if (penX < penZ) {
+      pushLocalX = localX >= 0 ? penX : -penX;
+    } else {
+      pushLocalZ = localZ >= 0 ? penZ : -penZ;
+    }
+
+    const pushWorldX = pushLocalX * cosY + pushLocalZ * sinY;
+    const pushWorldZ = -pushLocalX * sinY + pushLocalZ * cosY;
+    state.position.x += pushWorldX;
+    state.position.z += pushWorldZ;
+
+    if (heroSpd > 11 || state.slamPendingImpact) {
+      // High-speed hero or air-slam launches the car
+      const dirX = car.position.x - state.position.x;
+      const dirZ = car.position.z - state.position.z;
+      const d = Math.hypot(dirX, dirZ) || 1;
+      const launch = Math.max(15, heroSpd * 0.9);
+      car.velocity.x += (dirX / d) * launch;
+      car.velocity.z += (dirZ / d) * launch;
+      car.velocity.y = Math.max(car.velocity.y, 9.5);
+      car.angularVelocity.set(2.8, 3.6, -2.2);
+      car.stunTimer = 3.2;
+      if (state.slamPendingImpact) {
+        state.slamPendingImpact = false;
+        triggerShockwave(state, state.position, props, cars);
+      }
+    } else {
+      // Moving car hits a standing/walking hero -> knock/shove hero out of its lane
+      const carVx = dt > 0 ? carDx / dt : 0;
+      const carVz = dt > 0 ? carDz / dt : 0;
+      const pushLen = Math.hypot(pushWorldX, pushWorldZ) || 1;
+      const nx = pushWorldX / pushLen;
+      const nz = pushWorldZ / pushLen;
+      state.velocity.x = carVx * 0.85 + nx * 10.5;
+      state.velocity.z = carVz * 0.85 + nz * 10.5;
+      state.velocity.y = Math.max(state.velocity.y, 5.2);
+      state.grounded = false;
     }
   }
 }
@@ -546,36 +758,45 @@ function triggerShockwave(
 
   for (let i = 0; i < props.length; i++) {
     const p = props[i];
-    _offset.subVectors(p.position, origin);
-    const d = _offset.length();
-    if (d < radius && d > 0.05) {
-      const falloff = 1 - d / radius;
-      _offset.divideScalar(d);
-      p.velocity.addScaledVector(_offset, 24 * falloff);
-      p.velocity.y += 14 * falloff;
+    const dx = p.position.x - origin.x;
+    const dz = p.position.z - origin.z;
+    const horizDist = Math.hypot(dx, dz);
+    const totalDist = Math.hypot(dx, p.position.y - origin.y, dz);
+    if (totalDist < radius) {
+      const falloff = Math.max(0.2, 1 - totalDist / radius);
+      const nx = horizDist > 0.05 ? dx / horizDist : 1;
+      const nz = horizDist > 0.05 ? dz / horizDist : 0;
+      p.velocity.x += nx * 24 * falloff;
+      p.velocity.z += nz * 24 * falloff;
+      p.velocity.y = Math.max(p.velocity.y, 13 * falloff);
       p.angularVelocity.set(
-        (Math.random() - 0.5) * 12,
-        (Math.random() - 0.5) * 12,
-        (Math.random() - 0.5) * 12
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10
       );
     }
   }
 
   for (let i = 0; i < cars.length; i++) {
     const car = cars[i];
-    _offset.subVectors(car.position, origin);
-    const d = _offset.length();
-    if (d < radius && d > 0.05) {
-      const falloff = 1 - d / radius;
-      _offset.divideScalar(d);
-      car.velocity.addScaledVector(_offset, 22 * falloff);
-      car.velocity.y += 12 * falloff;
+    const dx = car.position.x - origin.x;
+    const dz = car.position.z - origin.z;
+    const horizDist = Math.hypot(dx, dz);
+    const totalDist = Math.hypot(dx, car.position.y - origin.y, dz);
+    if (totalDist < radius) {
+      const falloff = Math.max(0.25, 1 - totalDist / radius);
+      const nx = horizDist > 0.05 ? dx / horizDist : car.dir;
+      const nz = horizDist > 0.05 ? dz / horizDist : 0;
+      car.velocity.x += nx * 22 * falloff;
+      car.velocity.z += nz * 22 * falloff;
+      // Strictly upward bounce so slamming above/beside a car never drives it through the road
+      car.velocity.y = Math.max(car.velocity.y, 11.5 * falloff);
       car.angularVelocity.set(
-        (Math.random() - 0.5) * 6,
-        (Math.random() - 0.5) * 6,
-        (Math.random() - 0.5) * 6
+        (Math.random() - 0.5) * 4.5,
+        (Math.random() - 0.5) * 5.0,
+        (Math.random() - 0.5) * 4.5
       );
-      car.stunTimer = 3.5;
+      car.stunTimer = 3.2;
     }
   }
 }

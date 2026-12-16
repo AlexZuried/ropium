@@ -6,41 +6,67 @@ export function createAsphaltTexture(maxAnisotropy: number): THREE.CanvasTexture
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Base dark asphalt
-  ctx.fillStyle = '#131822';
+  ctx.fillStyle = '#18202c';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle aggregate grain
-  for (let i = 0; i < 4500; i++) {
+  for (let i = 0; i < 4000; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    const v = 18 + Math.floor(Math.random() * 22);
-    ctx.fillStyle = `rgb(${v},${v + 4},${v + 10})`;
+    const v = 22 + Math.floor(Math.random() * 20);
+    ctx.fillStyle = `rgb(${v},${v + 5},${v + 12})`;
     ctx.fillRect(x, y, 2, 2);
   }
-
-  // Avenue grid lines (cross-road tile)
-  ctx.strokeStyle = 'rgba(248, 250, 252, 0.22)';
-  ctx.lineWidth = 4;
-  ctx.setLineDash([20, 18]);
-  ctx.beginPath();
-  ctx.moveTo(256, 0);
-  ctx.lineTo(256, 512);
-  ctx.moveTo(0, 256);
-  ctx.lineTo(512, 256);
-  ctx.stroke();
-
-  // Amber curb edge accents
-  ctx.setLineDash([]);
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.18)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(10, 10, 492, 492);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(16, 16);
+  tex.repeat.set(24, 24);
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+export function createRoadStripTexture(maxAnisotropy: number, repeatLen: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  // Dark road asphalt
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(0, 0, 256, 512);
+
+  // Subtle asphalt grain
+  for (let i = 0; i < 1800; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 512;
+    const v = 16 + Math.floor(Math.random() * 18);
+    ctx.fillStyle = `rgb(${v},${v + 4},${v + 10})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // White edge lines
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.72)';
+  ctx.fillRect(10, 0, 5, 512);
+  ctx.fillRect(241, 0, 5, 512);
+
+  // Double amber centerline
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(122, 0, 4, 512);
+  ctx.fillRect(130, 0, 4, 512);
+
+  // Dashed white lane dividers
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+  for (let y = 16; y < 512; y += 64) {
+    ctx.fillRect(66, y, 4, 32);
+    ctx.fillRect(186, y, 4, 32);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, repeatLen);
   tex.anisotropy = maxAnisotropy;
   return tex;
 }
@@ -58,7 +84,6 @@ export function createFacadeTexture(
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 256, 512);
 
-  // Architectural mullions
   const cols = 8;
   const rows = 20;
   const padX = 6;
@@ -69,11 +94,11 @@ export function createFacadeTexture(
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const lit = Math.random();
-      if (lit < 0.28) {
-        ctx.fillStyle = lit < 0.28 * warmRatio ? '#fbbf24' : '#38bdf8';
-        ctx.globalAlpha = 0.5 + Math.random() * 0.45;
+      if (lit < 0.34) {
+        ctx.fillStyle = lit < 0.34 * warmRatio ? '#fbbf24' : '#38bdf8';
+        ctx.globalAlpha = 0.55 + Math.random() * 0.4;
       } else {
-        ctx.fillStyle = '#0b1120';
+        ctx.fillStyle = '#0b1324';
         ctx.globalAlpha = 0.85;
       }
       ctx.fillRect(
@@ -86,8 +111,7 @@ export function createFacadeTexture(
   }
   ctx.globalAlpha = 1;
 
-  // Horizontal structural spandrel bands
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
   for (let r = 0; r < rows; r += 4) {
     ctx.fillRect(0, r * cellH, 256, 3);
   }

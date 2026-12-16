@@ -1,21 +1,15 @@
-# Apex Rope Hero — Bevy 0.20 + Avian3D 0.8 (WASM & GitHub Pages)
+# Apex Rope Hero — Bevy 0.20 + Avian3D 0.8 (Android APK & GitHub Pages WASM)
 
-Mobile-first 3D Rope Hero physics sandbox built with **Bevy 0.20**, **Avian3D 0.8**, multi-touch mobile controls, and automated WebAssembly deployment to GitHub Pages via GitHub Actions.
+Mobile-first 3D Rope Hero physics game written in Rust using **Bevy 0.20** and **Avian3D 0.8**, targeting both **native Android (`.apk`)** and **WebAssembly (`GitHub Pages`)**.
 
-## Features
+## 1. Where to Find the Android `.apk`
 
-- **Realistic Pendulum & Grapple Physics (`src/physics.rs`)**: Uses `avian3d` `SpatialQuery::cast_ray` for grapple anchor detection, Hooke's law spring-damper tension, radial constraint cancellation for smooth pendulum swinging, winch reel-in boost, and radial shockwave impulses.
-- **Mobile Multi-Touch Controls (`src/touch_controls.rs`)**: Left-side virtual analog thumbstick, right-side swipe camera orbit, and thumb-zone Rope / Reel / Jump / Slam actions, plus full WASD + mouse fallback for desktop testing.
-- **GitHub Actions CI/CD (`../.github/workflows/deploy-bevy-pages.yml`)**: Automatically builds `wasm32-unknown-unknown`, runs `wasm-bindgen` + `wasm-opt -Oz`, and deploys `dist/` to GitHub Pages.
+The workflow `.github/workflows/build-android-apk.yml` compiles the Rust crate into a native `arm64-v8a` Android library (`libapex_rope_hero.so`) using `cargo-ndk` and packages a debug-signed `.apk` via Gradle `GameActivity`.
 
-## Local Build & Test
+1. Push to `main` (or trigger **Build Bevy Android APK** manually in the **Actions** tab).
+2. Open the completed **Build Bevy Android APK** workflow run in GitHub → **Actions**.
+3. Scroll to **Artifacts** and download **`apex-rope-hero-android-apk`** (contains `app-debug.apk`), transfer to your Android phone, and install.
 
-```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli
-cd bevy-rope-hero
-RUSTFLAGS='--cfg getrandom_backend="wasm_js"' cargo build --release --target wasm32-unknown-unknown
-wasm-bindgen --out-dir dist/pkg --target web target/wasm32-unknown-unknown/release/apex_rope_hero.wasm
-cp index.html dist/index.html
-npx serve dist
-```
+## 2. Playing on GitHub Pages (Bevy → WebAssembly)
+
+The workflow `.github/workflows/deploy-bevy-pages.yml` compiles the exact same Bevy 0.20 Rust game to WebAssembly (`wasm32-unknown-unknown`) and deploys it to GitHub Pages for instant browser testing on mobile and desktop.

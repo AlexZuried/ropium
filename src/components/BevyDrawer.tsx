@@ -1,16 +1,26 @@
 import React, { useState } from 'react';
 import JSZip from 'jszip';
-import { Check, Copy, Download, FileCode2, GitBranch, X } from 'lucide-react';
+import { Check, Copy, Download, FileCode2, GitBranch, Smartphone, X } from 'lucide-react';
 
 import cargoToml from '../../bevy-rope-hero/Cargo.toml?raw';
 import bevyIndexHtml from '../../bevy-rope-hero/index.html?raw';
 import bevyReadme from '../../bevy-rope-hero/README.md?raw';
+import libRs from '../../bevy-rope-hero/src/lib.rs?raw';
 import mainRs from '../../bevy-rope-hero/src/main.rs?raw';
 import physicsRs from '../../bevy-rope-hero/src/physics.rs?raw';
 import touchRs from '../../bevy-rope-hero/src/touch_controls.rs?raw';
 import cityRs from '../../bevy-rope-hero/src/city.rs?raw';
 import heroRs from '../../bevy-rope-hero/src/hero.rs?raw';
+import assetsLoaderRs from '../../bevy-rope-hero/src/assets_loader.rs?raw';
+import assetsModelsReadme from '../../bevy-rope-hero/assets/models/README.txt?raw';
+import androidSettings from '../../bevy-rope-hero/android/settings.gradle.kts?raw';
+import androidRootGradle from '../../bevy-rope-hero/android/build.gradle.kts?raw';
+import androidProps from '../../bevy-rope-hero/android/gradle.properties?raw';
+import androidAppGradle from '../../bevy-rope-hero/android/app/build.gradle.kts?raw';
+import androidManifest from '../../bevy-rope-hero/android/app/src/main/AndroidManifest.xml?raw';
+import androidMainActivity from '../../bevy-rope-hero/android/app/src/main/java/com/apexropehero/game/MainActivity.java?raw';
 import ghPagesWorkflow from '../../.github/workflows/deploy-bevy-pages.yml?raw';
+import androidApkWorkflow from '../../.github/workflows/build-android-apk.yml?raw';
 
 interface BevyFile {
   path: string;
@@ -20,8 +30,13 @@ interface BevyFile {
 
 const BEVY_FILES: BevyFile[] = [
   {
+    path: '.github/workflows/build-android-apk.yml',
+    label: 'CI: Android APK',
+    content: androidApkWorkflow,
+  },
+  {
     path: '.github/workflows/deploy-bevy-pages.yml',
-    label: 'GitHub Actions CI/CD',
+    label: 'CI: GitHub Pages WASM',
     content: ghPagesWorkflow,
   },
   {
@@ -30,8 +45,13 @@ const BEVY_FILES: BevyFile[] = [
     content: cargoToml,
   },
   {
+    path: 'bevy-rope-hero/src/lib.rs',
+    label: 'src/lib.rs (Shared + Android)',
+    content: libRs,
+  },
+  {
     path: 'bevy-rope-hero/src/main.rs',
-    label: 'src/main.rs',
+    label: 'src/main.rs (WASM Entry)',
     content: mainRs,
   },
   {
@@ -55,8 +75,48 @@ const BEVY_FILES: BevyFile[] = [
     content: heroRs,
   },
   {
+    path: 'bevy-rope-hero/src/assets_loader.rs',
+    label: 'src/assets_loader.rs (GLB)',
+    content: assetsLoaderRs,
+  },
+  {
+    path: 'bevy-rope-hero/assets/models/README.txt',
+    label: 'assets/models/README.txt',
+    content: assetsModelsReadme,
+  },
+  {
+    path: 'bevy-rope-hero/android/app/build.gradle.kts',
+    label: 'android/app/build.gradle.kts',
+    content: androidAppGradle,
+  },
+  {
+    path: 'bevy-rope-hero/android/app/src/main/AndroidManifest.xml',
+    label: 'AndroidManifest.xml',
+    content: androidManifest,
+  },
+  {
+    path: 'bevy-rope-hero/android/app/src/main/java/com/apexropehero/game/MainActivity.java',
+    label: 'MainActivity.java',
+    content: androidMainActivity,
+  },
+  {
+    path: 'bevy-rope-hero/android/settings.gradle.kts',
+    label: 'android/settings.gradle.kts',
+    content: androidSettings,
+  },
+  {
+    path: 'bevy-rope-hero/android/build.gradle.kts',
+    label: 'android/build.gradle.kts',
+    content: androidRootGradle,
+  },
+  {
+    path: 'bevy-rope-hero/android/gradle.properties',
+    label: 'android/gradle.properties',
+    content: androidProps,
+  },
+  {
     path: 'bevy-rope-hero/index.html',
-    label: 'index.html',
+    label: 'index.html (WASM)',
     content: bevyIndexHtml,
   },
   {
@@ -102,7 +162,7 @@ export const BevyDrawer: React.FC<BevyDrawerProps> = ({ open, onClose }) => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'apex-rope-hero-bevy-gh-pages.zip';
+      a.download = 'apex-rope-hero-bevy-android-wasm.zip';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -117,17 +177,17 @@ export const BevyDrawer: React.FC<BevyDrawerProps> = ({ open, onClose }) => {
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 sm:p-6"
       role="dialog"
       aria-modal="true"
-      aria-label="Bevy 0.20 and GitHub Pages Project"
+      aria-label="Bevy 0.20 Android APK and GitHub Pages Project"
     >
       <div className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-slate-900 text-slate-100">
         {/* Modal Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
           <div>
             <h2 className="font-display text-lg font-bold tracking-tight text-white">
-              Bevy 0.20 + Avian3D 0.8 &amp; GitHub Pages Pipeline
+              Bevy 0.20 + Avian3D 0.8 · Android APK &amp; GitHub Pages WASM
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Complete Rust/WASM mobile crate and GitHub Actions workflow included in this repository
+              Same Rust crate compiles to both native Android (.apk) via cargo-ndk and WebAssembly for GitHub Pages
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -156,27 +216,27 @@ export const BevyDrawer: React.FC<BevyDrawerProps> = ({ open, onClose }) => {
           <div className="flex items-start gap-2.5">
             <GitBranch className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <div className="font-semibold text-slate-200">01. Push to GitHub</div>
+              <div className="font-semibold text-slate-200">01. Push to main</div>
               <div className="text-slate-400">
-                Includes <code className="text-slate-300">.github/workflows/deploy-bevy-pages.yml</code>
+                Triggers both <code className="text-slate-300">Build Bevy Android APK</code> and <code className="text-slate-300">Deploy Pages</code>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-start gap-2.5">
+            <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div>
+              <div className="font-semibold text-slate-200">02. Download .apk Artifact</div>
+              <div className="text-slate-400">
+                GitHub → Actions → Build Bevy Android APK → Artifacts → <code className="text-slate-300">app-debug.apk</code>
               </div>
             </div>
           </div>
           <div className="flex items-start gap-2.5">
             <FileCode2 className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
             <div>
-              <div className="font-semibold text-slate-200">02. Actions Compiles WASM</div>
+              <div className="font-semibold text-slate-200">03. Web Test on Pages</div>
               <div className="text-slate-400">
-                Runs <code className="text-slate-300">wasm32-unknown-unknown</code>, <code className="text-slate-300">wasm-bindgen</code> &amp; <code className="text-slate-300">wasm-opt</code>
-              </div>
-            </div>
-          </div>
-          <div className="flex items-start gap-2.5">
-            <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-            <div>
-              <div className="font-semibold text-slate-200">03. Test on GitHub Pages</div>
-              <div className="text-slate-400">
-                Set Repo Settings → Pages → Source: GitHub Actions
+                Bevy compiled to WASM runs directly in mobile browsers via GitHub Pages
               </div>
             </div>
           </div>
