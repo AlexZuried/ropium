@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import { Check, Copy, Download, FileCode2, GitBranch, Smartphone, X } from 'lucide-react';
 
 import cargoToml from '../../bevy-rope-hero/Cargo.toml?raw';
+import buildRs from '../../bevy-rope-hero/build.rs?raw';
 import bevyIndexHtml from '../../bevy-rope-hero/index.html?raw';
 import bevyReadme from '../../bevy-rope-hero/README.md?raw';
 import libRs from '../../bevy-rope-hero/src/lib.rs?raw';
@@ -43,6 +44,11 @@ const BEVY_FILES: BevyFile[] = [
     path: 'bevy-rope-hero/Cargo.toml',
     label: 'Cargo.toml',
     content: cargoToml,
+  },
+  {
+    path: 'bevy-rope-hero/build.rs',
+    label: 'build.rs (Android c++_shared)',
+    content: buildRs,
   },
   {
     path: 'bevy-rope-hero/src/lib.rs',
