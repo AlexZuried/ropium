@@ -5,6 +5,7 @@ import com.google.androidgamesdk.GameActivity;
 
 public class MainActivity extends GameActivity {
     static {
+        System.loadLibrary("c++_shared");
         System.loadLibrary("apex_rope_hero");
     }
 

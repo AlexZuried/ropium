@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -44,7 +44,7 @@ jobs:
           targets: aarch64-linux-android
 
       - name: Cache Cargo & Android target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/bin/
@@ -63,21 +63,39 @@ jobs:
             cargo binstall --no-confirm cargo-ndk || cargo install cargo-ndk
           fi
 
-      - name: Compile Bevy 0.20 + Avian3D 0.8 for arm64-v8a
+      - name: Compile Bevy 0.20 + Avian3D 0.8 for arm64-v8a & bundle libc++_shared.so
         working-directory: bevy-rope-hero
-        run: cargo ndk -t arm64-v8a --platform 26 -o android/app/src/main/jniLibs build --release --lib
+        run: |
+          cargo ndk -t arm64-v8a --platform 26 -o android/app/src/main/jniLibs build --profile android-release --lib
+          JNI_DIR="android/app/src/main/jniLibs/arm64-v8a"
+          LIBCXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+          if [ ! -f "$LIBCXX" ]; then
+            LIBCXX="$(find "$ANDROID_NDK_HOME" -path "*aarch64-linux-android/libc++_shared.so" -type f | head -n 1)"
+          fi
+          if [ -z "$LIBCXX" ] || [ ! -f "$LIBCXX" ]; then
+            echo "ERROR: Could not locate libc++_shared.so in $ANDROID_NDK_HOME"
+            exit 1
+          fi
+          cp -f "$LIBCXX" "$JNI_DIR/libc++_shared.so"
+          LLVM_STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          if [ -x "$LLVM_STRIP" ]; then
+            "$LLVM_STRIP" --strip-unneeded "$JNI_DIR"/*.so
+          fi
+          ls -lh "$JNI_DIR"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.7"
 
       - name: Build Debug APK
         working-directory: bevy-rope-hero/android
-        run: gradle assembleDebug --no-daemon
+        run: |
+          gradle assembleDebug --no-daemon
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: apex-rope-hero-android-apk
           path: bevy-rope-hero/android/app/build/outputs/apk/debug/app-debug.apk

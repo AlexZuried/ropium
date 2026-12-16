@@ -12,6 +12,7 @@ impl Plugin for GlbAssetsPlugin {
 }
 
 /// Attach this component to a parent entity (or child scene entity) that spawns an animated .glb.
+#[allow(dead_code)]
 #[derive(Component)]
 pub struct GlbCharacterAnim {
     pub graph_handle: Handle<AnimationGraph>,
