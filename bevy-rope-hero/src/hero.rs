@@ -1,6 +1,6 @@
 use avian3d::prelude::*;
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::pbr::ClusterConfig;
+use bevy::light::cluster::ClusterConfig;
 use bevy::prelude::*;
 
 use crate::physics::{ActiveVehicle, RopeState, VehicleKind};

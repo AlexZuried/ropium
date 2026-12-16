@@ -372,6 +372,43 @@ fn spawn_touch_hud(mut commands: Commands) {
         });
 }
 
+fn handle_map_tap(
+    pos: Vec2,
+    w: f32,
+    h: f32,
+    state: &mut TouchInputState,
+    waypoint: &mut WaypointState,
+) {
+    let map_left = w * 0.5 - 130.0;
+    let map_top = h * 0.5 - 136.0;
+    // Tap header of map modal to toggle Fast Travel vs Waypoint pin mode
+    if pos.x >= w * 0.5 - 150.0
+        && pos.x <= w * 0.5 + 150.0
+        && pos.y >= h * 0.5 - 170.0
+        && pos.y < map_top
+    {
+        state.map_teleport_mode = !state.map_teleport_mode;
+        return;
+    }
+    // Tap inside 260x260 map box
+    if pos.x >= map_left
+        && pos.x <= map_left + 260.0
+        && pos.y >= map_top
+        && pos.y <= map_top + 260.0
+    {
+        let nx = ((pos.x - (map_left + 130.0)) / 120.0).clamp(-1.0, 1.0);
+        let nz = ((pos.y - (map_top + 130.0)) / 120.0).clamp(-1.0, 1.0);
+        let world_pt = Vec2::new(nx * MAP_HALF_EXTENT, nz * MAP_HALF_EXTENT);
+        if state.map_teleport_mode {
+            waypoint.target = Some(world_pt);
+        } else {
+            waypoint.pending_teleport = Some(world_pt);
+            waypoint.target = Some(world_pt);
+            state.map_open = false;
+        }
+    }
+}
+
 fn gather_mobile_touch_and_keyboard_input(
     touches: Res<Touches>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -434,37 +471,6 @@ fn gather_mobile_touch_and_keyboard_input(
             && pos.y <= h - 186.0
     };
 
-    let mut handle_map_tap = |pos: Vec2| {
-        let map_left = w * 0.5 - 130.0;
-        let map_top = h * 0.5 - 136.0;
-        // Tap header of map modal to toggle Fast Travel vs Waypoint pin mode
-        if pos.x >= w * 0.5 - 150.0
-            && pos.x <= w * 0.5 + 150.0
-            && pos.y >= h * 0.5 - 170.0
-            && pos.y < map_top
-        {
-            state.map_teleport_mode = !state.map_teleport_mode;
-            return;
-        }
-        // Tap inside 260x260 map box
-        if pos.x >= map_left
-            && pos.x <= map_left + 260.0
-            && pos.y >= map_top
-            && pos.y <= map_top + 260.0
-        {
-            let nx = ((pos.x - (map_left + 130.0)) / 120.0).clamp(-1.0, 1.0);
-            let nz = ((pos.y - (map_top + 130.0)) / 120.0).clamp(-1.0, 1.0);
-            let world_pt = Vec2::new(nx * MAP_HALF_EXTENT, nz * MAP_HALF_EXTENT);
-            if state.map_teleport_mode {
-                waypoint.target = Some(world_pt);
-            } else {
-                waypoint.pending_teleport = Some(world_pt);
-                waypoint.target = Some(world_pt);
-                state.map_open = false;
-            }
-        }
-    };
-
     let mut touch_primary = false;
     let mut touch_mid = false;
     let mut touch_top = false;
@@ -477,7 +483,7 @@ fn gather_mobile_touch_and_keyboard_input(
             continue;
         }
         if state.map_open {
-            handle_map_tap(pos);
+            handle_map_tap(pos, w, h, &mut state, &mut waypoint);
             continue;
         }
         if in_vehicle_btn(pos) {
@@ -531,7 +537,7 @@ fn gather_mobile_touch_and_keyboard_input(
             if in_map_toggle(cursor) {
                 state.map_open = !state.map_open;
             } else if state.map_open {
-                handle_map_tap(cursor);
+                handle_map_tap(cursor, w, h, &mut state, &mut waypoint);
             } else if in_vehicle_btn(cursor) {
                 state.vehicle_toggle_queued = true;
             } else if in_circle_btn(cursor, 24.0, 116.0, 62.0) {

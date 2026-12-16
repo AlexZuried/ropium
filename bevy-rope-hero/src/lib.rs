@@ -19,6 +19,7 @@ pub fn run_app() {
     #[cfg(target_arch = "wasm32")]
     console_error_panic_hook::set_once();
 
+    #[allow(unused_mut)]
     let mut primary_window = Window {
         title: "Apex Rope Hero — Bevy Mobile".into(),
         canvas: cfg!(target_arch = "wasm32").then(|| "#bevy-canvas".into()),
