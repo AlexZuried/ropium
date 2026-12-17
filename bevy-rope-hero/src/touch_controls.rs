@@ -38,34 +38,34 @@ pub enum TouchZoneHit {
 }
 
 #[derive(Component)]
-struct JoystickKnob;
+pub(crate) struct JoystickKnob;
 
 #[derive(Component)]
-struct HudText;
+pub(crate) struct HudText;
 
 #[derive(Component)]
-struct CrosshairDot;
+pub(crate) struct CrosshairDot;
 
 #[derive(Component)]
-struct VehicleBtnRoot;
+pub(crate) struct VehicleBtnRoot;
 
 #[derive(Component)]
-struct VehicleBtnLabel;
+pub(crate) struct VehicleBtnLabel;
 
 #[derive(Component)]
-struct MiniMapHeroDot;
+pub(crate) struct MiniMapHeroDot;
 
 #[derive(Component)]
-struct MapOverlayRoot;
+pub(crate) struct MapOverlayRoot;
 
 #[derive(Component)]
-struct MapHeroDot;
+pub(crate) struct MapHeroDot;
 
 #[derive(Component)]
-struct MapModeLabel;
+pub(crate) struct MapModeLabel;
 
 #[derive(Component)]
-enum ActionButtonLabel {
+pub(crate) enum ActionButtonLabel {
     Primary,
     Top,
     Mid,
@@ -852,7 +852,7 @@ fn gather_mobile_touch_and_keyboard_input(
 }
 
 #[derive(Default)]
-struct HudVisualCache {
+pub(crate) struct HudVisualCache {
     hud_timer: f32,
     map_dot_timer: f32,
     last_knob_px: Vec2,

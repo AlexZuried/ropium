@@ -227,10 +227,8 @@ mod tests {
             );
 
             // Interactive map modal fast-travel tap + close
-            let mut input = TouchInputState {
-                map_open: true,
-                ..default()
-            };
+            let mut input = TouchInputState::default();
+            input.map_open = true;
             let mut wp = WaypointState::default();
             handle_map_tap(Vec2::new(w * 0.5, h * 0.5 + 10.0), w, h, &mut input, &mut wp);
             assert!(wp.pending_teleport.is_some());

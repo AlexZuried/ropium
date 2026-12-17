@@ -22,7 +22,7 @@ pub struct HeroCamera {
 }
 
 #[derive(Component)]
-struct HeroLimb {
+pub(crate) struct HeroLimb {
     kind: LimbKind,
 }
 
