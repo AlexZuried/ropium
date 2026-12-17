@@ -1,10 +1,55 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Code2, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import {
+  Code2,
+  Maximize2,
+  Minimize2,
+  Moon,
+  Play,
+  RotateCcw,
+  Settings,
+  Shield,
+  Sliders,
+  Star,
+  Sun,
+  Terminal,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { BevyDrawer } from './components/BevyDrawer';
 import { Minimap } from './components/Minimap';
 import { TouchControls } from './components/TouchControls';
+import {
+  CHARACTERS,
+  DEFAULT_SETTINGS,
+  getCharacterProfile,
+  STORYLINES,
+  WEAPON_ORDER,
+  WEAPONS,
+  type CharacterId,
+  type RopiumSettings,
+  type StorylineId,
+} from './game/gameConfig';
 import type { InputControls } from './game/physics';
 import { RopeHeroEngine, type TelemetrySnapshot } from './game/RopeHeroEngine';
+
+type GamePhase = 'loading' | 'menu' | 'playing';
+
+const SETTINGS_KEY = 'ropium_settings_v1';
+
+function loadSavedSettings(): RopiumSettings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<RopiumSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -22,7 +67,27 @@ export default function App() {
     vehicleToggleQueued: false,
     ascendHeld: false,
     descendHeld: false,
+    steerLeftHeld: false,
+    steerRightHeld: false,
+    gasHeld: false,
+    brakeHeld: false,
+    fireHeld: false,
+    aimHeld: false,
+    weaponSwitchQueued: false,
+    reloadQueued: false,
+    hornQueued: false,
   });
+
+  const [phase, setPhase] = useState<GamePhase>('loading');
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [settings, setSettings] = useState<RopiumSettings>(loadSavedSettings);
+  const [selectedChar, setSelectedChar] = useState<CharacterId>('vex');
+  const [selectedStory, setSelectedStory] = useState<StorylineId>('shadow_protocol');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
     speed: 0,
@@ -34,6 +99,26 @@ export default function App() {
     ropeTension: 0,
     activeVehicle: null,
     nearbyVehicle: null,
+    health: 100,
+    maxHealth: 100,
+    armor: 100,
+    maxArmor: 100,
+    cash: 500,
+    wantedStars: 0,
+    kills: 0,
+    damageFlash: 0,
+    wasted: false,
+    activeWeapon: 'pistol',
+    ammo: WEAPONS.pistol.magSize,
+    maxAmmo: WEAPONS.pistol.magSize,
+    reloading: false,
+    aimActive: false,
+    hitMarker: false,
+    characterId: 'vex',
+    storylineId: 'shadow_protocol',
+    missionStage: 0,
+    missionLabel: STORYLINES[0].stages[0].label,
+    bannerText: '',
     minimap: {
       heroX: 0,
       heroZ: 0,
@@ -41,18 +126,77 @@ export default function App() {
       camYaw: 0,
       ropeAnchor: null,
       waypoint: null,
+      missionTarget: STORYLINES[0].stages[0].target,
       buildings: [],
       cars: [],
       helicopters: [],
       tanks: [],
       cores: [],
+      hostiles: [],
     },
   });
 
-  const [muted, setMuted] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [mapOpen, setMapOpen] = useState(false);
-  const [contextLost, setContextLost] = useState(false);
+  const isDark = settings.theme === 'dark';
+
+  // Sync Tailwind dark class + localStorage + engine audio/controls settings
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', settings.theme === 'dark');
+    try {
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore storage quota errors
+    }
+    engineRef.current?.applySettings(settings);
+  }, [settings]);
+
+  // Animate hacker boot loading sequence on launch
+  useEffect(() => {
+    if (phase !== 'loading') return;
+    let progress = 0;
+    const timer = window.setInterval(() => {
+      progress = Math.min(100, progress + 7);
+      setLoadProgress(progress);
+      if (progress >= 100) {
+        window.clearInterval(timer);
+        window.setTimeout(() => setPhase('menu'), 180);
+      }
+    }, 55);
+    return () => window.clearInterval(timer);
+  }, [phase]);
+
+  // Track browser fullscreen state
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const enterFullscreen = useCallback(() => {
+    try {
+      const el = document.documentElement;
+      if (!document.fullscreenElement && el.requestFullscreen) {
+        void el.requestFullscreen().catch(() => {
+          // Sandbox iframes may restrict fullscreen; ignore cleanly
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.().catch(() => {});
+      } else {
+        enterFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+  }, [enterFullscreen]);
 
   const handleUserInteract = useCallback(() => {
     engineRef.current?.unlockAudio();
@@ -68,18 +212,55 @@ export default function App() {
       (snap) => setTelemetry(snap),
       (lost) => setContextLost(lost)
     );
+    engine.applySettings(settings);
+    engine.setMenuMode(true);
     engineRef.current = engine;
 
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setPaused(drawerOpen || mapOpen);
-  }, [drawerOpen, mapOpen]);
+    engineRef.current?.setMenuMode(phase !== 'playing');
+  }, [phase]);
 
+  useEffect(() => {
+    engineRef.current?.setPaused(drawerOpen || mapOpen || settingsOpen);
+  }, [drawerOpen, mapOpen, settingsOpen]);
+
+  const selectCharacter = useCallback((id: CharacterId) => {
+    setSelectedChar(id);
+    engineRef.current?.setCharacter(id);
+  }, []);
+
+  const selectStoryline = useCallback((id: StorylineId) => {
+    setSelectedStory(id);
+    engineRef.current?.selectStoryline(id);
+  }, []);
+
+  const launchSandbox = useCallback(() => {
+    engineRef.current?.unlockAudio();
+    engineRef.current?.setCharacter(selectedChar);
+    engineRef.current?.selectStoryline(selectedStory);
+    enterFullscreen();
+    setPhase('playing');
+    setSettingsOpen(false);
+  }, [selectedChar, selectedStory, enterFullscreen]);
+
+  const cycleWeapon = useCallback(() => {
+    engineRef.current?.unlockAudio();
+    inputRef.current.weaponSwitchQueued = true;
+  }, []);
+
+  const triggerReload = useCallback(() => {
+    engineRef.current?.unlockAudio();
+    engineRef.current?.triggerReload();
+  }, []);
+
+  // Desktop keyboard controls
   useEffect(() => {
     const pressed = new Set<string>();
 
@@ -92,18 +273,27 @@ export default function App() {
       if (pressed.has('KeyA') || pressed.has('ArrowLeft')) mx -= 1;
       inputRef.current.moveX = mx;
       inputRef.current.moveY = my;
+      inputRef.current.gasHeld = my > 0;
+      inputRef.current.brakeHeld = my < 0;
+      inputRef.current.steerRightHeld = mx > 0;
+      inputRef.current.steerLeftHeld = mx < 0;
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (drawerOpen) return;
+      if (phase !== 'playing' || drawerOpen) return;
+      if (e.code === 'Escape' || e.code === 'KeyP') {
+        if (mapOpen) {
+          setMapOpen(false);
+        } else {
+          setSettingsOpen((prev) => !prev);
+        }
+        return;
+      }
+      if (settingsOpen) return;
       if (e.code === 'KeyM' && !pressed.has('KeyM')) {
         e.preventDefault();
         setMapOpen((prev) => !prev);
         pressed.add(e.code);
-        return;
-      }
-      if (e.code === 'Escape' && mapOpen) {
-        setMapOpen(false);
         return;
       }
       if (mapOpen) return;
@@ -114,15 +304,24 @@ export default function App() {
           e.preventDefault();
           inputRef.current.jumpQueued = true;
         }
-        if (e.code === 'KeyF') {
-          inputRef.current.slamQueued = true;
+        if (e.code === 'KeyF') inputRef.current.slamQueued = true;
+        if (e.code === 'KeyV') inputRef.current.vehicleToggleQueued = true;
+        if (e.code === 'KeyR') inputRef.current.reloadQueued = true;
+        if (e.code === 'KeyH') inputRef.current.hornQueued = true;
+        if (e.code === 'KeyQ') inputRef.current.aimHeld = !inputRef.current.aimHeld;
+        if (e.code === 'Tab') {
+          e.preventDefault();
+          inputRef.current.weaponSwitchQueued = true;
         }
-        if (e.code === 'KeyV') {
-          inputRef.current.vehicleToggleQueued = true;
-        }
+        if (e.code === 'Digit1') engineRef.current?.setWeapon(WEAPON_ORDER[0]);
+        if (e.code === 'Digit2') engineRef.current?.setWeapon(WEAPON_ORDER[1]);
+        if (e.code === 'Digit3') engineRef.current?.setWeapon(WEAPON_ORDER[2]);
+        if (e.code === 'Digit4') engineRef.current?.setWeapon(WEAPON_ORDER[3]);
+        if (e.code === 'Digit5') engineRef.current?.setWeapon(WEAPON_ORDER[4]);
       }
       pressed.add(e.code);
       if (e.code === 'KeyE') inputRef.current.ropeHeld = true;
+      if (e.code === 'KeyJ') inputRef.current.fireHeld = true;
       if (e.code === 'Space') inputRef.current.ascendHeld = true;
       if (e.code === 'KeyF' || e.code === 'KeyC') inputRef.current.descendHeld = true;
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
@@ -134,6 +333,7 @@ export default function App() {
     const onKeyUp = (e: KeyboardEvent) => {
       pressed.delete(e.code);
       if (e.code === 'KeyE') inputRef.current.ropeHeld = false;
+      if (e.code === 'KeyJ') inputRef.current.fireHeld = false;
       if (e.code === 'Space') inputRef.current.ascendHeld = false;
       if (e.code === 'KeyF' || e.code === 'KeyC') inputRef.current.descendHeld = false;
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
@@ -150,6 +350,11 @@ export default function App() {
       inputRef.current.reelHeld = false;
       inputRef.current.ascendHeld = false;
       inputRef.current.descendHeld = false;
+      inputRef.current.gasHeld = false;
+      inputRef.current.brakeHeld = false;
+      inputRef.current.steerLeftHeld = false;
+      inputRef.current.steerRightHeld = false;
+      inputRef.current.fireHeld = false;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -160,13 +365,15 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [drawerOpen, mapOpen]);
+  }, [phase, drawerOpen, mapOpen, settingsOpen]);
 
-  const toggleMute = () => {
+  const toggleSound = () => {
     engineRef.current?.unlockAudio();
-    const next = !muted;
-    setMuted(next);
-    engineRef.current?.setMuted(next);
+    setSettings((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+  };
+
+  const toggleTheme = () => {
+    setSettings((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }));
   };
 
   const resetHero = () => {
@@ -174,91 +381,484 @@ export default function App() {
     engineRef.current?.resetHeroPosition();
   };
 
+  const activeCharProfile = getCharacterProfile(telemetry.characterId);
+  const hpPct = Math.max(0, Math.min(100, (telemetry.health / Math.max(1, telemetry.maxHealth)) * 100));
+  const arPct = Math.max(0, Math.min(100, (telemetry.armor / Math.max(1, telemetry.maxArmor)) * 100));
+
+  const bootLog =
+    loadProgress < 25
+      ? 'INIT // KERNEL PHYSICS & COLLIDERS...'
+      : loadProgress < 55
+        ? 'LOAD // METROPOLIS GRID, TRAFFIC & SYNDICATE...'
+        : loadProgress < 85
+          ? 'SYNC // ARSENAL, AUDIO SYNTH & GTA PEDALS...'
+          : 'READY // ROPIUM SANDBOX ONLINE';
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-950">
+      {/* Live 3D WebGL Metropolis Viewport */}
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {!drawerOpen && !mapOpen && (
-        <div className="pointer-events-none fixed left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2">
-          <div
-            className={`h-2.5 w-2.5 rounded-full border transition-colors ${
-              telemetry.activeVehicle?.type === 'tank'
-                ? 'border-orange-300 bg-orange-500/80'
-                : telemetry.ropeActive
-                ? 'border-amber-300 bg-amber-400'
-                : telemetry.hasGrappleTarget
-                ? 'border-cyan-300 bg-cyan-400/75'
-                : 'border-white/50 bg-transparent'
+      {/* ROPIUM Hacker Loading Screen */}
+      {phase === 'loading' && (
+        <div
+          className={`fixed inset-0 z-50 flex flex-col items-center justify-center p-6 transition-colors ${
+            isDark
+              ? 'bg-[#05080f] text-emerald-400 ropium-grid-dark'
+              : 'bg-[#f4f7f5] text-emerald-950 ropium-grid-light'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label="Toggle dark or light interface theme"
+            className={`absolute right-5 top-5 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-mono font-bold tracking-wider ${
+              isDark
+                ? 'border-emerald-500/40 bg-slate-950 text-emerald-300 hover:bg-slate-900'
+                : 'border-emerald-800/30 bg-white text-emerald-900 hover:bg-emerald-50'
             }`}
-          />
+          >
+            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            <span>{isDark ? 'LIGHT' : 'DARK'}</span>
+          </button>
+
+          <div
+            className={`w-full max-w-md rounded-xl border-2 p-7 font-mono shadow-2xl ${
+              isDark
+                ? 'border-emerald-500/45 bg-[#070d17]'
+                : 'border-emerald-700/35 bg-white'
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px] tracking-widest opacity-80">
+              <span className="flex items-center gap-1.5">
+                <Terminal className="h-3.5 w-3.5" />
+                SYS://ROPIUM.OS
+              </span>
+              <span>BUILD v2.4</span>
+            </div>
+
+            <h1
+              className={`mt-4 font-display text-5xl font-black tracking-[0.18em] ${
+                isDark ? 'text-white' : 'text-slate-950'
+              }`}
+            >
+              ROPIUM
+            </h1>
+            <p className={`mt-1 text-xs tracking-wider ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
+              OPEN-WORLD ROPE &amp; TACTICAL SANDBOX
+            </p>
+
+            <div className="mt-6">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span>{bootLog}</span>
+                <span className="font-mono-tabular">{loadProgress}%</span>
+              </div>
+              <div
+                className={`mt-2 h-2.5 w-full overflow-hidden rounded-sm border ${
+                  isDark
+                    ? 'border-emerald-500/40 bg-slate-900'
+                    : 'border-emerald-800/25 bg-emerald-100'
+                }`}
+              >
+                <div
+                  style={{ width: `${loadProgress}%` }}
+                  className={`h-full transition-all duration-75 ${
+                    isDark ? 'bg-emerald-400' : 'bg-emerald-600'
+                  }`}
+                />
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      <header className="pointer-events-none fixed left-0 right-0 top-0 z-20 flex items-center justify-between gap-4 px-4 py-3 sm:px-6">
-        <div className="pointer-events-auto flex items-center gap-4">
-          <span className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-lg">
-            Apex Rope Hero
-          </span>
-        </div>
+      {/* ROPIUM Hacker Main Menu over Live Orbiting 3D Hero */}
+      {phase === 'menu' && (
+        <div className="fixed inset-0 z-30 flex items-center justify-start p-4 sm:p-8 pointer-events-none">
+          <div
+            className={`pointer-events-auto flex max-h-[92vh] w-full max-w-md flex-col gap-4 overflow-y-auto rounded-xl border-2 p-5 shadow-2xl ${
+              isDark
+                ? 'border-emerald-500/45 bg-[#060b14]/92 text-slate-100'
+                : 'border-emerald-700/35 bg-[#f7faf8]/95 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <div
+                  className={`flex items-center gap-1.5 font-mono text-[10px] font-bold tracking-widest ${
+                    isDark ? 'text-emerald-400' : 'text-emerald-700'
+                  }`}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  TERMINAL READY // LIVE 3D CITY
+                </div>
+                <h1 className="font-display text-3xl font-black tracking-[0.14em] sm:text-4xl">
+                  ROPIUM
+                </h1>
+              </div>
 
-        <div className="hidden items-center gap-3 rounded-lg border border-white/10 bg-slate-950/75 px-3.5 py-1.5 text-xs text-slate-300 font-mono-tabular md:flex">
-          <span>{telemetry.speed.toFixed(1)} m/s</span>
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span>Alt {telemetry.altitude.toFixed(1)} m</span>
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span className="text-cyan-300">
-            {telemetry.coresCollected}/{telemetry.totalCores} Cores
-          </span>
-          {telemetry.activeVehicle && (
-            <>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="text-emerald-400 font-semibold">
-                {telemetry.activeVehicle.label}
-              </span>
-            </>
-          )}
-          {telemetry.ropeActive && !telemetry.activeVehicle && (
-            <>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="text-amber-400">
-                Tension {Math.round(telemetry.ropeTension * 100)}%
-              </span>
-            </>
-          )}
-        </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  aria-label="Toggle dark or light theme"
+                  title="Toggle Dark / Light Mode"
+                  className={`flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
+                    isDark
+                      ? 'border-emerald-500/35 bg-slate-900 text-emerald-300 hover:bg-slate-800'
+                      : 'border-emerald-800/25 bg-white text-emerald-800 hover:bg-emerald-50'
+                  }`}
+                >
+                  {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="Open settings"
+                  title="Settings"
+                  className={`flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
+                    isDark
+                      ? 'border-white/20 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Settings className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
 
-        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={resetHero}
-            aria-label="Reset hero to central plaza"
-            title="Reset position"
-            className="flex h-11 w-11 items-center justify-center rounded-lg border border-white/15 bg-slate-950/75 text-slate-200 transition-colors hover:bg-slate-800"
-          >
-            <RotateCcw className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={toggleMute}
-            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-            title={muted ? 'Unmute' : 'Mute'}
-            className="flex h-11 w-11 items-center justify-center rounded-lg border border-white/15 bg-slate-950/75 text-slate-200 transition-colors hover:bg-slate-800"
-          >
-            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            className="flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
-          >
-            <Code2 className="h-4 w-4" />
-            <span>Bevy + CI/CD</span>
-          </button>
+            {/* Operative Selector (updates live 3D Hero behind menu) */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] font-bold uppercase tracking-wider opacity-75">
+                <span>Select Operative</span>
+                <span className={isDark ? 'text-emerald-400' : 'text-emerald-700'}>
+                  {getCharacterProfile(selectedChar).codename}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {CHARACTERS.map((char) => {
+                  const active = selectedChar === char.id;
+                  return (
+                    <button
+                      key={char.id}
+                      type="button"
+                      onClick={() => selectCharacter(char.id)}
+                      className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
+                        active
+                          ? isDark
+                            ? 'border-emerald-400 bg-emerald-950/75 text-white'
+                            : 'border-emerald-700 bg-emerald-100 text-slate-950'
+                          : isDark
+                            ? 'border-white/15 bg-slate-900/80 text-slate-300 hover:border-white/35'
+                            : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between">
+                        <span className="font-mono text-xs font-bold tracking-wider">
+                          {char.name}
+                        </span>
+                        <span
+                          className="h-2.5 w-2.5 rounded-full border border-white/40"
+                          style={{ backgroundColor: char.swatch }}
+                        />
+                      </div>
+                      <span className="mt-0.5 text-[10px] leading-tight opacity-80">
+                        {char.perk}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Storyline Selector */}
+            <div>
+              <div className="mb-1.5 font-mono text-[11px] font-bold uppercase tracking-wider opacity-75">
+                Select Storyline
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {STORYLINES.map((story) => {
+                  const active = selectedStory === story.id;
+                  return (
+                    <button
+                      key={story.id}
+                      type="button"
+                      onClick={() => selectStoryline(story.id)}
+                      className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
+                        active
+                          ? isDark
+                            ? 'border-amber-400 bg-amber-950/50 text-white'
+                            : 'border-amber-600 bg-amber-50 text-slate-950'
+                          : isDark
+                            ? 'border-white/15 bg-slate-900/75 text-slate-300 hover:border-white/30'
+                            : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      <span className="font-mono text-xs font-bold tracking-wider">
+                        {story.title}
+                      </span>
+                      <span className="text-[11px] opacity-80">{story.tagline}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Primary Actions */}
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={launchSandbox}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 font-mono text-sm font-black tracking-widest text-slate-950 transition-colors hover:bg-emerald-400"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>LAUNCH SANDBOX</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-3 py-2 font-mono text-xs font-bold ${
+                    isDark
+                      ? 'border-white/20 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <Sliders className="h-3.5 w-3.5" />
+                  <span>SETTINGS</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 font-mono text-xs font-bold text-slate-950 hover:bg-amber-400"
+                >
+                  <Code2 className="h-3.5 w-3.5" />
+                  <span>BEVY + APK</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
-      </header>
+      )}
+
+      {/* Damage Flash Vignette */}
+      {phase === 'playing' && telemetry.damageFlash > 0 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10 border-[10px] border-rose-500/70"
+          style={{ opacity: Math.min(1, telemetry.damageFlash * 2.5) }}
+        />
+      )}
+
+      {/* Center Dynamic Tactical Crosshair & Hit Marker */}
+      {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (
+        <div className="pointer-events-none fixed left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2">
+          {telemetry.aimActive ? (
+            <div className="relative flex h-7 w-7 items-center justify-center">
+              <div className="absolute h-px w-2 bg-emerald-400 left-0" />
+              <div className="absolute h-px w-2 bg-emerald-400 right-0" />
+              <div className="absolute w-px h-2 bg-emerald-400 top-0" />
+              <div className="absolute w-px h-2 bg-emerald-400 bottom-0" />
+              <div className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
+            </div>
+          ) : (
+            <div
+              className={`h-2.5 w-2.5 rounded-full border transition-colors ${
+                telemetry.activeVehicle?.type === 'tank'
+                  ? 'border-orange-300 bg-orange-500/80'
+                  : telemetry.ropeActive
+                    ? 'border-amber-300 bg-amber-400'
+                    : telemetry.activeWeapon !== 'rope'
+                      ? 'border-emerald-300 bg-emerald-400/70'
+                      : telemetry.hasGrappleTarget
+                        ? 'border-cyan-300 bg-cyan-400/75'
+                        : 'border-white/55 bg-transparent'
+              }`}
+            />
+          )}
+          {telemetry.hitMarker && (
+            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-rose-400 font-black text-base leading-none">
+              ✕
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* In-Game ROPIUM Top HUD */}
+      {phase === 'playing' && (
+        <header className="pointer-events-none fixed left-0 right-0 top-0 z-20 flex items-start justify-between gap-3 px-4 py-3 sm:px-5">
+          {/* Top-Left Vitals, Cash, Wanted Stars & Story Mission Box */}
+          <div
+            className={`pointer-events-auto flex w-[235px] sm:w-[270px] flex-col gap-1.5 rounded-lg border px-3 py-2 font-mono shadow-lg ${
+              isDark
+                ? 'border-emerald-500/35 bg-[#060b14]/90 text-slate-100'
+                : 'border-emerald-700/35 bg-white/95 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+              <div className="flex items-center gap-1.5 truncate">
+                <span className={isDark ? 'text-emerald-400' : 'text-emerald-700'}>ROPIUM</span>
+                <span className="opacity-50">/</span>
+                <span>{activeCharProfile.name}</span>
+              </div>
+              <span className="font-mono-tabular text-emerald-400 dark:text-emerald-400 text-emerald-700">
+                ${telemetry.cash}
+              </span>
+            </div>
+
+            {/* HP & Armor Bars */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <div>
+                <div className="mb-0.5 flex justify-between text-[9px] font-bold opacity-80">
+                  <span>HP</span>
+                  <span className="font-mono-tabular">{telemetry.health}</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-sm bg-slate-800">
+                  <div
+                    style={{ width: `${hpPct}%` }}
+                    className={`h-full transition-all ${
+                      hpPct < 30 ? 'bg-rose-500' : 'bg-emerald-400'
+                    }`}
+                  />
+                </div>
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-[9px] font-bold opacity-80">
+                  <span className="flex items-center gap-0.5">
+                    <Shield className="h-2.5 w-2.5 text-sky-400" />
+                    ARM
+                  </span>
+                  <span className="font-mono-tabular">{telemetry.armor}</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-sm bg-slate-800">
+                  <div style={{ width: `${arPct}%` }} className="h-full bg-sky-400 transition-all" />
+                </div>
+              </div>
+            </div>
+
+            {/* Wanted Stars + Story Mission Objective */}
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <span
+                className={`truncate font-semibold ${
+                  isDark ? 'text-amber-300' : 'text-amber-700'
+                }`}
+              >
+                {telemetry.missionLabel}
+              </span>
+              {telemetry.wantedStars > 0 && (
+                <div className="flex shrink-0 items-center gap-0.5 text-amber-400">
+                  {Array.from({ length: telemetry.wantedStars }).map((_, idx) => (
+                    <Star key={idx} className="h-3 w-3 fill-amber-400" />
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Center Telemetry Strip (Desktop) */}
+          <div
+            className={`hidden items-center gap-3 rounded-lg border px-3.5 py-1.5 text-xs font-mono-tabular lg:flex ${
+              isDark
+                ? 'border-white/15 bg-slate-950/85 text-slate-200'
+                : 'border-slate-300 bg-white/95 text-slate-800'
+            }`}
+          >
+            <span>{telemetry.speed.toFixed(1)} m/s</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>Alt {telemetry.altitude.toFixed(0)}m</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span className={isDark ? 'text-cyan-300' : 'text-cyan-700'}>
+              {telemetry.coresCollected}/{telemetry.totalCores} Cores
+            </span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span className={isDark ? 'text-emerald-300 font-semibold' : 'text-emerald-700 font-semibold'}>
+              {telemetry.activeVehicle
+                ? telemetry.activeVehicle.label
+                : `${WEAPONS[telemetry.activeWeapon].label}${
+                    WEAPONS[telemetry.activeWeapon].isGun
+                      ? ` ${telemetry.ammo}/${telemetry.maxAmmo}`
+                      : ''
+                  }`}
+            </span>
+          </div>
+
+          {/* Top-Right Action Bar */}
+          <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Open settings"
+              title="Settings (Esc)"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title="Fullscreen"
+              className="hidden h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800 sm:flex"
+            >
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={resetHero}
+              aria-label="Reset hero to central plaza"
+              title="Reset position"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleSound}
+              aria-label={settings.soundEnabled ? 'Mute audio' : 'Unmute audio'}
+              title={settings.soundEnabled ? 'Mute' : 'Unmute'}
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800"
+            >
+              {settings.soundEnabled ? (
+                <Volume2 className="h-4 w-4" />
+              ) : (
+                <VolumeX className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
+            >
+              <Code2 className="h-4 w-4" />
+              <span className="hidden sm:inline">Bevy + CI/CD</span>
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* Mission Complete / Storyline Banner */}
+      {phase === 'playing' && telemetry.bannerText && (
+        <div className="pointer-events-none fixed left-1/2 top-20 z-30 -translate-x-1/2 rounded-lg border-2 border-emerald-400 bg-slate-950/92 px-5 py-2 font-mono text-xs font-black tracking-widest text-emerald-300 shadow-xl sm:text-sm">
+          {telemetry.bannerText}
+        </div>
+      )}
+
+      {/* WASTED Overlay */}
+      {phase === 'playing' && telemetry.wasted && (
+        <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-rose-950/70">
+          <div className="rounded-xl border-2 border-rose-500 bg-slate-950/95 px-10 py-6 text-center shadow-2xl">
+            <div className="font-display text-5xl font-black tracking-[0.22em] text-rose-500">
+              WASTED
+            </div>
+            <div className="mt-2 font-mono text-xs tracking-widest text-slate-300">
+              REDEPLOYING OPERATIVE TO CENTRAL PLAZA...
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Clickable City Radar Minimap + Full-Screen Interactive City Map */}
-      {!drawerOpen && (
+      {phase === 'playing' && !drawerOpen && !settingsOpen && (
         <Minimap
           data={telemetry.minimap}
           expanded={mapOpen}
@@ -270,30 +870,236 @@ export default function App() {
         />
       )}
 
-      {/* Mobile Compact Telemetry Strip */}
-      <div className="pointer-events-none fixed left-32 top-16 z-20 flex items-center gap-2 text-[11px] font-mono-tabular text-slate-300 md:hidden">
-        <span>{telemetry.speed.toFixed(0)} m/s</span>
-        <span aria-hidden="true" className="text-slate-600">·</span>
-        <span>{telemetry.altitude.toFixed(0)}m</span>
-        <span aria-hidden="true" className="text-slate-600">·</span>
-        <span className="text-cyan-300">
-          {telemetry.coresCollected}/{telemetry.totalCores}
-        </span>
-      </div>
+      {/* Desktop Controls Hint */}
+      {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (
+        <div className="pointer-events-none fixed bottom-4 left-1/2 z-10 hidden -translate-x-1/2 rounded-lg border border-white/10 bg-slate-950/80 px-3.5 py-1.5 font-mono text-[11px] text-slate-300 xl:block whitespace-nowrap">
+          WASD move/drive · J fire · Q aim · 1-5/Tab weapon · R reload · E rope · V vehicle · H horn · M map · Esc settings
+        </div>
+      )}
 
-      <div className="pointer-events-none fixed bottom-4 left-1/2 z-10 hidden -translate-x-1/2 rounded-lg border border-white/10 bg-slate-950/70 px-3.5 py-1.5 text-[11px] text-slate-400 lg:block whitespace-nowrap">
-        Drag aim · WASD move/drive · E rope · V enter/exit car/heli/tank · Space jump/up · F slam/fire/down · M map
-      </div>
-
-      {!drawerOpen && !mapOpen && (
+      {/* Touch Controls (On-Foot Guns/Rope + GTA Pedals / Joystick Driving) */}
+      {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (
         <TouchControls
           inputRef={inputRef}
           ropeActive={telemetry.ropeActive}
           hasGrappleTarget={telemetry.hasGrappleTarget}
           activeVehicle={telemetry.activeVehicle}
           nearbyVehicle={telemetry.nearbyVehicle}
+          drivingMode={settings.drivingMode}
+          activeWeapon={telemetry.activeWeapon}
+          ammo={telemetry.ammo}
+          maxAmmo={telemetry.maxAmmo}
+          reloading={telemetry.reloading}
+          aimActive={telemetry.aimActive}
+          onCycleWeapon={cycleWeapon}
+          onReload={triggerReload}
           onUserInteract={handleUserInteract}
         />
+      )}
+
+      {/* ROPIUM Settings Modal (Dark & Light Hacker Theme) */}
+      {settingsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ROPIUM Settings"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4"
+        >
+          <div
+            className={`flex max-h-[90vh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-xl border-2 p-5 font-mono shadow-2xl ${
+              isDark
+                ? 'border-emerald-500/45 bg-[#070d17] text-slate-100'
+                : 'border-emerald-700/35 bg-[#f7faf8] text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between border-b border-current/15 pb-3">
+              <div className="flex items-center gap-2">
+                <Sliders className={`h-5 w-5 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
+                <h2 className="font-display text-lg font-black tracking-widest">
+                  ROPIUM // SETTINGS
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                aria-label="Close settings"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-current/20 hover:opacity-80"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Interface Theme */}
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-xs font-bold tracking-wider">INTERFACE THEME</div>
+                <div className="text-[11px] opacity-70">Hacker Dark or Light terminal mode</div>
+              </div>
+              <div className="flex rounded-lg border border-current/20 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSettings((s) => ({ ...s, theme: 'dark' }))}
+                  className={`rounded-md px-3 py-1.5 font-bold ${
+                    isDark ? 'bg-emerald-500 text-slate-950' : 'opacity-70'
+                  }`}
+                >
+                  DARK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettings((s) => ({ ...s, theme: 'light' }))}
+                  className={`rounded-md px-3 py-1.5 font-bold ${
+                    !isDark ? 'bg-emerald-600 text-white' : 'opacity-70'
+                  }`}
+                >
+                  LIGHT
+                </button>
+              </div>
+            </div>
+
+            {/* Vehicle Driving Controls */}
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-xs font-bold tracking-wider">DRIVING CONTROLS</div>
+                <div className="text-[11px] opacity-70">GTA steering paddles + gas/brake pedals</div>
+              </div>
+              <div className="flex rounded-lg border border-current/20 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSettings((s) => ({ ...s, drivingMode: 'pedals' }))}
+                  className={`rounded-md px-2.5 py-1.5 font-bold ${
+                    settings.drivingMode === 'pedals'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'opacity-70'
+                  }`}
+                >
+                  GTA PEDALS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettings((s) => ({ ...s, drivingMode: 'joystick' }))}
+                  className={`rounded-md px-2.5 py-1.5 font-bold ${
+                    settings.drivingMode === 'joystick'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'opacity-70'
+                  }`}
+                >
+                  JOYSTICK
+                </button>
+              </div>
+            </div>
+
+            {/* Audio Volume */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span>SOUND &amp; SFX VOLUME</span>
+                <span>{settings.soundEnabled ? `${Math.round(settings.volume * 100)}%` : 'MUTED'}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={toggleSound}
+                  className="rounded-md border border-current/20 px-2.5 py-1 text-[11px] font-bold"
+                >
+                  {settings.soundEnabled ? 'ON' : 'OFF'}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={settings.volume}
+                  onChange={(e) =>
+                    setSettings((s) => ({
+                      ...s,
+                      soundEnabled: true,
+                      volume: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-emerald-500"
+                />
+              </div>
+            </div>
+
+            {/* Camera Sensitivity */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span>LOOK SENSITIVITY</span>
+                <span>{settings.sensitivity.toFixed(1)}x</span>
+              </div>
+              <input
+                type="range"
+                min={0.4}
+                max={2.0}
+                step={0.1}
+                value={settings.sensitivity}
+                onChange={(e) =>
+                  setSettings((s) => ({ ...s, sensitivity: Number(e.target.value) }))
+                }
+                className="w-full accent-emerald-500"
+              />
+            </div>
+
+            {/* Quick Character Switcher inside Settings */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-bold tracking-wider">ACTIVE OPERATIVE</div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {CHARACTERS.map((char) => (
+                  <button
+                    key={char.id}
+                    type="button"
+                    onClick={() => selectCharacter(char.id)}
+                    className={`rounded-md border py-1.5 text-[11px] font-bold ${
+                      selectedChar === char.id
+                        ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                        : 'border-current/20 opacity-80'
+                    }`}
+                  >
+                    {char.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Fullscreen & Navigation Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-current/15 pt-3">
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="flex items-center gap-1.5 rounded-lg border border-current/25 px-3 py-2 text-xs font-bold"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+                <span>{isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN'}</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                {phase === 'playing' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      setPhase('menu');
+                    }}
+                    className="rounded-lg border border-amber-500/50 px-3 py-2 text-xs font-bold text-amber-400"
+                  >
+                    MAIN MENU
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-emerald-400"
+                >
+                  RESUME
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {contextLost && (

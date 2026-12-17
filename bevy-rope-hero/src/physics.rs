@@ -1,8 +1,14 @@
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
+use crate::audio::{SfxEvent, SfxQueue};
 use crate::city::{
-    DynamicProp, Helicopter, MAP_HALF_EXTENT, MainRotor, TailRotor, Tank, TankTurret, TrafficCar,
+    CoreScore, DynamicProp, Helicopter, MAP_HALF_EXTENT, MainRotor, NpcCitizen, TailRotor, Tank,
+    TankTurret, TrafficCar, VehicleStyle,
+};
+use crate::game_state::{
+    BulletTracer, DrivingControlMode, GamePhase, GameSession, GameSettings, PlayerVitals,
+    SelectedCharacter, StoryMissionState, StorylineId, WeaponKind, WeaponLoadout,
 };
 use crate::hero::{Hero, HeroCamera};
 use crate::touch_controls::TouchInputState;
@@ -10,6 +16,8 @@ use crate::touch_controls::TouchInputState;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VehicleKind {
     Car,
+    Supercar,
+    Bike,
     Police,
     Helicopter,
     Tank,
@@ -18,11 +26,24 @@ pub enum VehicleKind {
 impl VehicleKind {
     pub fn label(self) -> &'static str {
         match self {
-            VehicleKind::Car => "CAR",
+            VehicleKind::Car => "SEDAN",
+            VehicleKind::Supercar => "SUPERCAR",
+            VehicleKind::Bike => "BIKE",
             VehicleKind::Police => "POLICE",
             VehicleKind::Helicopter => "HELI",
             VehicleKind::Tank => "TANK",
         }
+    }
+
+    pub fn is_ground_car(self) -> bool {
+        matches!(
+            self,
+            VehicleKind::Car | VehicleKind::Supercar | VehicleKind::Bike | VehicleKind::Police
+        )
+    }
+
+    pub fn uses_driving_pedals(self) -> bool {
+        self.is_ground_car() || self == VehicleKind::Tank
     }
 }
 
@@ -84,7 +105,9 @@ impl Plugin for RopePhysicsPlugin {
                     control_active_helicopter,
                     control_active_tank,
                     fire_tank_cannon,
+                    fire_hero_weapon,
                     apply_shockwave_slam,
+                    update_story_missions,
                 )
                     .chain(),
             )
@@ -127,7 +150,6 @@ pub(crate) fn process_map_teleport(
         return;
     };
 
-    // Safely dismount if inside a vehicle before teleporting
     if let Some(ent) = active_vehicle.entity.take() {
         if let Ok(mut car) = cars_q.get_mut(ent) {
             car.driver_controlled = false;
@@ -147,7 +169,6 @@ pub(crate) fn process_map_teleport(
             .remove::<(RigidBodyDisabled, ColliderDisabled)>();
         let clamped_x = dest.x.clamp(-(MAP_HALF_EXTENT - 14.0), MAP_HALF_EXTENT - 14.0);
         let clamped_z = dest.y.clamp(-(MAP_HALF_EXTENT - 14.0), MAP_HALF_EXTENT - 14.0);
-        // Drop smoothly from sky height so teleport never lands inside a skyscraper
         let target = Vec3::new(clamped_x, 42.0, clamped_z);
         pos.0 = target;
         tf.translation = target;
@@ -157,9 +178,12 @@ pub(crate) fn process_map_teleport(
 
 pub(crate) fn detect_and_toggle_vehicles(
     mut commands: Commands,
+    session: Res<GameSession>,
     mut input: ResMut<TouchInputState>,
     mut active_vehicle: ResMut<ActiveVehicle>,
     mut rope: ResMut<RopeState>,
+    mut vitals: ResMut<PlayerVitals>,
+    mut sfx: ResMut<SfxQueue>,
     spatial_query: SpatialQuery,
     mut hero_q: Query<(Entity, &Position, &mut LinearVelocity), With<Hero>>,
     mut cars_q: Query<(Entity, &Position, &mut TrafficCar), Without<Hero>>,
@@ -187,7 +211,34 @@ pub(crate) fn detect_and_toggle_vehicles(
         return;
     };
 
-    // Find nearest enterable vehicle when on foot
+    // Auto-dismount if hero enters Wasted recovery state
+    if session.phase == GamePhase::Wasted {
+        if let Some(ent) = active_vehicle.entity.take() {
+            if let Ok((_, _, mut car)) = cars_q.get_mut(ent) {
+                car.driver_controlled = false;
+                car.parked = true;
+            } else if let Ok((_, _, mut heli, mut grav, _)) = helis_q.get_mut(ent) {
+                heli.pilot_controlled = false;
+                grav.0 = 0.45;
+            }
+            active_vehicle.kind = None;
+            commands
+                .entity(hero_entity)
+                .remove::<(RigidBodyDisabled, ColliderDisabled)>()
+                .insert((
+                    Position(Vec3::new(0.0, 2.0, 0.0)),
+                    Transform::from_xyz(0.0, 2.0, 0.0),
+                ));
+            hero_vel.0 = Vec3::ZERO;
+        }
+        return;
+    }
+
+    if session.phase != GamePhase::Playing {
+        input.vehicle_toggle_queued = false;
+        return;
+    }
+
     active_vehicle.nearby_entity = None;
     active_vehicle.nearby_kind = None;
 
@@ -199,10 +250,17 @@ pub(crate) fn detect_and_toggle_vehicles(
             if d < best_dist {
                 best_dist = d;
                 active_vehicle.nearby_entity = Some(ent);
-                active_vehicle.nearby_kind = Some(if car.is_police {
-                    VehicleKind::Police
-                } else {
-                    VehicleKind::Car
+                active_vehicle.nearby_kind = Some(match car.style {
+                    VehicleStyle::Supercar => VehicleKind::Supercar,
+                    VehicleStyle::Bike => VehicleKind::Bike,
+                    VehicleStyle::Police => VehicleKind::Police,
+                    VehicleStyle::Sedan => {
+                        if car.is_police {
+                            VehicleKind::Police
+                        } else {
+                            VehicleKind::Car
+                        }
+                    }
                 });
             }
         }
@@ -237,19 +295,22 @@ pub(crate) fn detect_and_toggle_vehicles(
             car.driver_controlled = false;
             car.parked = true;
             veh_pos = pos.0;
-            exit_dist = 3.2;
+            exit_dist = if car.style == VehicleStyle::Bike {
+                2.2
+            } else {
+                3.2
+            };
         } else if let Ok((_, pos, mut heli, mut grav, mut h_vel)) = helis_q.get_mut(ent) {
             heli.pilot_controlled = false;
-            grav.0 = 0.45; // Gentle descent onto rooftops/ground with solid SweptCcd collision
+            grav.0 = 0.45;
             h_vel.0 *= 0.25;
             veh_pos = pos.0;
             exit_dist = 4.0;
-        } else if let Ok((_, pos)) = tanks_q.get(ent) {
+        } else if let Ok((_, pos)) = tanks_q.get_mut(ent) {
             veh_pos = pos.0;
             exit_dist = 4.2;
         }
 
-        // Probe outward directions so Hero never exits inside a skyscraper wall
         let filter = SpatialQueryFilter::default().with_excluded_entities([hero_entity, ent]);
         let dirs = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
         let mut exit_pos = veh_pos + Vec3::Y * 2.6;
@@ -280,16 +341,22 @@ pub(crate) fn detect_and_toggle_vehicles(
         rope.active = false;
         active_vehicle.entity = Some(ent);
         active_vehicle.kind = Some(kind);
-        // Disable hero physics while seated so hero capsule NEVER fights vehicle collider
+        sfx.push(SfxEvent::Pickup);
         commands
             .entity(hero_entity)
             .insert((RigidBodyDisabled, ColliderDisabled));
         match kind {
-            VehicleKind::Car | VehicleKind::Police => {
+            VehicleKind::Car
+            | VehicleKind::Supercar
+            | VehicleKind::Bike
+            | VehicleKind::Police => {
                 if let Ok((_, _, mut car)) = cars_q.get_mut(ent) {
                     car.driver_controlled = true;
                     car.parked = false;
                     car.stun_timer = 0.0;
+                    if car.is_police {
+                        vitals.add_wanted_heat(16.0);
+                    }
                 }
             }
             VehicleKind::Helicopter => {
@@ -298,7 +365,9 @@ pub(crate) fn detect_and_toggle_vehicles(
                     grav.0 = 0.0;
                 }
             }
-            VehicleKind::Tank => {}
+            VehicleKind::Tank => {
+                vitals.add_wanted_heat(20.0);
+            }
         }
     }
 }
@@ -336,14 +405,16 @@ fn find_cone_grapple_hit(
 }
 
 pub(crate) fn handle_rope_grapple(
+    session: Res<GameSession>,
     mut rope: ResMut<RopeState>,
     active_vehicle: Res<ActiveVehicle>,
     input: Res<TouchInputState>,
+    mut sfx: ResMut<SfxQueue>,
     spatial_query: SpatialQuery,
     hero_q: Query<(Entity, &Position), With<Hero>>,
     cam_q: Query<&Transform, (With<HeroCamera>, Without<Hero>)>,
 ) {
-    if active_vehicle.entity.is_some() || input.map_open {
+    if session.phase != GamePhase::Playing || active_vehicle.entity.is_some() || input.map_open {
         rope.active = false;
         rope.candidate_hit = None;
         return;
@@ -367,6 +438,7 @@ pub(crate) fn handle_rope_grapple(
             rope.anchor = pt;
             rope.rest_length = (dist * 0.86).clamp(5.5, 130.0);
             rope.tension = 0.25;
+            sfx.push(SfxEvent::Grapple);
         }
     } else if !input.rope_held {
         rope.active = false;
@@ -380,6 +452,8 @@ pub(crate) fn handle_rope_grapple(
 
 pub(crate) fn apply_hero_movement_and_pendulum(
     time: Res<Time>,
+    session: Res<GameSession>,
+    selected_char: Res<SelectedCharacter>,
     mut rope: ResMut<RopeState>,
     active_vehicle: Res<ActiveVehicle>,
     mut input: ResMut<TouchInputState>,
@@ -387,7 +461,8 @@ pub(crate) fn apply_hero_movement_and_pendulum(
     cam_q: Query<&HeroCamera>,
     mut hero_q: Query<(Entity, &Position, &mut LinearVelocity), With<Hero>>,
 ) {
-    if active_vehicle.entity.is_some() || input.map_open {
+    if session.phase != GamePhase::Playing || active_vehicle.entity.is_some() || input.map_open {
+        input.jump_queued = false;
         return;
     }
 
@@ -400,6 +475,7 @@ pub(crate) fn apply_hero_movement_and_pendulum(
     };
 
     let grounded = is_hero_grounded(hero_entity, hero_pos.0, vel.0, &spatial_query);
+    let speed_mult = selected_char.id.profile().speed_mult;
 
     let (sin_yaw, cos_yaw) = cam.yaw.sin_cos();
     let cam_forward = Vec3::new(-sin_yaw, 0.0, -cos_yaw);
@@ -411,7 +487,9 @@ pub(crate) fn apply_hero_movement_and_pendulum(
     input.jump_queued = false;
 
     if grounded {
-        let target_speed = if input.reel_held { 26.0 } else { 15.5 };
+        let base_speed = if input.reel_held { 25.0 } else { 15.5 };
+        let aim_damp = if input.aim_held { 0.65 } else { 1.0 };
+        let target_speed = base_speed * speed_mult * aim_damp;
         let desired_vel = move_dir * target_speed;
         let horiz_vel = Vec3::new(vel.x, 0.0, vel.z);
         let accel = (desired_vel - horiz_vel) * 14.0;
@@ -468,8 +546,12 @@ pub(crate) fn apply_hero_movement_and_pendulum(
 
 pub(crate) fn control_active_car(
     time: Res<Time>,
+    session: Res<GameSession>,
+    settings: Res<GameSettings>,
+    selected_char: Res<SelectedCharacter>,
     active_vehicle: Res<ActiveVehicle>,
-    input: Res<TouchInputState>,
+    mut input: ResMut<TouchInputState>,
+    mut sfx: ResMut<SfxQueue>,
     mut hero_q: Query<(&mut Position, &mut Transform, &mut LinearVelocity), With<Hero>>,
     mut cars_q: Query<
         (
@@ -481,31 +563,71 @@ pub(crate) fn control_active_car(
         (With<TrafficCar>, Without<Hero>),
     >,
 ) {
+    if session.phase != GamePhase::Playing {
+        return;
+    }
     let Some(ent) = active_vehicle.entity else {
         return;
     };
-    if !matches!(
-        active_vehicle.kind,
-        Some(VehicleKind::Car | VehicleKind::Police)
-    ) {
+    let Some(kind) = active_vehicle.kind else {
+        return;
+    };
+    if !kind.is_ground_car() {
         return;
     }
     let Ok((mut car_pos, mut car_rot, mut car_vel, mut car_ang)) = cars_q.get_mut(ent) else {
         return;
     };
 
-    let dt = time.delta_secs();
-    let throttle = input.move_axis.y;
-    let steer = -input.move_axis.x;
-    let max_speed = if input.reel_held { 44.0 } else { 29.0 };
+    if input.horn_queued {
+        input.horn_queued = false;
+        sfx.push(SfxEvent::Horn);
+    }
 
+    let dt = time.delta_secs();
     let (mut yaw, _, _) = Quat::from(*car_rot).to_euler(EulerRot::YXZ);
     let forward = Vec3::new(yaw.sin(), 0.0, yaw.cos());
     let forward_speed = car_vel.0.dot(forward);
 
-    if forward_speed.abs() > 0.6 || throttle.abs() > 0.1 {
+    // True GTA driving steering: dedicated Left/Right steering paddles take priority when pressed,
+    // with automatic fallback to joystick/WASD axis.
+    let paddle_steer =
+        (if input.steer_left_held { 1.0 } else { 0.0 })
+            - (if input.steer_right_held { 1.0 } else { 0.0 });
+    let steer = if paddle_steer.abs() > 0.01 {
+        paddle_steer
+    } else {
+        -input.move_axis.x
+    };
+
+    // True GTA driving pedals: dedicated GAS and BRK/REV pedals, with WASD / Joystick fallback
+    let (throttle, handbrake) = if input.gas_held || input.brake_held {
+        if input.brake_held && forward_speed > 2.2 {
+            (0.0, true)
+        } else if input.brake_held {
+            (-0.55, false)
+        } else {
+            (1.0, false)
+        }
+    } else if settings.driving_mode == DrivingControlMode::Joystick {
+        (input.move_axis.y, input.rope_held)
+    } else {
+        (input.move_axis.y, false)
+    };
+
+    let veh_mult = selected_char.id.profile().vehicle_mult;
+    let (base_spd, turbo_spd, turn_rate) = match kind {
+        VehicleKind::Supercar => (38.0, 56.0, 2.35),
+        VehicleKind::Bike => (35.0, 50.0, 2.85),
+        VehicleKind::Police => (33.0, 47.0, 2.25),
+        _ => (29.0, 43.0, 2.05),
+    };
+    let max_speed = (if input.reel_held { turbo_spd } else { base_spd }) * veh_mult;
+
+    if forward_speed.abs() > 0.5 || throttle.abs() > 0.08 {
         let dir_sign = if forward_speed >= -0.5 { 1.0 } else { -1.0 };
-        yaw += steer * 2.1 * dir_sign * dt;
+        let speed_turn_scale = (forward_speed.abs() / 6.0).clamp(0.45, 1.0);
+        yaw += steer * turn_rate * speed_turn_scale * dir_sign * dt;
     }
 
     *car_rot = Rotation::from(Quat::from_rotation_y(yaw));
@@ -513,12 +635,15 @@ pub(crate) fn control_active_car(
     car_ang.0 = Vec3::ZERO;
 
     let new_fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
-    let target_speed = if input.rope_held {
-        0.0
+    let target_speed = if handbrake { 0.0 } else { throttle * max_speed };
+    let accel_rate = if handbrake {
+        9.5
+    } else if throttle.abs() > 0.05 {
+        5.2
     } else {
-        throttle * max_speed
+        2.2 // Natural coasting deceleration when releasing GAS
     };
-    let blended = forward_speed + (target_speed - forward_speed) * (dt * 4.5).min(1.0);
+    let blended = forward_speed + (target_speed - forward_speed) * (dt * accel_rate).min(1.0);
     car_vel.x = new_fwd.x * blended;
     car_vel.z = new_fwd.z * blended;
 
@@ -532,6 +657,7 @@ pub(crate) fn control_active_car(
 
 pub(crate) fn control_active_helicopter(
     time: Res<Time>,
+    session: Res<GameSession>,
     active_vehicle: Res<ActiveVehicle>,
     input: Res<TouchInputState>,
     cam_q: Query<&HeroCamera>,
@@ -547,6 +673,9 @@ pub(crate) fn control_active_helicopter(
         Without<Hero>,
     >,
 ) {
+    if session.phase != GamePhase::Playing {
+        return;
+    }
     let Some(ent) = active_vehicle.entity else {
         return;
     };
@@ -602,6 +731,7 @@ pub(crate) fn control_active_helicopter(
 
 pub(crate) fn control_active_tank(
     time: Res<Time>,
+    session: Res<GameSession>,
     active_vehicle: Res<ActiveVehicle>,
     input: Res<TouchInputState>,
     cam_q: Query<&HeroCamera>,
@@ -617,6 +747,9 @@ pub(crate) fn control_active_tank(
         Without<Hero>,
     >,
 ) {
+    if session.phase != GamePhase::Playing {
+        return;
+    }
     let Some(ent) = active_vehicle.entity else {
         return;
     };
@@ -633,15 +766,31 @@ pub(crate) fn control_active_tank(
     let dt = time.delta_secs();
     tank.fire_cooldown = (tank.fire_cooldown - dt).max(0.0);
 
+    let paddle_steer =
+        (if input.steer_left_held { 1.0 } else { 0.0 })
+            - (if input.steer_right_held { 1.0 } else { 0.0 });
+    let steer = if paddle_steer.abs() > 0.01 {
+        paddle_steer
+    } else {
+        -input.move_axis.x
+    };
+    let throttle = if input.gas_held {
+        1.0
+    } else if input.brake_held {
+        -0.65
+    } else {
+        input.move_axis.y
+    };
+
     let (mut yaw, _, _) = Quat::from(*rot).to_euler(EulerRot::YXZ);
-    yaw += -input.move_axis.x * 1.45 * dt;
+    yaw += steer * 1.45 * dt;
     *rot = Rotation::from(Quat::from_rotation_y(yaw));
     pos.y = pos.y.max(1.1);
     ang.0 = Vec3::ZERO;
 
     let fwd = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
     let max_speed = if input.reel_held { 23.0 } else { 15.0 };
-    let target_v = fwd * (input.move_axis.y * max_speed);
+    let target_v = fwd * (throttle * max_speed);
     vel.x += (target_v.x - vel.x) * (dt * 5.0).min(1.0);
     vel.z += (target_v.z - vel.z) * (dt * 5.0).min(1.0);
 
@@ -658,9 +807,12 @@ pub(crate) fn control_active_tank(
 /// Separate system for tank cannon raycast + blast impulses so `SpatialQuery` never conflicts
 /// with `&mut Position` / `&mut Rotation` (avoids Bevy ECS error[B0001]).
 pub(crate) fn fire_tank_cannon(
+    session: Res<GameSession>,
     active_vehicle: Res<ActiveVehicle>,
     mut input: ResMut<TouchInputState>,
     mut flash: ResMut<CannonFlash>,
+    mut sfx: ResMut<SfxQueue>,
+    mut vitals: ResMut<PlayerVitals>,
     cam_q: Query<&HeroCamera>,
     spatial_query: SpatialQuery,
     mut tanks_q: Query<(Entity, &mut Tank, &Position), Without<Hero>>,
@@ -683,6 +835,9 @@ pub(crate) fn fire_tank_cannon(
         ),
     >,
 ) {
+    if session.phase != GamePhase::Playing {
+        return;
+    }
     let Some(ent) = active_vehicle.entity else {
         return;
     };
@@ -701,6 +856,8 @@ pub(crate) fn fire_tank_cannon(
 
     input.slam_queued = false;
     tank.fire_cooldown = 0.75;
+    sfx.push(SfxEvent::Slam);
+    vitals.add_wanted_heat(10.0);
 
     let (sy, cy) = cam.yaw.sin_cos();
     let aim_dir = Vec3::new(-sy, 0.04, -cy).normalize();
@@ -743,11 +900,211 @@ pub(crate) fn fire_tank_cannon(
     }
 }
 
+/// Separate gunfire system using read-only `&Position` + `SpatialQuery` (zero B0001 conflict).
+pub(crate) fn fire_hero_weapon(
+    time: Res<Time>,
+    session: Res<GameSession>,
+    active_vehicle: Res<ActiveVehicle>,
+    mut input: ResMut<TouchInputState>,
+    mut weapons: ResMut<WeaponLoadout>,
+    mut vitals: ResMut<PlayerVitals>,
+    mut sfx: ResMut<SfxQueue>,
+    spatial_query: SpatialQuery,
+    hero_q: Query<(Entity, &Position), With<Hero>>,
+    cam_q: Query<&Transform, (With<HeroCamera>, Without<Hero>)>,
+    mut npcs_q: Query<(Entity, &mut NpcCitizen, &Transform), Without<Hero>>,
+    mut cars_q: Query<
+        (Entity, &mut TrafficCar, &Position, &mut LinearVelocity),
+        (Without<Hero>, Without<NpcCitizen>, Without<DynamicProp>),
+    >,
+    mut props_q: Query<
+        (Entity, &Position, &mut LinearVelocity),
+        (
+            With<DynamicProp>,
+            Without<Hero>,
+            Without<NpcCitizen>,
+            Without<TrafficCar>,
+        ),
+    >,
+) {
+    let dt = time.delta_secs();
+    weapons.fire_cooldown = (weapons.fire_cooldown - dt).max(0.0);
+
+    if weapons.reload_timer > 0.0 {
+        weapons.reload_timer = (weapons.reload_timer - dt).max(0.0);
+        if weapons.reload_timer == 0.0 {
+            let idx = weapons.active.index();
+            weapons.ammo[idx] = weapons.active.mag_size();
+        }
+    }
+
+    if input.weapon_switch_queued {
+        input.weapon_switch_queued = false;
+        weapons.active = weapons.active.next();
+        weapons.reload_timer = 0.0;
+        sfx.push(SfxEvent::Reload);
+    }
+
+    if input.reload_queued {
+        input.reload_queued = false;
+        let active = weapons.active;
+        if active.is_gun()
+            && weapons.reload_timer <= 0.0
+            && weapons.current_ammo() < active.mag_size()
+        {
+            weapons.reload_timer = 0.95;
+            sfx.push(SfxEvent::Reload);
+        }
+    }
+
+    let can_aim = session.phase == GamePhase::Playing
+        && active_vehicle.entity.is_none()
+        && !input.map_open
+        && weapons.active.is_gun();
+    weapons.aim_held = can_aim && input.aim_held;
+
+    if !can_aim || !input.fire_held || weapons.fire_cooldown > 0.0 || weapons.reload_timer > 0.0 {
+        return;
+    }
+
+    let active = weapons.active;
+    let idx = active.index();
+    if weapons.ammo[idx] == 0 {
+        weapons.reload_timer = 0.95;
+        sfx.push(SfxEvent::Reload);
+        return;
+    }
+
+    let Ok((hero_entity, hero_pos)) = hero_q.single() else {
+        return;
+    };
+    let Ok(cam_tf) = cam_q.single() else {
+        return;
+    };
+
+    weapons.ammo[idx] -= 1;
+    weapons.fire_cooldown = active.fire_interval();
+    weapons.muzzle_flash_timer = 0.08;
+    sfx.push(SfxEvent::Gunshot(active));
+
+    let cam_fwd = cam_tf.forward().as_vec3();
+    let cam_right = cam_tf.right().as_vec3();
+    let cam_up = cam_tf.up().as_vec3();
+    let muzzle = hero_pos.0 + Vec3::Y * 0.42 + cam_right * 0.36 + cam_fwd * 0.45;
+    let filter = SpatialQueryFilter::default().with_excluded_entities([hero_entity]);
+    let spread_scale = if weapons.aim_held { 0.42 } else { 1.0 };
+    let base_spread = active.spread() * spread_scale;
+    let range = active.range();
+    let elapsed = time.elapsed_secs();
+
+    let mut any_hit = false;
+    let mut panic_near_shots = false;
+
+    for pellet in 0..active.pellets() {
+        let seed = elapsed * 31.7 + pellet as f32 * 1.91;
+        let sx = (seed * 12.9898).sin() * base_spread;
+        let sy = (seed * 78.233).cos() * base_spread;
+        let aim_vec = (cam_fwd + cam_right * sx + cam_up * sy).normalize_or_zero();
+        let Ok(dir) = Dir3::new(aim_vec) else {
+            continue;
+        };
+
+        let world_hit = spatial_query.cast_ray(muzzle, dir, range, true, &filter);
+        let mut best_dist = world_hit.map(|h| h.distance).unwrap_or(range);
+        let mut hit_npc: Option<Entity> = None;
+
+        // Crisp ray-capsule check against alive Citizens & Hostile Guards
+        for (npc_ent, npc, npc_tf) in &npcs_q {
+            if npc.respawn_timer > 0.0 {
+                continue;
+            }
+            let npc_center = npc_tf.translation + Vec3::Y * 0.95;
+            let to_npc = npc_center - muzzle;
+            let proj = to_npc.dot(aim_vec);
+            if proj > 0.4 && proj < best_dist {
+                let perp = to_npc - aim_vec * proj;
+                let hit_radius = if weapons.aim_held { 0.95 } else { 1.15 };
+                if perp.length_squared() <= hit_radius * hit_radius {
+                    best_dist = proj;
+                    hit_npc = Some(npc_ent);
+                }
+            }
+        }
+
+        let end_pt = muzzle + aim_vec * best_dist;
+        if weapons.tracers.len() >= 24 {
+            weapons.tracers.remove(0);
+        }
+        weapons.tracers.push(BulletTracer {
+            start: muzzle,
+            end: end_pt,
+            color: active.tracer_color(),
+            timer: if active == WeaponKind::Railgun {
+                0.22
+            } else {
+                0.085
+            },
+        });
+
+        if let Some(npc_ent) = hit_npc {
+            if let Ok((_, mut npc, _)) = npcs_q.get_mut(npc_ent) {
+                any_hit = true;
+                panic_near_shots = true;
+                npc.health -= active.damage();
+                npc.panic_timer = 6.0;
+                if npc.health <= 0.0 {
+                    npc.respawn_timer = 14.0;
+                    vitals.kills += 1;
+                    if npc.hostile {
+                        vitals.cash += 150;
+                        vitals.add_wanted_heat(7.0);
+                    } else {
+                        vitals.add_wanted_heat(24.0);
+                    }
+                }
+            }
+        } else if let Some(hit) = world_hit {
+            let impulse = match active {
+                WeaponKind::Railgun => 24.0,
+                WeaponKind::Shotgun => 7.5,
+                WeaponKind::Pistol => 4.0,
+                WeaponKind::Smg => 2.5,
+                WeaponKind::Rope => 0.0,
+            };
+            if let Ok((_, mut car, _, mut vel)) = cars_q.get_mut(hit.entity) {
+                any_hit = true;
+                vel.0 += aim_vec * impulse + Vec3::Y * (impulse * 0.18);
+                car.stun_timer = car.stun_timer.max(1.4);
+                vitals.add_wanted_heat(4.0);
+            } else if let Ok((_, _, mut vel)) = props_q.get_mut(hit.entity) {
+                any_hit = true;
+                vel.0 += aim_vec * (impulse * 1.4) + Vec3::Y * (impulse * 0.35);
+            }
+        }
+    }
+
+    if any_hit {
+        weapons.hit_marker_timer = 0.18;
+        sfx.push(SfxEvent::HitMarker);
+    }
+
+    // Gunfire startles nearby citizens
+    if panic_near_shots || active == WeaponKind::Shotgun || active == WeaponKind::Railgun {
+        for (_, mut npc, npc_tf) in &mut npcs_q {
+            if !npc.hostile && npc_tf.translation.distance_squared(hero_pos.0) < 30.0 * 30.0 {
+                npc.panic_timer = npc.panic_timer.max(5.0);
+            }
+        }
+    }
+}
+
 pub(crate) fn apply_shockwave_slam(
+    session: Res<GameSession>,
     mut input: ResMut<TouchInputState>,
     active_vehicle: Res<ActiveVehicle>,
     mut rope: ResMut<RopeState>,
     mut slam_flash: ResMut<SlamWaveFlash>,
+    mut sfx: ResMut<SfxQueue>,
     spatial_query: SpatialQuery,
     mut hero_q: Query<(Entity, &Position, &mut LinearVelocity), With<Hero>>,
     mut props_q: Query<
@@ -764,7 +1121,7 @@ pub(crate) fn apply_shockwave_slam(
         Without<Hero>,
     >,
 ) {
-    if active_vehicle.entity.is_some() {
+    if session.phase != GamePhase::Playing || active_vehicle.entity.is_some() {
         return;
     }
 
@@ -795,7 +1152,7 @@ pub(crate) fn apply_shockwave_slam(
         return;
     }
 
-    // Trigger bright expanding 3D shockwave visual & small hero impact bounce
+    sfx.push(SfxEvent::Slam);
     slam_flash.center = Vec3::new(hero_pos.x, (hero_pos.y - 0.95).max(0.15), hero_pos.z);
     slam_flash.max_time = 0.55;
     slam_flash.timer = 0.55;
@@ -825,6 +1182,49 @@ pub(crate) fn apply_shockwave_slam(
             car_ang.0 = Vec3::new(2.2, 3.0, -1.8);
             car.stun_timer = 3.2;
         }
+    }
+}
+
+pub(crate) fn update_story_missions(
+    session: Res<GameSession>,
+    active_vehicle: Res<ActiveVehicle>,
+    score: Res<CoreScore>,
+    mut vitals: ResMut<PlayerVitals>,
+    mut mission: ResMut<StoryMissionState>,
+    mut sfx: ResMut<SfxQueue>,
+    hero_q: Query<&Position, With<Hero>>,
+) {
+    if session.phase != GamePhase::Playing {
+        return;
+    }
+    let Ok(hero_pos) = hero_q.single() else {
+        return;
+    };
+    let hero_xz = Vec2::new(hero_pos.x, hero_pos.z);
+    let (_, target_xz, _) = mission.current_objective();
+    let dist = hero_xz.distance(target_xz);
+
+    let completed = match (mission.storyline, mission.stage) {
+        (StorylineId::ShadowProtocol, 0) => dist < 9.5,
+        (StorylineId::ShadowProtocol, 1) => vitals.kills >= mission.kills_at_stage_start + 2,
+        (StorylineId::ShadowProtocol, _) => active_vehicle.kind == Some(VehicleKind::Helicopter),
+        (StorylineId::StreetKing, 0) => active_vehicle
+            .kind
+            .map(|k| k.is_ground_car())
+            .unwrap_or(false),
+        (StorylineId::StreetKing, 1) => dist < 14.0,
+        (StorylineId::StreetKing, _) => {
+            active_vehicle.kind == Some(VehicleKind::Tank) || dist < 10.0
+        }
+        (StorylineId::CityGuardian, 0) => vitals.kills >= mission.kills_at_stage_start + 1,
+        (StorylineId::CityGuardian, 1) => score.collected >= mission.cores_at_stage_start + 3,
+        (StorylineId::CityGuardian, _) => dist < 12.0,
+    };
+
+    if completed {
+        let kills = vitals.kills;
+        mission.advance_stage(&mut vitals, kills, score.collected);
+        sfx.push(SfxEvent::MissionComplete);
     }
 }
 
@@ -861,8 +1261,11 @@ pub(crate) fn animate_rotors_and_turrets(
 
 fn render_world_gizmos(
     time: Res<Time>,
+    session: Res<GameSession>,
     rope: Res<RopeState>,
     waypoint: Res<WaypointState>,
+    weapons: Res<WeaponLoadout>,
+    mission: Res<StoryMissionState>,
     mut slam_flash: ResMut<SlamWaveFlash>,
     mut flash: ResMut<CannonFlash>,
     hero_q: Query<&Transform, With<Hero>>,
@@ -883,6 +1286,11 @@ fn render_world_gizmos(
         );
     }
 
+    // Bullet tracers (hero guns + hostile syndicate fire)
+    for tracer in &weapons.tracers {
+        gizmos.line(tracer.start, tracer.end, tracer.color);
+    }
+
     // Shockwave Slam expanding energy rings
     if slam_flash.timer > 0.0 {
         slam_flash.timer = (slam_flash.timer - time.delta_secs()).max(0.0);
@@ -900,6 +1308,18 @@ fn render_world_gizmos(
             inner_r,
             Color::srgb(0.22, 0.94, 1.0),
         );
+    }
+
+    // Active Story Mission 3D pulsing objective beacon
+    if session.phase == GamePhase::Playing {
+        let (_, m_pt, _) = mission.current_objective();
+        let pulse = 1.8 + (time.elapsed_secs() * 3.5).sin() * 0.45;
+        let base = Vec3::new(m_pt.x, 0.3, m_pt.y);
+        let top = Vec3::new(m_pt.x, 75.0, m_pt.y);
+        let col = Color::srgb(0.98, 0.80, 0.16);
+        let rot_flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        gizmos.line(base, top, col);
+        gizmos.circle(Isometry3d::new(base + Vec3::Y * 0.2, rot_flat), pulse * 1.4, col);
     }
 
     // Glowing emerald 3D Waypoint Beacon column

@@ -4,9 +4,22 @@
     <uses-feature android:name="android.hardware.vulkan.version" android:required="false" />
 
     <application
+        android:name=".RopiumApp"
         android:allowBackup="true"
-        android:label="Apex Rope Hero"
+        android:label="ROPIUM"
         android:theme="@style/Theme.AppCompat.NoActionBar">
+
+        <activity
+            android:name=".BootActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.AppCompat.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation"
@@ -16,10 +29,12 @@
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="apex_rope_hero" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
         </activity>
+
+        <activity
+            android:name=".CrashReportActivity"
+            android:exported="false"
+            android:process=":crash_reporter"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
     </application>
 </manifest>

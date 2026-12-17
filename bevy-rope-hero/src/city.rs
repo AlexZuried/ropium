@@ -3,10 +3,23 @@ use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+use crate::audio::{SfxEvent, SfxQueue};
+use crate::game_state::{
+    BulletTracer, GamePhase, GameSession, PlayerVitals, WeaponLoadout,
+};
 use crate::hero::Hero;
 use crate::physics::ActiveVehicle;
 
 pub const MAP_HALF_EXTENT: f32 = 225.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum VehicleStyle {
+    #[default]
+    Sedan,
+    Supercar,
+    Bike,
+    Police,
+}
 
 #[derive(Component)]
 pub struct DynamicProp;
@@ -20,7 +33,31 @@ pub struct TrafficCar {
     pub stun_timer: f32,
     pub parked: bool,
     pub is_police: bool,
+    pub style: VehicleStyle,
     pub driver_controlled: bool,
+}
+
+#[derive(Component)]
+pub struct NpcCitizen {
+    pub hostile: bool,
+    pub health: f32,
+    pub max_health: f32,
+    pub axis_z: bool,
+    pub dir: f32,
+    pub speed: f32,
+    pub walk_phase: f32,
+    pub fire_cooldown: f32,
+    pub panic_timer: f32,
+    pub respawn_timer: f32,
+    pub home: Vec3,
+}
+
+#[derive(Component)]
+pub struct SupplyPickup {
+    pub is_medkit: bool,
+    pub base_y: f32,
+    pub phase: f32,
+    pub respawn_timer: f32,
 }
 
 #[derive(Component)]
@@ -63,7 +100,14 @@ impl Plugin for CityPlugin {
         app.init_resource::<CoreScore>()
             .add_systems(Startup, build_metropolis_world)
             .add_systems(FixedUpdate, update_traffic_cars)
-            .add_systems(Update, update_energy_cores);
+            .add_systems(
+                Update,
+                (
+                    update_energy_cores,
+                    update_citizens_and_hostiles,
+                    update_supply_pickups,
+                ),
+            );
     }
 }
 
@@ -666,28 +710,143 @@ fn spawn_city_cars(
         ..default()
     });
 
-    // (axis_z, dir, lane_coord, start, parked, is_police, color)
-    let specs: [(bool, f32, f32, f32, bool, bool, Color); 9] = [
-        // Parked yellow sports car right next to central spawn
-        (true, -1.0, 5.0, 14.0, true, false, Color::srgb(0.98, 0.72, 0.08)),
-        // Active Police Cruisers & Civilian Traffic on 6x6 avenues
-        (true, 1.0, -64.0 + 4.8, -140.0, false, true, Color::srgb(0.12, 0.15, 0.22)),
-        (true, -1.0, -64.0 - 4.8, 120.0, false, false, Color::srgb(0.94, 0.27, 0.27)),
-        (true, 1.0, 64.0 + 4.8, -60.0, false, false, Color::srgb(0.06, 0.72, 0.51)),
-        (true, -1.0, 64.0 - 4.8, 140.0, false, true, Color::srgb(0.12, 0.15, 0.22)),
-        (false, 1.0, -64.0 + 4.8, -100.0, false, false, Color::srgb(0.23, 0.51, 0.96)),
-        (false, -1.0, 64.0 - 4.8, 100.0, false, false, Color::srgb(0.96, 0.48, 0.10)),
-        (true, 1.0, 128.0 + 4.8, -90.0, false, true, Color::srgb(0.12, 0.15, 0.22)),
-        (false, -1.0, -128.0 - 4.8, 90.0, false, false, Color::srgb(0.78, 0.22, 0.72)),
+    // (axis_z, dir, lane_coord, start, parked, style, color)
+    let specs: [(bool, f32, f32, f32, bool, VehicleStyle, Color); 12] = [
+        // Parked Apex Supercar right beside central spawn
+        (
+            true,
+            -1.0,
+            5.5,
+            13.5,
+            true,
+            VehicleStyle::Supercar,
+            Color::srgb(0.98, 0.72, 0.08),
+        ),
+        // Parked Street Moto Bike on opposite curb of plaza
+        (
+            true,
+            -1.0,
+            -5.5,
+            12.0,
+            true,
+            VehicleStyle::Bike,
+            Color::srgb(0.08, 0.90, 0.72),
+        ),
+        // Parked Police Interceptor near plaza north
+        (
+            false,
+            1.0,
+            -16.0,
+            -12.0,
+            true,
+            VehicleStyle::Police,
+            Color::srgb(0.12, 0.15, 0.22),
+        ),
+        // Active Police Cruisers, Supercars, Bikes & Sedans on 6x6 avenues
+        (
+            true,
+            1.0,
+            -64.0 + 4.8,
+            -140.0,
+            false,
+            VehicleStyle::Police,
+            Color::srgb(0.12, 0.15, 0.22),
+        ),
+        (
+            true,
+            -1.0,
+            -64.0 - 4.8,
+            120.0,
+            false,
+            VehicleStyle::Supercar,
+            Color::srgb(0.94, 0.22, 0.24),
+        ),
+        (
+            true,
+            1.0,
+            64.0 + 4.8,
+            -60.0,
+            false,
+            VehicleStyle::Sedan,
+            Color::srgb(0.06, 0.72, 0.51),
+        ),
+        (
+            true,
+            -1.0,
+            64.0 - 4.8,
+            140.0,
+            false,
+            VehicleStyle::Police,
+            Color::srgb(0.12, 0.15, 0.22),
+        ),
+        (
+            false,
+            1.0,
+            -64.0 + 4.8,
+            -100.0,
+            false,
+            VehicleStyle::Sedan,
+            Color::srgb(0.23, 0.51, 0.96),
+        ),
+        (
+            false,
+            -1.0,
+            64.0 - 4.8,
+            100.0,
+            false,
+            VehicleStyle::Bike,
+            Color::srgb(0.96, 0.48, 0.10),
+        ),
+        (
+            true,
+            1.0,
+            128.0 + 4.8,
+            -90.0,
+            false,
+            VehicleStyle::Police,
+            Color::srgb(0.12, 0.15, 0.22),
+        ),
+        (
+            false,
+            -1.0,
+            -128.0 - 4.8,
+            90.0,
+            false,
+            VehicleStyle::Supercar,
+            Color::srgb(0.78, 0.22, 0.82),
+        ),
+        (
+            true,
+            -1.0,
+            0.0 + 4.8,
+            78.0,
+            false,
+            VehicleStyle::Sedan,
+            Color::srgb(0.86, 0.88, 0.92),
+        ),
     ];
 
-    for (idx, &(axis_z, dir, lane_coord, start, parked, is_police, color)) in
-        specs.iter().enumerate()
-    {
+    let supercar_chassis = meshes.add(Cuboid::new(2.15, 0.56, 4.45));
+    let supercar_cabin = meshes.add(Cuboid::new(1.75, 0.42, 1.95));
+    let spoiler_mesh = meshes.add(Cuboid::new(2.1, 0.12, 0.45));
+    let bike_body = meshes.add(Cuboid::new(0.62, 0.58, 2.25));
+    let bike_windshield = meshes.add(Cuboid::new(0.54, 0.36, 0.52));
+    let bike_wheel = meshes.add(Cylinder::new(0.36, 0.20));
+
+    for (idx, &(axis_z, dir, lane_coord, start, parked, style, color)) in specs.iter().enumerate() {
+        let is_police = style == VehicleStyle::Police;
         let car_mat = materials.add(StandardMaterial {
             base_color: color,
-            metallic: 0.45,
-            perceptual_roughness: 0.35,
+            metallic: if style == VehicleStyle::Supercar {
+                0.72
+            } else {
+                0.45
+            },
+            perceptual_roughness: if style == VehicleStyle::Supercar {
+                0.22
+            } else {
+                0.35
+            },
             ..default()
         });
         let pos = if axis_z {
@@ -709,6 +868,12 @@ fn spawn_city_cars(
             })
         };
 
+        let (collider, mass) = match style {
+            VehicleStyle::Bike => (Collider::cuboid(0.85, 0.95, 2.35), Mass(320.0)),
+            VehicleStyle::Supercar => (Collider::cuboid(2.15, 0.95, 4.45), Mass(1150.0)),
+            _ => (Collider::cuboid(2.1, 1.1, 4.3), Mass(1200.0)),
+        };
+
         commands
             .spawn((
                 TrafficCar {
@@ -716,15 +881,19 @@ fn spawn_city_cars(
                     dir,
                     speed: if parked {
                         0.0
-                    } else if is_police {
-                        19.5
                     } else {
-                        14.0 + (idx % 3) as f32 * 2.5
+                        match style {
+                            VehicleStyle::Police => 20.5,
+                            VehicleStyle::Supercar => 22.0,
+                            VehicleStyle::Bike => 18.5,
+                            VehicleStyle::Sedan => 14.0 + (idx % 3) as f32 * 2.5,
+                        }
                     },
                     lane_coord,
                     stun_timer: 0.0,
                     parked,
                     is_police,
+                    style,
                     driver_controlled: false,
                 },
                 Transform::from_translation(pos).with_rotation(rot),
@@ -732,54 +901,275 @@ fn spawn_city_cars(
                 RigidBody::Dynamic,
                 TransformInterpolation,
                 SweptCcd::default(),
-                Collider::cuboid(2.1, 1.1, 4.3),
-                Mass(1200.0),
+                collider,
+                mass,
                 Friction::new(0.45),
                 Restitution::new(0.2),
                 LinearDamping(0.35),
                 AngularDamping(1.5),
             ))
-            .with_children(|car| {
-                car.spawn((
-                    Mesh3d(chassis_mesh.clone()),
-                    MeshMaterial3d(car_mat),
-                    Transform::from_xyz(0.0, 0.02, 0.0),
-                ));
-                car.spawn((
-                    Mesh3d(cabin_mesh.clone()),
-                    MeshMaterial3d(if is_police {
-                        police_roof_mat.clone()
-                    } else {
-                        glass_mat.clone()
-                    }),
-                    Transform::from_xyz(0.0, 0.64, -0.15),
-                ));
-                if is_police {
+            .with_children(|car| match style {
+                VehicleStyle::Bike => {
                     car.spawn((
-                        Mesh3d(siren_mesh.clone()),
-                        MeshMaterial3d(police_red_mat.clone()),
-                        Transform::from_xyz(-0.32, 1.04, -0.15),
+                        Mesh3d(bike_body.clone()),
+                        MeshMaterial3d(car_mat),
+                        Transform::from_xyz(0.0, 0.08, 0.0),
                     ));
                     car.spawn((
-                        Mesh3d(siren_mesh.clone()),
-                        MeshMaterial3d(police_blue_mat.clone()),
-                        Transform::from_xyz(0.32, 1.04, -0.15),
+                        Mesh3d(bike_windshield.clone()),
+                        MeshMaterial3d(glass_mat.clone()),
+                        Transform::from_xyz(0.0, 0.48, 0.62),
                     ));
+                    for wz in [-0.78_f32, 0.78_f32] {
+                        car.spawn((
+                            Mesh3d(bike_wheel.clone()),
+                            MeshMaterial3d(wheel_mat.clone()),
+                            Transform::from_xyz(0.0, -0.26, wz)
+                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+                        ));
+                    }
                 }
-                for (wx, wz) in [
-                    (-1.05_f32, 1.35_f32),
-                    (1.05, 1.35),
-                    (-1.05, -1.35),
-                    (1.05, -1.35),
-                ] {
+                VehicleStyle::Supercar => {
                     car.spawn((
-                        Mesh3d(wheel_mesh.clone()),
+                        Mesh3d(supercar_chassis.clone()),
+                        MeshMaterial3d(car_mat.clone()),
+                        Transform::from_xyz(0.0, -0.06, 0.0),
+                    ));
+                    car.spawn((
+                        Mesh3d(supercar_cabin.clone()),
+                        MeshMaterial3d(glass_mat.clone()),
+                        Transform::from_xyz(0.0, 0.40, -0.20),
+                    ));
+                    car.spawn((
+                        Mesh3d(spoiler_mesh.clone()),
                         MeshMaterial3d(wheel_mat.clone()),
-                        Transform::from_xyz(wx, -0.25, wz)
-                            .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+                        Transform::from_xyz(0.0, 0.42, -1.95),
+                    ));
+                    for (wx, wz) in [
+                        (-1.05_f32, 1.40_f32),
+                        (1.05, 1.40),
+                        (-1.05, -1.40),
+                        (1.05, -1.40),
+                    ] {
+                        car.spawn((
+                            Mesh3d(wheel_mesh.clone()),
+                            MeshMaterial3d(wheel_mat.clone()),
+                            Transform::from_xyz(wx, -0.26, wz)
+                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+                        ));
+                    }
+                }
+                _ => {
+                    car.spawn((
+                        Mesh3d(chassis_mesh.clone()),
+                        MeshMaterial3d(car_mat),
+                        Transform::from_xyz(0.0, 0.02, 0.0),
+                    ));
+                    car.spawn((
+                        Mesh3d(cabin_mesh.clone()),
+                        MeshMaterial3d(if is_police {
+                            police_roof_mat.clone()
+                        } else {
+                            glass_mat.clone()
+                        }),
+                        Transform::from_xyz(0.0, 0.64, -0.15),
+                    ));
+                    if is_police {
+                        car.spawn((
+                            Mesh3d(siren_mesh.clone()),
+                            MeshMaterial3d(police_red_mat.clone()),
+                            Transform::from_xyz(-0.32, 1.04, -0.15),
+                        ));
+                        car.spawn((
+                            Mesh3d(siren_mesh.clone()),
+                            MeshMaterial3d(police_blue_mat.clone()),
+                            Transform::from_xyz(0.32, 1.04, -0.15),
+                        ));
+                    }
+                    for (wx, wz) in [
+                        (-1.05_f32, 1.35_f32),
+                        (1.05, 1.35),
+                        (-1.05, -1.35),
+                        (1.05, -1.35),
+                    ] {
+                        car.spawn((
+                            Mesh3d(wheel_mesh.clone()),
+                            MeshMaterial3d(wheel_mat.clone()),
+                            Transform::from_xyz(wx, -0.25, wz)
+                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+                        ));
+                    }
+                }
+            });
+    }
+
+    // 7. City People (Strolling Citizens + Armed Syndicate Hostiles) using shared unit cube
+    let npc_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let skin_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.84, 0.68, 0.56),
+        perceptual_roughness: 0.85,
+        ..default()
+    });
+    let pants_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.14, 0.17, 0.24),
+        perceptual_roughness: 0.88,
+        ..default()
+    });
+    let hostile_vest_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.84, 0.14, 0.18),
+        perceptual_roughness: 0.45,
+        ..default()
+    });
+    let hostile_visor_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.45, 0.12),
+        unlit: true,
+        ..default()
+    });
+    let citizen_jackets = [
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.18, 0.56, 0.86),
+            perceptual_roughness: 0.78,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.16, 0.72, 0.52),
+            perceptual_roughness: 0.78,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.88, 0.64, 0.16),
+            perceptual_roughness: 0.78,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.72, 0.34, 0.76),
+            perceptual_roughness: 0.78,
+            ..default()
+        }),
+    ];
+
+    // (x, z, axis_z, dir, hostile)
+    let npc_specs: [(f32, f32, bool, f32, bool); 16] = [
+        // Citizens walking sidewalks around Central Plaza & avenues
+        (-13.5, 18.0, true, 1.0, false),
+        (13.5, -18.0, true, -1.0, false),
+        (-22.0, -13.5, false, 1.0, false),
+        (24.0, 13.5, false, -1.0, false),
+        (-52.0, 18.0, true, 1.0, false),
+        (52.0, -24.0, true, -1.0, false),
+        (13.5, 52.0, true, 1.0, false),
+        (-13.5, -54.0, true, -1.0, false),
+        (76.0, 13.5, false, -1.0, false),
+        (-76.0, -13.5, false, 1.0, false),
+        // Armed Syndicate Guards patrolling mission sectors
+        (36.0, 26.0, true, 1.0, true),
+        (42.0, 32.0, false, -1.0, true),
+        (-34.0, 28.0, true, -1.0, true),
+        (-40.0, 34.0, false, 1.0, true),
+        (4.0, -38.0, false, 1.0, true),
+        (-26.0, -28.0, true, 1.0, true),
+    ];
+
+    for (i, &(nx, nz, axis_z, dir, hostile)) in npc_specs.iter().enumerate() {
+        let jacket = if hostile {
+            hostile_vest_mat.clone()
+        } else {
+            citizen_jackets[i % citizen_jackets.len()].clone()
+        };
+        let home = Vec3::new(nx, 0.0, nz);
+        commands
+            .spawn((
+                NpcCitizen {
+                    hostile,
+                    health: if hostile { 85.0 } else { 40.0 },
+                    max_health: if hostile { 85.0 } else { 40.0 },
+                    axis_z,
+                    dir,
+                    speed: if hostile { 3.2 } else { 2.4 + (i % 3) as f32 * 0.35 },
+                    walk_phase: i as f32 * 0.9,
+                    fire_cooldown: 1.2 + (i % 3) as f32 * 0.35,
+                    panic_timer: 0.0,
+                    respawn_timer: 0.0,
+                    home,
+                },
+                Transform::from_translation(home),
+                Visibility::Visible,
+            ))
+            .with_children(|npc| {
+                // Legs
+                npc.spawn((
+                    Mesh3d(npc_cube.clone()),
+                    MeshMaterial3d(pants_mat.clone()),
+                    Transform::from_xyz(-0.12, 0.42, 0.0).with_scale(Vec3::new(0.18, 0.84, 0.20)),
+                ));
+                npc.spawn((
+                    Mesh3d(npc_cube.clone()),
+                    MeshMaterial3d(pants_mat.clone()),
+                    Transform::from_xyz(0.12, 0.42, 0.0).with_scale(Vec3::new(0.18, 0.84, 0.20)),
+                ));
+                // Torso
+                npc.spawn((
+                    Mesh3d(npc_cube.clone()),
+                    MeshMaterial3d(jacket),
+                    Transform::from_xyz(0.0, 1.12, 0.0).with_scale(Vec3::new(0.48, 0.62, 0.28)),
+                ));
+                // Head
+                npc.spawn((
+                    Mesh3d(npc_cube.clone()),
+                    MeshMaterial3d(if hostile {
+                        pants_mat.clone()
+                    } else {
+                        skin_mat.clone()
+                    }),
+                    Transform::from_xyz(0.0, 1.62, 0.0).with_scale(Vec3::new(0.28, 0.28, 0.28)),
+                ));
+                if hostile {
+                    npc.spawn((
+                        Mesh3d(npc_cube.clone()),
+                        MeshMaterial3d(hostile_visor_mat.clone()),
+                        Transform::from_xyz(0.0, 1.64, -0.14)
+                            .with_scale(Vec3::new(0.26, 0.08, 0.06)),
                     ));
                 }
             });
+    }
+
+    // 8. Medkit & Armor Pickups around city plazas
+    let medkit_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.12, 0.92, 0.48),
+        unlit: true,
+        ..default()
+    });
+    let armor_pickup_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.18, 0.78, 1.0),
+        unlit: true,
+        ..default()
+    });
+    let pickup_spots: [(f32, f32, bool); 6] = [
+        (12.0, -10.0, true),
+        (-12.0, 10.0, false),
+        (36.0, 16.0, true),
+        (-36.0, -18.0, false),
+        (0.0, 62.0, true),
+        (0.0, -62.0, false),
+    ];
+    for (i, &(px, pz, is_medkit)) in pickup_spots.iter().enumerate() {
+        commands.spawn((
+            SupplyPickup {
+                is_medkit,
+                base_y: 1.15,
+                phase: i as f32 * 1.1,
+                respawn_timer: 0.0,
+            },
+            Mesh3d(npc_cube.clone()),
+            MeshMaterial3d(if is_medkit {
+                medkit_mat.clone()
+            } else {
+                armor_pickup_mat.clone()
+            }),
+            Transform::from_xyz(px, 1.15, pz).with_scale(Vec3::splat(0.68)),
+            Visibility::Visible,
+        ));
     }
 }
 
@@ -789,6 +1179,7 @@ fn spawn_city_cars(
 pub(crate) fn update_traffic_cars(
     time: Res<Time>,
     active_vehicle: Res<ActiveVehicle>,
+    mut vitals: ResMut<PlayerVitals>,
     mut hero_q: Query<(&mut Position, &mut LinearVelocity), (With<Hero>, Without<TrafficCar>)>,
     mut query: Query<
         (
@@ -803,11 +1194,13 @@ pub(crate) fn update_traffic_cars(
     >,
 ) {
     let dt = time.delta_secs();
+    let wanted_stars = vitals.wanted_stars;
     let mut hero_ref = if active_vehicle.entity.is_none() {
         hero_q.single_mut().ok()
     } else {
         None
     };
+    let hero_world_pos = hero_ref.as_ref().map(|(p, _)| p.0);
 
     for (mut car, mut pos, mut rot, mut tf, mut vel, mut ang_vel) in &mut query {
         // Hard road floor guard: cars can NEVER sink or get slammed through the asphalt road
@@ -827,9 +1220,16 @@ pub(crate) fn update_traffic_cars(
             let rel = hero_pos.0 - pos.0;
             let inv_rot = Quat::from(*rot).inverse();
             let local_rel = inv_rot * rel;
-            // Car collider half-extents (1.05, 0.55, 2.15) + Hero radius 0.45
-            let hit_x = 1.62_f32;
-            let hit_z = 2.72_f32;
+            let hit_x = if car.style == VehicleStyle::Bike {
+                0.92
+            } else {
+                1.62
+            };
+            let hit_z = if car.style == VehicleStyle::Bike {
+                1.75
+            } else {
+                2.72
+            };
             if local_rel.x.abs() < hit_x
                 && local_rel.z.abs() < hit_z
                 && hero_pos.y < pos.y + 1.55
@@ -857,11 +1257,14 @@ pub(crate) fn update_traffic_cars(
                     vel.x *= 0.35;
                     vel.z *= 0.35;
                     car.stun_timer = car.stun_timer.max(0.75);
+                    if car_speed > 7.5 {
+                        vitals.apply_damage(12.0);
+                    }
                 }
             }
         }
 
-        if car.parked {
+        if car.parked && !(car.is_police && wanted_stars >= 2) {
             vel.x *= 0.9;
             vel.z *= 0.9;
             ang_vel.0 *= 0.85;
@@ -889,6 +1292,24 @@ pub(crate) fn update_traffic_cars(
                 *rot = Rotation::from(target_rot);
             }
             continue;
+        }
+
+        // GTA Police Pursuit when Wanted Stars >= 1 and Hero is within 95m
+        if car.is_police && wanted_stars > 0 {
+            if let Some(hp) = hero_world_pos {
+                let to_hero = Vec3::new(hp.x - pos.x, 0.0, hp.z - pos.z);
+                let dist = to_hero.length();
+                if dist > 6.5 && dist < 95.0 {
+                    let chase_dir = to_hero / dist;
+                    let chase_speed = 19.0 + wanted_stars as f32 * 2.2;
+                    let target_yaw = chase_dir.x.atan2(chase_dir.z);
+                    *rot = Rotation::from(Quat::from_rotation_y(target_yaw));
+                    vel.x = chase_dir.x * chase_speed;
+                    vel.z = chase_dir.z * chase_speed;
+                    ang_vel.0 = Vec3::ZERO;
+                    continue;
+                }
+            }
         }
 
         ang_vel.0 = Vec3::ZERO;
@@ -935,6 +1356,8 @@ pub(crate) fn update_energy_cores(
     mut commands: Commands,
     time: Res<Time>,
     mut score: ResMut<CoreScore>,
+    mut vitals: ResMut<PlayerVitals>,
+    mut sfx: ResMut<SfxQueue>,
     hero_q: Query<&Transform, With<Hero>>,
     mut cores_q: Query<(Entity, &mut EnergyCore, &mut Transform), Without<Hero>>,
 ) {
@@ -949,7 +1372,153 @@ pub(crate) fn update_energy_cores(
         if let Some(hp) = hero_pos {
             if (tf.translation - hp).length_squared() < 16.0 {
                 score.collected += 1;
+                vitals.cash += 100;
+                sfx.push(SfxEvent::Pickup);
                 commands.entity(entity).despawn();
+            }
+        }
+    }
+}
+
+pub(crate) fn update_citizens_and_hostiles(
+    time: Res<Time>,
+    session: Res<GameSession>,
+    mut vitals: ResMut<PlayerVitals>,
+    mut weapons: ResMut<WeaponLoadout>,
+    hero_q: Query<&Transform, With<Hero>>,
+    mut npcs_q: Query<(&mut NpcCitizen, &mut Transform, &mut Visibility), Without<Hero>>,
+) {
+    if session.phase != GamePhase::Playing {
+        return;
+    }
+    let dt = time.delta_secs().min(0.05);
+    let hero_pos = hero_q.single().map(|t| t.translation).ok();
+
+    for (mut npc, mut tf, mut vis) in &mut npcs_q {
+        if npc.health <= 0.0 {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            npc.respawn_timer -= dt;
+            if npc.respawn_timer <= 0.0 {
+                npc.health = npc.max_health;
+                tf.translation = npc.home;
+                *vis = Visibility::Visible;
+            }
+            continue;
+        }
+        if *vis != Visibility::Visible {
+            *vis = Visibility::Visible;
+        }
+
+        if npc.panic_timer > 0.0 {
+            npc.panic_timer = (npc.panic_timer - dt).max(0.0);
+        }
+
+        let mut move_dir = if npc.axis_z {
+            Vec3::new(0.0, 0.0, npc.dir)
+        } else {
+            Vec3::new(npc.dir, 0.0, 0.0)
+        };
+        let mut move_speed = npc.speed;
+
+        if let Some(hp) = hero_pos {
+            let to_hero = Vec3::new(hp.x - tf.translation.x, 0.0, hp.z - tf.translation.z);
+            let dist = to_hero.length();
+
+            if npc.hostile {
+                if dist < 36.0 && hp.y < 14.0 {
+                    // Hostile Syndicate Guard faces hero, strafes, and fires red plasma shots
+                    if dist > 0.1 {
+                        let aim_dir = to_hero / dist;
+                        let yaw = aim_dir.x.atan2(aim_dir.z);
+                        tf.rotation = Quat::from_rotation_y(yaw + std::f32::consts::PI);
+                        if dist > 14.0 {
+                            move_dir = aim_dir;
+                            move_speed = 3.8;
+                        } else {
+                            move_speed = 0.0;
+                        }
+                    }
+                    npc.fire_cooldown -= dt;
+                    if npc.fire_cooldown <= 0.0 {
+                        npc.fire_cooldown = 1.45;
+                        let origin = tf.translation + Vec3::Y * 1.35;
+                        let target = hp + Vec3::Y * 0.2;
+                        weapons.tracers.push(BulletTracer {
+                            start: origin,
+                            end: target,
+                            color: Color::srgb(1.0, 0.16, 0.24),
+                            timer: 0.14,
+                        });
+                        if dist < 30.0 {
+                            vitals.apply_damage(6.0);
+                        }
+                    }
+                }
+            } else if npc.panic_timer > 0.0 && dist > 0.2 && dist < 42.0 {
+                // Panicked citizens sprint away from gunfire or shockwaves
+                move_dir = -(to_hero / dist);
+                move_speed = 6.2;
+            }
+        }
+
+        if move_speed > 0.1 {
+            tf.translation += move_dir * move_speed * dt;
+            npc.walk_phase += dt * move_speed * 2.4;
+            tf.translation.y = (npc.walk_phase.sin().abs()) * 0.06;
+            if !npc.hostile {
+                let yaw = move_dir.x.atan2(move_dir.z);
+                tf.rotation = Quat::from_rotation_y(yaw + std::f32::consts::PI);
+            }
+            if (tf.translation.x - npc.home.x).abs() > 26.0
+                || (tf.translation.z - npc.home.z).abs() > 26.0
+            {
+                npc.dir = -npc.dir;
+            }
+        }
+    }
+}
+
+pub(crate) fn update_supply_pickups(
+    time: Res<Time>,
+    mut vitals: ResMut<PlayerVitals>,
+    mut sfx: ResMut<SfxQueue>,
+    hero_q: Query<&Transform, With<Hero>>,
+    mut pickups_q: Query<(&mut SupplyPickup, &mut Transform, &mut Visibility), Without<Hero>>,
+) {
+    let dt = time.delta_secs();
+    let hero_pos = hero_q.single().map(|t| t.translation).ok();
+
+    for (mut pickup, mut tf, mut vis) in &mut pickups_q {
+        if pickup.respawn_timer > 0.0 {
+            pickup.respawn_timer = (pickup.respawn_timer - dt).max(0.0);
+            if pickup.respawn_timer <= 0.0 {
+                *vis = Visibility::Visible;
+            }
+            continue;
+        }
+        pickup.phase += dt * 2.4;
+        tf.rotate_y(dt * 2.0);
+        tf.translation.y = pickup.base_y + pickup.phase.sin() * 0.22;
+
+        if let Some(hp) = hero_pos {
+            if (tf.translation - hp).length_squared() < 6.25 {
+                let needed = if pickup.is_medkit {
+                    vitals.health < vitals.max_health - 0.5
+                } else {
+                    vitals.armor < vitals.max_armor - 0.5
+                };
+                if needed {
+                    if pickup.is_medkit {
+                        vitals.health = (vitals.health + 45.0).min(vitals.max_health);
+                    } else {
+                        vitals.armor = (vitals.armor + 50.0).min(vitals.max_armor);
+                    }
+                    pickup.respawn_timer = 16.0;
+                    *vis = Visibility::Hidden;
+                    sfx.push(SfxEvent::Pickup);
+                }
             }
         }
     }

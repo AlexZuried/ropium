@@ -4,24 +4,59 @@ use bevy::prelude::*;
 use bevy::window::WindowResolution;
 
 mod assets_loader;
+mod audio;
 mod city;
+mod game_state;
 mod hero;
 mod physics;
 mod touch_controls;
 
 use assets_loader::GlbAssetsPlugin;
+use audio::RopiumAudioPlugin;
 use city::CityPlugin;
+use game_state::GameStatePlugin;
 use hero::HeroPlugin;
 use physics::RopePhysicsPlugin;
 use touch_controls::TouchControlsPlugin;
+
+#[cfg(target_os = "android")]
+fn install_android_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        let report = format!("RUST PANIC on thread '{thread}' at {loc}:\n{payload}\n");
+        eprintln!("{report}");
+        if let Ok(path) = std::env::var("ROPIUM_CRASH_FILE") {
+            let _ = std::fs::write(&path, report.as_bytes());
+        }
+        prev(info);
+    }));
+}
 
 pub fn run_app() {
     #[cfg(target_arch = "wasm32")]
     console_error_panic_hook::set_once();
 
+    #[cfg(target_os = "android")]
+    install_android_panic_hook();
+
     #[allow(unused_mut)]
     let mut primary_window = Window {
-        title: "Apex Rope Hero — Bevy Mobile".into(),
+        title: "ROPIUM — Open-World Sandbox".into(),
         canvas: cfg!(target_arch = "wasm32").then(|| "#bevy-canvas".into()),
         fit_canvas_to_parent: true,
         prevent_default_event_handling: true,
@@ -50,6 +85,8 @@ pub fn run_app() {
                 })
                 .disable::<bevy::gilrs::GilrsPlugin>(),
             PhysicsPlugins::default(),
+            GameStatePlugin,
+            RopiumAudioPlugin,
             GlbAssetsPlugin,
             TouchControlsPlugin,
             CityPlugin,
@@ -74,8 +111,14 @@ mod tests {
     use bevy::prelude::*;
     use bevy::time::TimeUpdateStrategy;
 
+    use crate::audio::SfxQueue;
     use crate::city::{
-        CoreScore, DynamicProp, Helicopter, TrafficCar, update_energy_cores, update_traffic_cars,
+        CoreScore, DynamicProp, Helicopter, NpcCitizen, TrafficCar, VehicleStyle,
+        update_energy_cores, update_traffic_cars,
+    };
+    use crate::game_state::{
+        GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter, StoryMissionState,
+        StorylineId, WeaponKind, WeaponLoadout, tick_loading_and_vitals,
     };
     use crate::hero::{
         Hero, HeroCamera, animate_hero_limbs, update_hero_visibility_and_orientation,
@@ -85,12 +128,12 @@ mod tests {
         ActiveVehicle, CannonFlash, RopeState, SlamWaveFlash, VehicleKind, WaypointState,
         animate_rotors_and_turrets, apply_hero_movement_and_pendulum, apply_shockwave_slam,
         control_active_car, control_active_helicopter, control_active_tank,
-        detect_and_toggle_vehicles, fire_tank_cannon, handle_rope_grapple, is_hero_grounded,
-        process_map_teleport,
+        detect_and_toggle_vehicles, fire_hero_weapon, fire_tank_cannon, handle_rope_grapple,
+        is_hero_grounded, process_map_teleport, update_story_missions,
     };
     use crate::touch_controls::{
         TouchInputState, TouchZoneHit, classify_hud_touch, handle_map_tap,
-        update_buttons_and_map_hud, update_joystick_and_minimap_hud,
+        update_buttons_and_map_hud, update_joystick_and_minimap_hud, update_vitals_and_menus_hud,
     };
 
     fn build_headless_physics_app() -> App {
@@ -111,6 +154,17 @@ mod tests {
             ))
             .init_asset::<Mesh>()
             .add_plugins(PhysicsPlugins::default())
+            .insert_resource(GameSession {
+                phase: GamePhase::Playing,
+                load_progress: 1.0,
+                return_to_playing: false,
+            })
+            .init_resource::<GameSettings>()
+            .init_resource::<SelectedCharacter>()
+            .init_resource::<WeaponLoadout>()
+            .init_resource::<PlayerVitals>()
+            .init_resource::<StoryMissionState>()
+            .init_resource::<SfxQueue>()
             .init_resource::<TouchInputState>()
             .init_resource::<RopeState>()
             .init_resource::<ActiveVehicle>()
@@ -130,13 +184,16 @@ mod tests {
                     control_active_helicopter,
                     control_active_tank,
                     fire_tank_cannon,
+                    fire_hero_weapon,
                     apply_shockwave_slam,
+                    update_story_missions,
                 )
                     .chain(),
             )
             .add_systems(
                 Update,
                 (
+                    tick_loading_and_vitals,
                     update_energy_cores,
                     update_hero_visibility_and_orientation,
                     animate_hero_limbs,
@@ -144,6 +201,7 @@ mod tests {
                     animate_rotors_and_turrets,
                     update_joystick_and_minimap_hud,
                     update_buttons_and_map_hud,
+                    update_vitals_and_menus_hud,
                 ),
             );
 
@@ -192,41 +250,58 @@ mod tests {
     #[test]
     fn test_touch_hud_zones_phone_and_desktop() {
         for (w, h) in [(820.0_f32, 360.0_f32), (1280.0_f32, 720.0_f32)] {
-            // Top-right Mini-Radar Map toggle
+            // Top-right Mini-Radar Map & Settings toggle
             assert_eq!(
-                classify_hud_touch(Vec2::new(w - 68.0, 64.0), w, h, true),
+                classify_hud_touch(Vec2::new(w - 68.0, 64.0), w, h, true, false, true),
                 TouchZoneHit::MapToggle
+            );
+            assert_eq!(
+                classify_hud_touch(Vec2::new(w - 156.0, 34.0), w, h, true, false, true),
+                TouchZoneHit::SettingsToggle
             );
             // Vehicle Drive/Exit button cleanly separated from minimap and JUMP
             assert_eq!(
-                classify_hud_touch(Vec2::new(w - 80.0, h - 205.0), w, h, true),
+                classify_hud_touch(Vec2::new(w - 80.0, h - 205.0), w, h, true, false, true),
                 TouchZoneHit::VehicleToggle
+            );
+            // On-foot Weapon cycle button
+            assert_eq!(
+                classify_hud_touch(Vec2::new(w - 216.0, h - 48.0), w, h, true, false, true),
+                TouchZoneHit::WeaponCycle
             );
             // Action button centers must map uniquely with zero overlap
             assert_eq!(
-                classify_hud_touch(Vec2::new(w - 55.0, h - 55.0), w, h, true),
+                classify_hud_touch(Vec2::new(w - 55.0, h - 55.0), w, h, true, false, true),
                 TouchZoneHit::Primary
             );
             assert_eq!(
-                classify_hud_touch(Vec2::new(w - 53.0, h - 139.0), w, h, true),
+                classify_hud_touch(Vec2::new(w - 53.0, h - 139.0), w, h, true, false, true),
                 TouchZoneHit::Top
             );
             assert_eq!(
-                classify_hud_touch(Vec2::new(w - 141.0, h - 125.0), w, h, true),
+                classify_hud_touch(Vec2::new(w - 141.0, h - 125.0), w, h, true, false, true),
                 TouchZoneHit::Mid
             );
             assert_eq!(
-                classify_hud_touch(Vec2::new(w - 141.0, h - 47.0), w, h, true),
+                classify_hud_touch(Vec2::new(w - 141.0, h - 47.0), w, h, true, false, true),
                 TouchZoneHit::Low
             );
-            // Bottom-left joystick area
+            // Bottom-left joystick when on foot, steering paddles when driving
             assert_eq!(
-                classify_hud_touch(Vec2::new(86.0, h - 82.0), w, h, true),
+                classify_hud_touch(Vec2::new(86.0, h - 82.0), w, h, true, false, true),
                 TouchZoneHit::Joystick
+            );
+            assert_eq!(
+                classify_hud_touch(Vec2::new(56.0, h - 60.0), w, h, true, true, false),
+                TouchZoneHit::SteerLeft
+            );
+            assert_eq!(
+                classify_hud_touch(Vec2::new(146.0, h - 60.0), w, h, true, true, false),
+                TouchZoneHit::SteerRight
             );
             // Center-right camera look area
             assert_eq!(
-                classify_hud_touch(Vec2::new(w * 0.6, h * 0.35), w, h, true),
+                classify_hud_touch(Vec2::new(w * 0.6, h * 0.35), w, h, true, false, true),
                 TouchZoneHit::Look
             );
 
@@ -256,6 +331,7 @@ mod tests {
                     stun_timer: 0.0,
                     parked: true,
                     is_police: false,
+                    style: VehicleStyle::Sedan,
                     driver_controlled: false,
                 },
                 Transform::from_xyz(5.0, 0.68, 0.0),
@@ -277,10 +353,8 @@ mod tests {
             ))
             .id();
 
-        // Settle Hero onto road
         step_ticks(&mut app, 35);
 
-        // Verify Hero grounded detection succeeds on flat asphalt
         let grounded = app
             .world_mut()
             .run_system_once(
@@ -292,7 +366,6 @@ mod tests {
             .unwrap();
         assert!(grounded, "Hero resting on road must be detected as grounded");
 
-        // Queue standing Slam
         app.world_mut().resource_mut::<TouchInputState>().slam_queued = true;
         step_ticks(&mut app, 3);
 
@@ -304,7 +377,6 @@ mod tests {
         assert!(car_vel_y > 4.0, "Nearby car should be launched upward by slam, got {car_vel_y}");
         assert!(prop_vel_y > 4.0, "Nearby crate should be launched upward by slam, got {prop_vel_y}");
 
-        // Simulate 45 more ticks and assert car NEVER falls through the road
         for _ in 0..45 {
             app.update();
             let car_y = app.world().get::<Position>(car).unwrap().y;
@@ -331,7 +403,6 @@ mod tests {
         let dive_vy = app.world().get::<LinearVelocity>(hero).unwrap().y;
         assert!(dive_vy <= -20.0, "Airborne slam must dive downward, got {dive_vy}");
 
-        // Step until landing
         step_ticks(&mut app, 45);
         assert!(
             !app.world().resource::<RopeState>().slam_pending_impact,
@@ -358,6 +429,7 @@ mod tests {
                     stun_timer: 0.0,
                     parked: false,
                     is_police: true,
+                    style: VehicleStyle::Police,
                     driver_controlled: false,
                 },
                 Transform::from_xyz(4.8, 0.68, -6.5),
@@ -382,7 +454,6 @@ mod tests {
     #[test]
     fn test_helicopter_rooftop_exit_stays_on_building_roof() {
         let mut app = build_headless_physics_app();
-        // Skyscraper top at y = 40.24
         app.world_mut().spawn((
             Transform::from_xyz(32.0, 20.24, 32.0).with_scale(Vec3::new(22.0, 40.0, 22.0)),
             RigidBody::Static,
@@ -418,7 +489,6 @@ mod tests {
         }
 
         step_ticks(&mut app, 3);
-        // Exit helicopter over skyscraper rooftop
         app.world_mut()
             .resource_mut::<TouchInputState>()
             .vehicle_toggle_queued = true;
@@ -430,5 +500,112 @@ mod tests {
             "Helicopter fell through building rooftop after exit! heli_y={heli_y}"
         );
         assert!(app.world().resource::<ActiveVehicle>().entity.is_none());
+    }
+
+    #[test]
+    fn test_gta_driving_pedals_accelerate_and_steer_supercar() {
+        let mut app = build_headless_physics_app();
+        let hero = spawn_test_hero(&mut app, Vec3::new(0.0, 1.2, 0.0));
+        app.world_mut()
+            .entity_mut(hero)
+            .insert((RigidBodyDisabled, ColliderDisabled));
+
+        let supercar = app
+            .world_mut()
+            .spawn((
+                TrafficCar {
+                    axis_z: true,
+                    dir: 1.0,
+                    speed: 0.0,
+                    lane_coord: 0.0,
+                    stun_timer: 0.0,
+                    parked: false,
+                    is_police: false,
+                    style: VehicleStyle::Supercar,
+                    driver_controlled: true,
+                },
+                Transform::from_xyz(0.0, 0.68, 0.0),
+                RigidBody::Dynamic,
+                SweptCcd::default(),
+                Collider::cuboid(2.2, 0.95, 4.5),
+                Mass(1150.0),
+            ))
+            .id();
+
+        {
+            let mut av = app.world_mut().resource_mut::<ActiveVehicle>();
+            av.entity = Some(supercar);
+            av.kind = Some(VehicleKind::Supercar);
+        }
+        {
+            let mut input = app.world_mut().resource_mut::<TouchInputState>();
+            input.gas_held = true;
+            input.steer_left_held = true;
+        }
+
+        step_ticks(&mut app, 25);
+
+        let vel = app.world().get::<LinearVelocity>(supercar).unwrap().0;
+        let speed = Vec2::new(vel.x, vel.z).length();
+        assert!(speed > 12.0, "GTA GAS pedal must accelerate supercar, got speed={speed}");
+        assert!(vel.x > 0.5, "GTA Left steering paddle must turn vehicle, got vx={}", vel.x);
+    }
+
+    #[test]
+    fn test_gun_firing_hits_hostile_and_advances_story_mission() {
+        let mut app = build_headless_physics_app();
+        spawn_test_hero(&mut app, Vec3::new(0.0, 1.2, -33.5));
+
+        // Put a hostile guard directly ahead of the hero shoulder muzzle along -Z
+        let guard = app
+            .world_mut()
+            .spawn((
+                NpcCitizen {
+                    hostile: true,
+                    health: 60.0,
+                    max_health: 60.0,
+                    axis_z: true,
+                    dir: 1.0,
+                    speed: 0.0,
+                    walk_phase: 0.0,
+                    fire_cooldown: 5.0,
+                    panic_timer: 0.0,
+                    respawn_timer: 0.0,
+                    home: Vec3::new(0.35, 0.0, -42.0),
+                },
+                Transform::from_xyz(0.35, 0.0, -42.0),
+            ))
+            .id();
+
+        {
+            let mut weapons = app.world_mut().resource_mut::<WeaponLoadout>();
+            weapons.active = WeaponKind::Railgun;
+            let mut input = app.world_mut().resource_mut::<TouchInputState>();
+            input.fire_held = true;
+            input.aim_held = true;
+        }
+
+        step_ticks(&mut app, 4);
+
+        // Hero at (0, -33.5) should complete ShadowProtocol M1 (Relay Beacon at 0, -34)
+        let mission = app.world().resource::<StoryMissionState>();
+        assert_eq!(mission.storyline, StorylineId::ShadowProtocol);
+        assert!(
+            mission.stage >= 1,
+            "Reaching mission beacon should advance Shadow Protocol stage, got stage={}",
+            mission.stage
+        );
+
+        // Railgun shot (115 dmg) should defeat 60 HP hostile guard & consume 1 ammo
+        let npc = app.world().get::<NpcCitizen>(guard).unwrap();
+        assert!(
+            npc.health <= 0.0,
+            "Railgun shot should eliminate hostile guard, remaining hp={}",
+            npc.health
+        );
+        assert!(
+            app.world().resource::<PlayerVitals>().kills >= 1,
+            "Eliminating guard must increment kill count"
+        );
     }
 }

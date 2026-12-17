@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { VehicleStyle } from './gameConfig';
 import {
   createAsphaltTexture,
   createFacadeTexture,
@@ -37,9 +38,34 @@ export interface TrafficCar {
   baseSpeed: number;
   stunTimer: number;
   isPolice: boolean;
+  style: VehicleStyle;
   playerDriven: boolean;
   yaw: number;
   forwardSpeed: number;
+}
+
+export interface NpcCitizen {
+  group: THREE.Group;
+  position: THREE.Vector3;
+  home: THREE.Vector3;
+  hostile: boolean;
+  health: number;
+  maxHealth: number;
+  axis: 'x' | 'z';
+  dir: 1 | -1;
+  speed: number;
+  walkPhase: number;
+  fireCooldown: number;
+  panicTimer: number;
+  respawnTimer: number;
+}
+
+export interface SupplyPickup {
+  group: THREE.Group;
+  position: THREE.Vector3;
+  isMedkit: boolean;
+  phase: number;
+  respawnTimer: number;
 }
 
 export interface HelicopterVehicle {
@@ -88,6 +114,8 @@ export interface CityWorld {
   helicopters: HelicopterVehicle[];
   tanks: TankVehicle[];
   cores: EnergyCore[];
+  npcs: NpcCitizen[];
+  pickups: SupplyPickup[];
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -518,73 +546,119 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     taillightMat
   );
 
-  const lanes: Array<{ axis: 'x' | 'z'; offset: number; dir: 1 | -1; start: number; parked?: boolean }> = [
-    { axis: 'z', offset: 5.0, dir: 1, start: 14, parked: true }, // Parked sports car right near spawn!
-    { axis: 'z', offset: -64 + 4.8, dir: 1, start: -150 },
-    { axis: 'z', offset: -64 - 4.8, dir: -1, start: 135 },
-    { axis: 'z', offset: 64 + 4.8, dir: 1, start: -70 },
-    { axis: 'z', offset: 64 - 4.8, dir: -1, start: 155 },
-    { axis: 'x', offset: -64 + 4.8, dir: 1, start: -120 },
-    { axis: 'x', offset: -64 - 4.8, dir: -1, start: 110 },
-    { axis: 'x', offset: 64 + 4.8, dir: 1, start: -40 },
-    { axis: 'x', offset: 64 - 4.8, dir: -1, start: 90 },
-    { axis: 'z', offset: 128 - 4.8, dir: -1, start: 60 },
-    { axis: 'z', offset: -128 + 4.8, dir: 1, start: -80 },
-    { axis: 'x', offset: -128 + 4.8, dir: 1, start: -50 },
-    { axis: 'x', offset: 128 - 4.8, dir: -1, start: 70 },
-    { axis: 'z', offset: 192 - 4.8, dir: -1, start: 30 },
+  const lanes: Array<{
+    axis: 'x' | 'z';
+    offset: number;
+    dir: 1 | -1;
+    start: number;
+    parked?: boolean;
+    style?: VehicleStyle;
+  }> = [
+    { axis: 'z', offset: 5.2, dir: 1, start: 14, parked: true, style: 'supercar' },
+    { axis: 'z', offset: -6.8, dir: 1, start: 13, parked: true, style: 'bike' },
+    { axis: 'z', offset: -64 + 4.8, dir: 1, start: -150, style: 'police' },
+    { axis: 'z', offset: -64 - 4.8, dir: -1, start: 135, style: 'sedan' },
+    { axis: 'z', offset: 64 + 4.8, dir: 1, start: -70, style: 'supercar' },
+    { axis: 'z', offset: 64 - 4.8, dir: -1, start: 155, style: 'police' },
+    { axis: 'x', offset: -64 + 4.8, dir: 1, start: -120, style: 'sedan' },
+    { axis: 'x', offset: -64 - 4.8, dir: -1, start: 110, style: 'bike' },
+    { axis: 'x', offset: 64 + 4.8, dir: 1, start: -40, style: 'police' },
+    { axis: 'x', offset: 64 - 4.8, dir: -1, start: 90, style: 'sedan' },
+    { axis: 'z', offset: 128 - 4.8, dir: -1, start: 60, style: 'supercar' },
+    { axis: 'z', offset: -128 + 4.8, dir: 1, start: -80, style: 'police' },
+    { axis: 'x', offset: -128 + 4.8, dir: 1, start: -50, style: 'sedan' },
+    { axis: 'x', offset: 128 - 4.8, dir: -1, start: 70, style: 'bike' },
   ];
 
+  const spoilerGeo = new THREE.BoxGeometry(2.15, 0.14, 0.45);
+  const bikeBodyGeo = new THREE.BoxGeometry(0.68, 0.62, 2.35);
+  const bikeWheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.24, 12);
+  bikeWheelGeo.rotateZ(Math.PI / 2);
+  const bikeShieldGeo = new THREE.BoxGeometry(0.55, 0.42, 0.55);
+  disposables.push(spoilerGeo, bikeBodyGeo, bikeWheelGeo, bikeShieldGeo);
+
   lanes.forEach((lane, idx) => {
-    const isPolice = idx === 2 || idx === 5 || idx === 8 || idx === 11;
+    const style: VehicleStyle = lane.style ?? 'sedan';
+    const isPolice = style === 'police';
     const carGroup = new THREE.Group();
+    const paintHex =
+      style === 'supercar'
+        ? idx === 0
+          ? 0xef4444
+          : 0xf59e0b
+        : style === 'bike'
+          ? 0x06b6d4
+          : isPolice
+            ? 0x0f172a
+            : carColors[idx % carColors.length];
     const paintMat = new THREE.MeshStandardMaterial({
-      color: idx === 0 ? 0xf59e0b : isPolice ? 0x0f172a : carColors[idx % carColors.length],
-      roughness: 0.25,
-      metalness: 0.72,
+      color: paintHex,
+      roughness: style === 'supercar' || style === 'bike' ? 0.18 : 0.28,
+      metalness: 0.78,
     });
     disposables.push(paintMat);
 
-    const chassis = new THREE.Mesh(chassisGeo, paintMat);
-    chassis.position.y = 0.68;
-    chassis.castShadow = !isSoftwareGl;
-    carGroup.add(chassis);
+    if (style === 'bike') {
+      const frame = new THREE.Mesh(bikeBodyGeo, paintMat);
+      frame.position.set(0, 0.66, 0);
+      frame.castShadow = !isSoftwareGl;
+      const shield = new THREE.Mesh(bikeShieldGeo, glassMat);
+      shield.position.set(0, 1.02, 0.58);
+      const wF = new THREE.Mesh(bikeWheelGeo, wheelMat);
+      wF.position.set(0, 0.36, 0.92);
+      const wR = new THREE.Mesh(bikeWheelGeo, wheelMat);
+      wR.position.set(0, 0.36, -0.92);
+      carGroup.add(frame, shield, wF, wR);
+    } else {
+      const chassis = new THREE.Mesh(chassisGeo, paintMat);
+      chassis.position.y = style === 'supercar' ? 0.56 : 0.68;
+      if (style === 'supercar') chassis.scale.set(1.06, 0.78, 1.06);
+      chassis.castShadow = !isSoftwareGl;
+      carGroup.add(chassis);
 
-    const cabin = new THREE.Mesh(cabinGeo, isPolice ? policeRoofMat : glassMat);
-    cabin.position.set(0, 1.32, -0.15);
-    carGroup.add(cabin);
+      const cabin = new THREE.Mesh(cabinGeo, isPolice ? policeRoofMat : glassMat);
+      cabin.position.set(0, style === 'supercar' ? 1.06 : 1.32, -0.15);
+      if (style === 'supercar') cabin.scale.set(0.95, 0.78, 0.92);
+      carGroup.add(cabin);
 
-    if (isPolice) {
-      const barRed = new THREE.Mesh(sirenGeo, sirenRedMat);
-      barRed.position.set(-0.34, 1.72, -0.15);
-      const barBlue = new THREE.Mesh(sirenGeo, sirenBlueMat);
-      barBlue.position.set(0.34, 1.72, -0.15);
-      carGroup.add(barRed, barBlue);
+      if (style === 'supercar') {
+        const spoiler = new THREE.Mesh(spoilerGeo, wheelMat);
+        spoiler.position.set(0, 1.08, -2.12);
+        carGroup.add(spoiler);
+      }
+
+      if (isPolice) {
+        const barRed = new THREE.Mesh(sirenGeo, sirenRedMat);
+        barRed.position.set(-0.34, 1.72, -0.15);
+        const barBlue = new THREE.Mesh(sirenGeo, sirenBlueMat);
+        barBlue.position.set(0.34, 1.72, -0.15);
+        carGroup.add(barRed, barBlue);
+      }
+
+      const wheelOffsets: Array<[number, number]> = [
+        [-1.05, 1.35],
+        [1.05, 1.35],
+        [-1.05, -1.35],
+        [1.05, -1.35],
+      ];
+      for (const [wx, wz] of wheelOffsets) {
+        const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+        wheel.position.set(wx, 0.4, wz);
+        carGroup.add(wheel);
+      }
+
+      const hlGeo = new THREE.BoxGeometry(0.4, 0.2, 0.1);
+      disposables.push(hlGeo);
+      const hlL = new THREE.Mesh(hlGeo, headlightMat);
+      hlL.position.set(-0.68, 0.72, 2.2);
+      const hlR = new THREE.Mesh(hlGeo, headlightMat);
+      hlR.position.set(0.68, 0.72, 2.2);
+      const tlL = new THREE.Mesh(hlGeo, taillightMat);
+      tlL.position.set(-0.68, 0.72, -2.2);
+      const tlR = new THREE.Mesh(hlGeo, taillightMat);
+      tlR.position.set(0.68, 0.72, -2.2);
+      carGroup.add(hlL, hlR, tlL, tlR);
     }
-
-    const wheelOffsets: Array<[number, number]> = [
-      [-1.05, 1.35],
-      [1.05, 1.35],
-      [-1.05, -1.35],
-      [1.05, -1.35],
-    ];
-    for (const [wx, wz] of wheelOffsets) {
-      const wheel = new THREE.Mesh(wheelGeo, wheelMat);
-      wheel.position.set(wx, 0.4, wz);
-      carGroup.add(wheel);
-    }
-
-    const hlGeo = new THREE.BoxGeometry(0.4, 0.2, 0.1);
-    disposables.push(hlGeo);
-    const hlL = new THREE.Mesh(hlGeo, headlightMat);
-    hlL.position.set(-0.68, 0.72, 2.2);
-    const hlR = new THREE.Mesh(hlGeo, headlightMat);
-    hlR.position.set(0.68, 0.72, 2.2);
-    const tlL = new THREE.Mesh(hlGeo, taillightMat);
-    tlL.position.set(-0.68, 0.72, -2.2);
-    const tlR = new THREE.Mesh(hlGeo, taillightMat);
-    tlR.position.set(0.68, 0.72, -2.2);
-    carGroup.add(hlL, hlR, tlL, tlR);
 
     const pos =
       lane.axis === 'z'
@@ -611,12 +685,136 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       axis: lane.axis,
       dir: lane.dir,
       laneCoord: lane.offset,
-      baseSpeed: lane.parked ? 0 : isPolice ? 17 + (idx % 2) * 2 : 13 + (idx % 3) * 2.5,
+      baseSpeed: lane.parked
+        ? 0
+        : style === 'supercar'
+          ? 20
+          : style === 'bike'
+            ? 18
+            : isPolice
+              ? 17
+              : 13 + (idx % 3) * 2.2,
       stunTimer: 0,
       isPolice,
+      style,
       playerDriven: false,
       yaw: initialYaw,
       forwardSpeed: 0,
+    });
+  });
+
+  // Strolling Citizens (10) & Armed Hostile Syndicate Guards (6)
+  const npcs: NpcCitizen[] = [];
+  const npcHeadGeo = new THREE.SphereGeometry(0.18, 10, 8);
+  const npcTorsoGeo = new THREE.BoxGeometry(0.46, 0.62, 0.28);
+  const npcLegGeo = new THREE.BoxGeometry(0.16, 0.66, 0.18);
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b798, roughness: 0.7 });
+  const hostileSuitMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.5, metalness: 0.35 });
+  const hostileVisorMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: 0xef4444,
+    emissiveIntensity: 1.8,
+  });
+  const citizenColors = [0x38bdf8, 0xa855f7, 0x10b981, 0xf59e0b, 0xec4899, 0x6366f1];
+  const citizenMats = citizenColors.map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.65 })
+  );
+  disposables.push(npcHeadGeo, npcTorsoGeo, npcLegGeo, skinMat, hostileSuitMat, hostileVisorMat, ...citizenMats);
+
+  const npcSpawns: Array<{ x: number; z: number; hostile: boolean; axis: 'x' | 'z'; dir: 1 | -1 }> = [
+    { x: -12, z: -18, hostile: false, axis: 'z', dir: 1 },
+    { x: 14, z: -22, hostile: false, axis: 'z', dir: -1 },
+    { x: -18, z: 16, hostile: false, axis: 'x', dir: 1 },
+    { x: 22, z: 12, hostile: false, axis: 'x', dir: -1 },
+    { x: -50, z: -14, hostile: false, axis: 'z', dir: 1 },
+    { x: 52, z: -48, hostile: false, axis: 'x', dir: 1 },
+    { x: -46, z: 48, hostile: false, axis: 'x', dir: -1 },
+    { x: 14, z: 54, hostile: false, axis: 'z', dir: 1 },
+    { x: -14, z: -58, hostile: false, axis: 'z', dir: -1 },
+    { x: 54, z: 18, hostile: false, axis: 'z', dir: 1 },
+    // 6 Hostile Syndicate Guards
+    { x: 34, z: 26, hostile: true, axis: 'x', dir: 1 },
+    { x: 40, z: 32, hostile: true, axis: 'z', dir: -1 },
+    { x: -34, z: 30, hostile: true, axis: 'x', dir: -1 },
+    { x: -38, z: 24, hostile: true, axis: 'z', dir: 1 },
+    { x: 12, z: -46, hostile: true, axis: 'x', dir: 1 },
+    { x: -24, z: -42, hostile: true, axis: 'z', dir: -1 },
+  ];
+
+  npcSpawns.forEach((sp, i) => {
+    const group = new THREE.Group();
+    const torsoMat = sp.hostile ? hostileSuitMat : citizenMats[i % citizenMats.length];
+    const head = new THREE.Mesh(npcHeadGeo, sp.hostile ? hostileSuitMat : skinMat);
+    head.position.set(0, 1.56, 0);
+    const torso = new THREE.Mesh(npcTorsoGeo, torsoMat);
+    torso.position.set(0, 1.06, 0);
+    const legL = new THREE.Mesh(npcLegGeo, wheelMat);
+    legL.position.set(-0.12, 0.36, 0);
+    const legR = new THREE.Mesh(npcLegGeo, wheelMat);
+    legR.position.set(0.12, 0.36, 0);
+    group.add(head, torso, legL, legR);
+    if (sp.hostile) {
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.14), hostileVisorMat);
+      visor.position.set(0, 1.58, 0.14);
+      group.add(visor);
+    }
+    const home = new THREE.Vector3(sp.x, 0.04, sp.z);
+    group.position.copy(home);
+    root.add(group);
+
+    npcs.push({
+      group,
+      position: home.clone(),
+      home,
+      hostile: sp.hostile,
+      health: sp.hostile ? 80 : 40,
+      maxHealth: sp.hostile ? 80 : 40,
+      axis: sp.axis,
+      dir: sp.dir,
+      speed: sp.hostile ? 2.4 : 2.1,
+      walkPhase: i * 1.1,
+      fireCooldown: 1.2 + (i % 3) * 0.4,
+      panicTimer: 0,
+      respawnTimer: 0,
+    });
+  });
+
+  // 6 Floating Medkit & Armor Supply Pickups
+  const pickups: SupplyPickup[] = [];
+  const pickupGeo = new THREE.BoxGeometry(0.85, 0.58, 0.58);
+  const medMat = new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    emissive: 0x059669,
+    emissiveIntensity: 1.4,
+  });
+  const armMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0284c7,
+    emissiveIntensity: 1.4,
+  });
+  disposables.push(pickupGeo, medMat, armMat);
+
+  const pickupSpawns: Array<[number, number, boolean]> = [
+    [-16, -12, true],
+    [18, -16, false],
+    [28, 36, true],
+    [-32, 34, false],
+    [0, -68, true],
+    [0, 68, false],
+  ];
+  pickupSpawns.forEach(([px, pz, isMedkit], idx) => {
+    const g = new THREE.Group();
+    const box = new THREE.Mesh(pickupGeo, isMedkit ? medMat : armMat);
+    g.add(box);
+    const pos = new THREE.Vector3(px, 1.15, pz);
+    g.position.copy(pos);
+    root.add(g);
+    pickups.push({
+      group: g,
+      position: pos,
+      isMedkit,
+      phase: idx * 0.9,
+      respawnTimer: 0,
     });
   });
 
@@ -628,6 +826,8 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     helicopters,
     tanks,
     cores,
+    npcs,
+    pickups,
     disposables,
   };
 }

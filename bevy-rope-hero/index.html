@@ -1,13 +1,33 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>Apex Rope Hero — Bevy 0.20 + Avian3D Mobile</title>
+    <title>ROPIUM — Open-World Sandbox</title>
     <style>
+      :root {
+        --bg: #eef4f7;
+        --panel: rgba(255, 255, 255, 0.92);
+        --border: rgba(15, 118, 110, 0.28);
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #0f766e;
+        --glow: rgba(15, 118, 110, 0.14);
+        --grid: rgba(15, 118, 110, 0.08);
+      }
+      html.dark {
+        --bg: #04090d;
+        --panel: rgba(8, 18, 26, 0.92);
+        --border: rgba(16, 185, 129, 0.35);
+        --text: #e2fbe8;
+        --muted: #7da698;
+        --accent: #10b981;
+        --glow: rgba(16, 185, 129, 0.22);
+        --grid: rgba(16, 185, 129, 0.07);
+      }
       html,
       body {
         margin: 0;
@@ -15,11 +35,12 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background: #060a14;
+        background: var(--bg);
+        color: var(--text);
         touch-action: none;
         user-select: none;
         -webkit-user-select: none;
-        font-family: system-ui, -apple-system, sans-serif;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       }
       #bevy-canvas {
         width: 100%;
@@ -35,19 +56,59 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        background: radial-gradient(circle at 50% 35%, #16233d 0%, #060a14 75%);
-        color: #f8fafc;
+        background-color: var(--bg);
+        background-image:
+          linear-gradient(var(--grid) 1px, transparent 1px),
+          linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+        background-size: 28px 28px;
         z-index: 10;
         transition: opacity 0.35s ease;
+        padding: 24px;
       }
       #loading-screen.hidden {
         opacity: 0;
         pointer-events: none;
       }
+      .terminal-box {
+        width: min(420px, 92vw);
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 24px;
+        box-shadow: 0 24px 64px var(--glow);
+      }
+      .brand-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 14px;
+      }
+      .brand {
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: 0.22em;
+        color: var(--accent);
+      }
+      .theme-btn {
+        background: transparent;
+        border: 1px solid var(--border);
+        color: var(--text);
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 11px;
+        font-family: inherit;
+        cursor: pointer;
+      }
+      .status-line {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 6px;
+        line-height: 1.5;
+      }
       .loader-bar {
-        width: 220px;
-        height: 4px;
-        background: rgba(255, 255, 255, 0.12);
+        width: 100%;
+        height: 6px;
+        background: rgba(128, 128, 128, 0.18);
         border-radius: 999px;
         overflow: hidden;
         margin-top: 16px;
@@ -55,30 +116,36 @@
       .loader-fill {
         width: 45%;
         height: 100%;
-        background: #f59e0b;
-        animation: slide 1.2s ease-in-out infinite;
+        background: var(--accent);
+        animation: slide 1.1s ease-in-out infinite;
       }
       @keyframes slide {
         0% { transform: translateX(-100%); }
-        100% { transform: translateX(300%); }
+        100% { transform: translateX(260%); }
       }
     </style>
   </head>
   <body>
     <div id="loading-screen">
-      <div style="font-size: 20px; font-weight: 700; letter-spacing: 0.04em;">
-        APEX ROPE HERO
+      <div class="terminal-box">
+        <div class="brand-row">
+          <div class="brand">ROPIUM</div>
+          <button id="theme-toggle" class="theme-btn" type="button">Light Mode</button>
+        </div>
+        <div class="status-line">Mounting city grid, traffic physics, weapons, and audio...</div>
+        <div class="loader-bar"><div class="loader-fill"></div></div>
       </div>
-      <div style="font-size: 13px; color: #94a3b8; margin-top: 6px;">
-        Loading Bevy 0.20 + Avian3D WebAssembly
-      </div>
-      <div class="loader-bar"><div class="loader-fill"></div></div>
     </div>
     <canvas id="bevy-canvas" tabindex="0"></canvas>
     <script type="module">
       import init from './pkg/apex_rope_hero.js';
       const loader = document.getElementById('loading-screen');
       const canvas = document.getElementById('bevy-canvas');
+      const themeBtn = document.getElementById('theme-toggle');
+      themeBtn.addEventListener('click', () => {
+        const isDark = document.documentElement.classList.toggle('dark');
+        themeBtn.textContent = isDark ? 'Light Mode' : 'Dark Mode';
+      });
       window.__ROPE_HERO_ERRORS__ = [];
       window.addEventListener('error', (e) => {
         window.__ROPE_HERO_ERRORS__.push(String(e.message || e.error || e));
@@ -89,7 +156,18 @@
           window.__ROPE_HERO_ERRORS__.push(msg);
         }
       });
-      canvas.addEventListener('pointerdown', () => canvas.focus(), { passive: true });
+      let askedFullscreen = false;
+      canvas.addEventListener(
+        'pointerdown',
+        () => {
+          canvas.focus();
+          if (!askedFullscreen && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+            askedFullscreen = true;
+            document.documentElement.requestFullscreen().catch(() => {});
+          }
+        },
+        { passive: true }
+      );
       init()
         .then(() => {
           canvas.dataset.ready = 'true';

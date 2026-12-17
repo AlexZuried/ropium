@@ -5,9 +5,23 @@ import {
   type DynamicPropBody,
   type EnergyCore,
   type HelicopterVehicle,
+  type NpcCitizen,
+  type SupplyPickup,
   type TankVehicle,
   type TrafficCar,
 } from './city';
+import {
+  getCharacterProfile,
+  getStorylineSpec,
+  STORYLINES,
+  WEAPON_ORDER,
+  WEAPONS,
+  type CharacterId,
+  type DrivingMode,
+  type StorylineId,
+  type VehicleStyle,
+  type WeaponId,
+} from './gameConfig';
 
 export type VehicleType = 'car' | 'helicopter' | 'tank';
 
@@ -15,12 +29,20 @@ export interface ActiveVehicleRef {
   type: VehicleType;
   index: number;
   label: string;
+  style?: VehicleStyle;
 }
 
 export interface TankShell {
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   life: number;
+}
+
+export interface BulletTracer {
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  color: number;
+  timer: number;
 }
 
 export interface InputControls {
@@ -35,6 +57,15 @@ export interface InputControls {
   vehicleToggleQueued: boolean;
   ascendHeld: boolean;
   descendHeld: boolean;
+  steerLeftHeld: boolean;
+  steerRightHeld: boolean;
+  gasHeld: boolean;
+  brakeHeld: boolean;
+  fireHeld: boolean;
+  aimHeld: boolean;
+  weaponSwitchQueued: boolean;
+  reloadQueued: boolean;
+  hornQueued: boolean;
 }
 
 export interface HeroPhysicsState {
@@ -60,10 +91,40 @@ export interface HeroPhysicsState {
   justSwingReleased: boolean;
   justPickedCore: boolean;
   justFiredCannon: boolean;
+  justFiredGun: WeaponId | null;
+  justHitTarget: boolean;
+  justReloaded: boolean;
+  justHonked: boolean;
+  justCompletedMission: boolean;
   activeVehicle: ActiveVehicleRef | null;
   nearbyVehicle: ActiveVehicleRef | null;
   shells: TankShell[];
   waypoint: { x: number; z: number } | null;
+  // ROPIUM RPG / Combat / Storyline state
+  characterId: CharacterId;
+  health: number;
+  maxHealth: number;
+  armor: number;
+  maxArmor: number;
+  cash: number;
+  wantedStars: number;
+  wantedHeat: number;
+  kills: number;
+  damageFlash: number;
+  wastedTimer: number;
+  activeWeapon: WeaponId;
+  ammo: Record<WeaponId, number>;
+  fireCooldown: number;
+  reloadTimer: number;
+  aimActive: boolean;
+  hitMarkerTimer: number;
+  tracers: BulletTracer[];
+  storylineId: StorylineId;
+  missionStage: number;
+  killsAtStageStart: number;
+  coresAtStageStart: number;
+  bannerText: string;
+  bannerTimer: number;
 }
 
 const GRAVITY = 24.0;
@@ -322,15 +383,52 @@ function findNearestVehicle(
     const d2 = heroPos.distanceToSquared(cars[i].position);
     if (d2 < bestDistSq) {
       bestDistSq = d2;
+      const st = cars[i].style;
+      const label =
+        st === 'supercar'
+          ? 'Supercar'
+          : st === 'bike'
+            ? 'Street Bike'
+            : st === 'police'
+              ? 'Police Car'
+              : 'Sedan';
       best = {
         type: 'car',
         index: i,
-        label: cars[i].isPolice ? 'Drive Police' : 'Drive Car',
+        label,
+        style: st,
       };
     }
   }
 
   return best;
+}
+
+function applyPlayerDamage(state: HeroPhysicsState, amount: number) {
+  if (amount <= 0 || state.health <= 0 || state.wastedTimer > 0) return;
+  state.damageFlash = 0.35;
+  const absorb = Math.min(state.armor, amount * 0.65);
+  state.armor = Math.max(0, state.armor - absorb);
+  state.health = Math.max(0, state.health - (amount - absorb));
+  if (state.health <= 0) {
+    state.wastedTimer = 2.6;
+  }
+}
+
+function addWantedHeat(state: HeroPhysicsState, heat: number) {
+  state.wantedHeat = THREE.MathUtils.clamp(state.wantedHeat + heat, 0, 100);
+  state.wantedStars =
+    state.wantedHeat >= 90
+      ? 5
+      : state.wantedHeat >= 72
+        ? 4
+        : state.wantedHeat >= 52
+          ? 3
+          : state.wantedHeat >= 32
+            ? 2
+            : state.wantedHeat >= 15
+              ? 1
+              : 0;
 }
 
 export function stepSimulation(
@@ -344,6 +442,9 @@ export function stepSimulation(
   helicopters: HelicopterVehicle[],
   tanks: TankVehicle[],
   cores: EnergyCore[],
+  npcs: NpcCitizen[],
+  pickups: SupplyPickup[],
+  drivingMode: DrivingMode,
   dt: number
 ) {
   state.justLatched = false;
@@ -351,7 +452,87 @@ export function stepSimulation(
   state.justSwingReleased = false;
   state.justPickedCore = false;
   state.justFiredCannon = false;
+  state.justFiredGun = null;
+  state.justHitTarget = false;
+  state.justReloaded = false;
+  state.justHonked = false;
+  state.justCompletedMission = false;
   state.shockwaveJustTriggered = null;
+
+  if (state.damageFlash > 0) state.damageFlash = Math.max(0, state.damageFlash - dt);
+  if (state.hitMarkerTimer > 0) state.hitMarkerTimer = Math.max(0, state.hitMarkerTimer - dt);
+  if (state.bannerTimer > 0) state.bannerTimer = Math.max(0, state.bannerTimer - dt);
+  if (state.fireCooldown > 0) state.fireCooldown = Math.max(0, state.fireCooldown - dt);
+
+  for (let i = state.tracers.length - 1; i >= 0; i--) {
+    state.tracers[i].timer -= dt;
+    if (state.tracers[i].timer <= 0) state.tracers.splice(i, 1);
+  }
+
+  // Slow wanted heat cooldown
+  if (state.wantedHeat > 0) {
+    state.wantedHeat = Math.max(0, state.wantedHeat - dt * 1.15);
+    addWantedHeat(state, 0);
+  }
+
+  // WASTED recovery respawn
+  if (state.wastedTimer > 0) {
+    state.wastedTimer = Math.max(0, state.wastedTimer - dt);
+    if (state.activeVehicle) {
+      if (state.activeVehicle.type === 'car') {
+        cars[state.activeVehicle.index].playerDriven = false;
+      } else if (state.activeVehicle.type === 'helicopter') {
+        helicopters[state.activeVehicle.index].playerDriven = false;
+      } else if (state.activeVehicle.type === 'tank') {
+        tanks[state.activeVehicle.index].playerDriven = false;
+      }
+      state.activeVehicle = null;
+    }
+    if (state.wastedTimer <= 0) {
+      const profile = getCharacterProfile(state.characterId);
+      state.maxHealth = profile.maxHealth;
+      state.maxArmor = profile.maxArmor;
+      state.health = profile.maxHealth;
+      state.armor = profile.maxArmor * 0.5;
+      state.wantedHeat = 0;
+      state.wantedStars = 0;
+      state.position.set(0, 0.28, 0);
+      state.velocity.set(0, 0, 0);
+      state.ropeActive = false;
+      state.ammo.pistol = WEAPONS.pistol.magSize;
+      state.ammo.smg = WEAPONS.smg.magSize;
+      state.ammo.shotgun = WEAPONS.shotgun.magSize;
+      state.ammo.railgun = WEAPONS.railgun.magSize;
+    }
+    return;
+  }
+
+  const charProfile = getCharacterProfile(state.characterId);
+
+  // Weapon switching & reload handling
+  if (input.weaponSwitchQueued) {
+    input.weaponSwitchQueued = false;
+    const idx = WEAPON_ORDER.indexOf(state.activeWeapon);
+    state.activeWeapon = WEAPON_ORDER[(idx + 1) % WEAPON_ORDER.length];
+    state.reloadTimer = 0;
+    state.justReloaded = true;
+  }
+
+  if (state.reloadTimer > 0) {
+    state.reloadTimer = Math.max(0, state.reloadTimer - dt);
+    if (state.reloadTimer === 0) {
+      state.ammo[state.activeWeapon] = WEAPONS[state.activeWeapon].magSize;
+    }
+  }
+
+  if (input.reloadQueued) {
+    input.reloadQueued = false;
+    const spec = WEAPONS[state.activeWeapon];
+    if (spec.isGun && state.reloadTimer <= 0 && state.ammo[state.activeWeapon] < spec.magSize) {
+      state.reloadTimer = 0.95;
+      state.justReloaded = true;
+    }
+  }
 
   if (state.ropeShotFlashTimer > 0) {
     state.ropeShotFlashTimer = Math.max(0, state.ropeShotFlashTimer - dt);
@@ -429,29 +610,73 @@ export function stepSimulation(
 
     if (state.activeVehicle.type === 'car') {
       const car = cars[state.activeVehicle.index];
-      const maxSpd = input.reelHeld ? 42.0 : 28.0;
-      const accel = input.moveY * (input.reelHeld ? 44.0 : 28.0);
-      if (Math.abs(input.moveY) > 0.05) {
+      if (input.hornQueued) {
+        input.hornQueued = false;
+        state.justHonked = true;
+      }
+
+      const paddleSteer =
+        (input.steerRightHeld ? 1 : 0) - (input.steerLeftHeld ? 1 : 0);
+      const steerInput = Math.abs(paddleSteer) > 0.01 ? paddleSteer : input.moveX;
+
+      let throttleInput = input.moveY;
+      let braking = false;
+      if (input.gasHeld || input.brakeHeld) {
+        if (input.brakeHeld && car.forwardSpeed > 2.2) {
+          throttleInput = 0;
+          braking = true;
+        } else if (input.brakeHeld) {
+          throttleInput = -0.6;
+        } else {
+          throttleInput = 1.0;
+        }
+      } else if (drivingMode === 'joystick' && input.ropeHeld) {
+        braking = true;
+      }
+
+      const baseSpd =
+        car.style === 'supercar'
+          ? 38
+          : car.style === 'bike'
+            ? 35
+            : car.style === 'police'
+              ? 33
+              : 29;
+      const turboSpd =
+        car.style === 'supercar'
+          ? 56
+          : car.style === 'bike'
+            ? 50
+            : car.style === 'police'
+              ? 47
+              : 43;
+      const turnRate =
+        car.style === 'bike' ? 2.95 : car.style === 'supercar' ? 2.45 : 2.25;
+
+      const maxSpd = (input.reelHeld ? turboSpd : baseSpd) * charProfile.vehicleMult;
+      const accel = throttleInput * (input.reelHeld ? 48.0 : 32.0);
+      if (braking) {
+        car.forwardSpeed *= Math.max(0, 1 - 11.0 * dt);
+      } else if (Math.abs(throttleInput) > 0.05) {
         car.forwardSpeed = THREE.MathUtils.clamp(
           car.forwardSpeed + accel * dt,
-          -14.0,
+          -15.0,
           maxSpd
         );
       } else {
-        car.forwardSpeed *= Math.max(0, 1 - 3.6 * dt);
+        car.forwardSpeed *= Math.max(0, 1 - 2.6 * dt);
       }
 
-      if (input.ropeHeld) {
-        car.forwardSpeed *= Math.max(0, 1 - 11.0 * dt);
-      }
       if (input.jumpQueued) {
         input.jumpQueued = false;
-        car.forwardSpeed *= 0.35; // Handbrake
+        car.forwardSpeed *= 0.35;
       }
 
-      const steerFactor = Math.min(1, Math.abs(car.forwardSpeed) / 6.0);
+      const steerFactor = THREE.MathUtils.clamp(Math.abs(car.forwardSpeed) / 5.5, 0.35, 1.0);
       const steerDir = car.forwardSpeed >= -0.2 ? 1 : -1;
-      car.yaw -= input.moveX * 2.4 * steerFactor * steerDir * dt;
+      if (Math.abs(car.forwardSpeed) > 0.3 || Math.abs(throttleInput) > 0.05) {
+        car.yaw -= steerInput * turnRate * steerFactor * steerDir * dt;
+      }
 
       const fx = Math.sin(car.yaw);
       const fz = Math.cos(car.yaw);
@@ -597,9 +822,12 @@ export function stepSimulation(
     } else if (state.activeVehicle.type === 'tank') {
       const tank = tanks[state.activeVehicle.index];
       const maxSpd = input.reelHeld ? 21.0 : 14.5;
-      if (Math.abs(input.moveY) > 0.05) {
+      const tThrottle = input.gasHeld ? 1.0 : input.brakeHeld ? -0.65 : input.moveY;
+      const tPaddle = (input.steerRightHeld ? 1 : 0) - (input.steerLeftHeld ? 1 : 0);
+      const tSteer = Math.abs(tPaddle) > 0.01 ? tPaddle : input.moveX;
+      if (Math.abs(tThrottle) > 0.05) {
         tank.forwardSpeed = THREE.MathUtils.clamp(
-          tank.forwardSpeed + input.moveY * 22.0 * dt,
+          tank.forwardSpeed + tThrottle * 22.0 * dt,
           -9.0,
           maxSpd
         );
@@ -607,7 +835,7 @@ export function stepSimulation(
         tank.forwardSpeed *= Math.max(0, 1 - 5.0 * dt);
       }
 
-      tank.yaw -= input.moveX * 1.65 * dt;
+      tank.yaw -= tSteer * 1.65 * dt;
       const fx = Math.sin(tank.yaw);
       const fz = Math.cos(tank.yaw);
       tank.velocity.set(fx * tank.forwardSpeed, 0, fz * tank.forwardSpeed);
@@ -673,7 +901,181 @@ export function stepSimulation(
       state.groundY = 0.24;
     }
   } else {
-    // BRANCH B: Hero is ON FOOT (Rope Swinging + Parkour + Slam)
+    // BRANCH B: Hero is ON FOOT (Guns + Aiming + Rope Swinging + Parkour + Slam)
+    const spec = WEAPONS[state.activeWeapon];
+    state.aimActive = spec.isGun && input.aimHeld;
+
+    // On-foot gunfire with raycast against buildings, NPCs, cars, and dynamic props
+    if (
+      spec.isGun &&
+      input.fireHeld &&
+      state.fireCooldown <= 0 &&
+      state.reloadTimer <= 0
+    ) {
+      if (state.ammo[state.activeWeapon] <= 0) {
+        state.reloadTimer = 0.95;
+        state.justReloaded = true;
+      } else {
+        state.ammo[state.activeWeapon] -= 1;
+        state.fireCooldown = spec.fireInterval;
+        state.justFiredGun = state.activeWeapon;
+
+        // Turn hero to face aim direction when shooting
+        state.yaw = camYaw + Math.PI;
+
+        const cp = Math.cos(camPitch);
+        const baseFwd = new THREE.Vector3(
+          -Math.sin(camYaw) * cp,
+          Math.sin(camPitch),
+          -Math.cos(camYaw) * cp
+        ).normalize();
+        const camRight = new THREE.Vector3(Math.cos(camYaw), 0, -Math.sin(camYaw));
+        const camUp = new THREE.Vector3().crossVectors(camRight, baseFwd).normalize();
+
+        const muzzle = new THREE.Vector3(
+          state.position.x + camRight.x * 0.38 + baseFwd.x * 0.5,
+          state.position.y + 1.42,
+          state.position.z + camRight.z * 0.38 + baseFwd.z * 0.5
+        );
+        const spreadScale = state.aimActive ? 0.42 : 1.0;
+
+        let hitSomething = false;
+        for (let p = 0; p < spec.pellets; p++) {
+          const sx = (Math.random() - 0.5) * 2 * spec.spread * spreadScale;
+          const sy = (Math.random() - 0.5) * 2 * spec.spread * spreadScale;
+          const rayDir = baseFwd
+            .clone()
+            .addScaledVector(camRight, sx)
+            .addScaledVector(camUp, sy)
+            .normalize();
+
+          let bestDist =
+            raycastBuildings(muzzle, rayDir, spec.range, colliders, _hitPt, _hitNormal) ??
+            spec.range;
+          let hitNpcIdx = -1;
+          let hitCarIdx = -1;
+          let hitPropIdx = -1;
+
+          // Check NPCs
+          for (let ni = 0; ni < npcs.length; ni++) {
+            const npc = npcs[ni];
+            if (npc.respawnTimer > 0) continue;
+            const cx = npc.position.x - muzzle.x;
+            const cy = npc.position.y + 0.95 - muzzle.y;
+            const cz = npc.position.z - muzzle.z;
+            const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
+            if (proj > 0.5 && proj < bestDist) {
+              const px = cx - rayDir.x * proj;
+              const py = cy - rayDir.y * proj;
+              const pz = cz - rayDir.z * proj;
+              const hitR = state.aimActive ? 0.92 : 1.12;
+              if (px * px + py * py + pz * pz <= hitR * hitR) {
+                bestDist = proj;
+                hitNpcIdx = ni;
+              }
+            }
+          }
+
+          // Check Cars
+          for (let ci = 0; ci < cars.length; ci++) {
+            const c = cars[ci];
+            const cx = c.position.x - muzzle.x;
+            const cy = c.position.y + 0.9 - muzzle.y;
+            const cz = c.position.z - muzzle.z;
+            const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
+            if (proj > 0.8 && proj < bestDist) {
+              const px = cx - rayDir.x * proj;
+              const py = cy - rayDir.y * proj;
+              const pz = cz - rayDir.z * proj;
+              if (px * px + py * py + pz * pz <= 2.3 * 2.3) {
+                bestDist = proj;
+                hitNpcIdx = -1;
+                hitCarIdx = ci;
+              }
+            }
+          }
+
+          // Check Dynamic Props
+          for (let pi = 0; pi < props.length; pi++) {
+            const pr = props[pi];
+            const cx = pr.position.x - muzzle.x;
+            const cy = pr.position.y - muzzle.y;
+            const cz = pr.position.z - muzzle.z;
+            const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
+            if (proj > 0.5 && proj < bestDist) {
+              const px = cx - rayDir.x * proj;
+              const py = cy - rayDir.y * proj;
+              const pz = cz - rayDir.z * proj;
+              if (px * px + py * py + pz * pz <= 1.25 * 1.25) {
+                bestDist = proj;
+                hitNpcIdx = -1;
+                hitCarIdx = -1;
+                hitPropIdx = pi;
+              }
+            }
+          }
+
+          const endPt = muzzle.clone().addScaledVector(rayDir, bestDist);
+          if (state.tracers.length >= 24) state.tracers.shift();
+          state.tracers.push({
+            start: muzzle.clone(),
+            end: endPt,
+            color: spec.tracerColor,
+            timer: state.activeWeapon === 'railgun' ? 0.22 : 0.085,
+          });
+
+          if (hitNpcIdx >= 0) {
+            const npc = npcs[hitNpcIdx];
+            hitSomething = true;
+            npc.health -= spec.damage;
+            npc.panicTimer = 6.0;
+            if (npc.health <= 0) {
+              npc.respawnTimer = 14.0;
+              npc.group.visible = false;
+              state.kills += 1;
+              if (npc.hostile) {
+                state.cash += 150;
+                addWantedHeat(state, 7);
+              } else {
+                addWantedHeat(state, 24);
+              }
+            }
+          } else if (hitCarIdx >= 0) {
+            const c = cars[hitCarIdx];
+            hitSomething = true;
+            const imp =
+              state.activeWeapon === 'railgun'
+                ? 22
+                : state.activeWeapon === 'shotgun'
+                  ? 7.5
+                  : 3.5;
+            c.velocity.addScaledVector(rayDir, imp);
+            c.velocity.y = Math.max(c.velocity.y, imp * 0.25);
+            c.stunTimer = Math.max(c.stunTimer, 1.8);
+            addWantedHeat(state, 4);
+          } else if (hitPropIdx >= 0) {
+            const pr = props[hitPropIdx];
+            hitSomething = true;
+            const imp = state.activeWeapon === 'railgun' ? 28 : 11;
+            pr.velocity.addScaledVector(rayDir, imp);
+            pr.velocity.y = Math.max(pr.velocity.y, 4.5);
+          }
+        }
+
+        if (hitSomething) {
+          state.hitMarkerTimer = 0.18;
+          state.justHitTarget = true;
+        }
+        // Startle nearby citizens
+        for (let ni = 0; ni < npcs.length; ni++) {
+          const npc = npcs[ni];
+          if (!npc.hostile && npc.position.distanceToSquared(state.position) < 30 * 30) {
+            npc.panicTimer = Math.max(npc.panicTimer, 5.0);
+          }
+        }
+      }
+    }
+
     const candidateDist = findGrappleTarget(
       state.position,
       camYaw,
@@ -759,7 +1161,8 @@ export function stepSimulation(
       state.velocity.y -= GRAVITY * h;
 
       if (state.grounded) {
-        const targetSpeed = input.reelHeld ? 25.0 : 15.0;
+        const baseSpd = input.reelHeld ? 25.0 : 15.0;
+        const targetSpeed = baseSpd * charProfile.speedMult * (state.aimActive ? 0.65 : 1.0);
         const targetVx = _moveDir.x * targetSpeed;
         const targetVz = _moveDir.z * targetSpeed;
         const accelRate = _moveDir.lengthSq() > 0.01 ? 14.0 : 10.0;
@@ -1188,8 +1591,154 @@ export function stepSimulation(
       core.collected = true;
       core.mesh.visible = false;
       state.coresCollected += 1;
+      state.cash += 100;
       state.justPickedCore = true;
     }
+  }
+
+  // Update Strolling Citizens & Hostile Syndicate Guards
+  for (let i = 0; i < npcs.length; i++) {
+    const npc = npcs[i];
+    if (npc.respawnTimer > 0) {
+      npc.respawnTimer = Math.max(0, npc.respawnTimer - dt);
+      if (npc.respawnTimer <= 0) {
+        npc.health = npc.maxHealth;
+        npc.position.copy(npc.home);
+        npc.group.position.copy(npc.position);
+        npc.group.visible = true;
+      }
+      continue;
+    }
+
+    if (npc.panicTimer > 0) npc.panicTimer = Math.max(0, npc.panicTimer - dt);
+
+    let dirX = npc.axis === 'x' ? npc.dir : 0;
+    let dirZ = npc.axis === 'z' ? npc.dir : 0;
+    let spd = npc.speed;
+
+    const toHeroX = state.position.x - npc.position.x;
+    const toHeroZ = state.position.z - npc.position.z;
+    const dist = Math.hypot(toHeroX, toHeroZ);
+
+    if (npc.hostile && dist < 36 && state.position.y < 14) {
+      const aimX = dist > 0.1 ? toHeroX / dist : 0;
+      const aimZ = dist > 0.1 ? toHeroZ / dist : 1;
+      npc.group.rotation.y = Math.atan2(aimX, aimZ);
+      if (dist > 14) {
+        dirX = aimX;
+        dirZ = aimZ;
+        spd = 3.8;
+      } else {
+        spd = 0;
+      }
+      npc.fireCooldown -= dt;
+      if (npc.fireCooldown <= 0) {
+        npc.fireCooldown = 1.5;
+        if (state.tracers.length < 24) {
+          state.tracers.push({
+            start: new THREE.Vector3(npc.position.x, npc.position.y + 1.35, npc.position.z),
+            end: new THREE.Vector3(state.position.x, state.position.y + 1.1, state.position.z),
+            color: 0xef4444,
+            timer: 0.14,
+          });
+        }
+        if (dist < 30 && !state.activeVehicle) {
+          applyPlayerDamage(state, 6);
+        }
+      }
+    } else if (!npc.hostile && npc.panicTimer > 0 && dist > 0.2 && dist < 42) {
+      dirX = -toHeroX / dist;
+      dirZ = -toHeroZ / dist;
+      spd = 6.2;
+    }
+
+    if (spd > 0.1) {
+      npc.position.x += dirX * spd * dt;
+      npc.position.z += dirZ * spd * dt;
+      npc.walkPhase += dt * spd * 2.4;
+      npc.group.position.set(
+        npc.position.x,
+        0.04 + Math.abs(Math.sin(npc.walkPhase)) * 0.06,
+        npc.position.z
+      );
+      if (!npc.hostile) {
+        npc.group.rotation.y = Math.atan2(dirX, dirZ);
+      }
+      if (
+        Math.abs(npc.position.x - npc.home.x) > 26 ||
+        Math.abs(npc.position.z - npc.home.z) > 26
+      ) {
+        npc.dir = npc.dir === 1 ? -1 : 1;
+      }
+    }
+  }
+
+  // Medkit & Armor Supply Pickups
+  for (let i = 0; i < pickups.length; i++) {
+    const pk = pickups[i];
+    if (pk.respawnTimer > 0) {
+      pk.respawnTimer = Math.max(0, pk.respawnTimer - dt);
+      if (pk.respawnTimer <= 0) pk.group.visible = true;
+      continue;
+    }
+    pk.phase += dt * 2.4;
+    pk.group.rotation.y = pk.phase;
+    pk.group.position.y = pk.position.y + Math.sin(pk.phase) * 0.22;
+
+    const dx = pk.position.x - state.position.x;
+    const dz = pk.position.z - state.position.z;
+    if (dx * dx + dz * dz < 6.25 && Math.abs(state.position.y - pk.position.y) < 2.5) {
+      const needed = pk.isMedkit
+        ? state.health < state.maxHealth - 0.5
+        : state.armor < state.maxArmor - 0.5;
+      if (needed) {
+        if (pk.isMedkit) state.health = Math.min(state.maxHealth, state.health + 45);
+        else state.armor = Math.min(state.maxArmor, state.armor + 50);
+        pk.respawnTimer = 16;
+        pk.group.visible = false;
+        state.justPickedCore = true;
+      }
+    }
+  }
+
+  // Storyline Mission Progression
+  const story = getStorylineSpec(state.storylineId);
+  const stage = story.stages[Math.min(2, state.missionStage)];
+  const mDist = Math.hypot(
+    state.position.x - stage.target.x,
+    state.position.z - stage.target.z
+  );
+  let completed = false;
+  if (state.storylineId === 'shadow_protocol') {
+    if (state.missionStage === 0) completed = mDist < 9.5;
+    else if (state.missionStage === 1) completed = state.kills >= state.killsAtStageStart + 2;
+    else completed = state.activeVehicle?.type === 'helicopter';
+  } else if (state.storylineId === 'street_king') {
+    if (state.missionStage === 0) completed = state.activeVehicle?.type === 'car';
+    else if (state.missionStage === 1) completed = mDist < 14.0;
+    else completed = state.activeVehicle?.type === 'tank' || mDist < 10.0;
+  } else {
+    if (state.missionStage === 0) completed = state.kills >= state.killsAtStageStart + 1;
+    else if (state.missionStage === 1)
+      completed = state.coresCollected >= state.coresAtStageStart + 3;
+    else completed = mDist < 12.0;
+  }
+
+  if (completed) {
+    state.cash += stage.reward;
+    state.justCompletedMission = true;
+    if (state.missionStage < 2) {
+      state.missionStage += 1;
+      state.bannerText = `MISSION COMPLETE +$${stage.reward}`;
+    } else {
+      const nextIdx = (STORYLINES.findIndex((s) => s.id === state.storylineId) + 1) % STORYLINES.length;
+      state.storylineId = STORYLINES[nextIdx].id;
+      state.missionStage = 0;
+      state.bannerText = `STORY COMPLETE +$${stage.reward}! NEXT: ${STORYLINES[nextIdx].title}`;
+    }
+    state.killsAtStageStart = state.kills;
+    state.coresAtStageStart = state.coresCollected;
+    state.bannerTimer = 3.4;
   }
 }
 

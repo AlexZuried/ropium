@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
@@ -36,4 +37,18 @@
 
 .touch-none-canvas {
   touch-action: none;
+}
+
+.ropium-grid-dark {
+  background-image:
+    linear-gradient(rgba(16, 185, 129, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(16, 185, 129, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.ropium-grid-light {
+  background-image:
+    linear-gradient(rgba(5, 150, 105, 0.1) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(5, 150, 105, 0.1) 1px, transparent 1px);
+  background-size: 32px 32px;
 }

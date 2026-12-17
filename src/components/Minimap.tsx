@@ -103,6 +103,27 @@ export const Minimap: React.FC<MinimapProps> = ({
       ctx.fill();
     }
 
+    // Syndicate Hostiles
+    ctx.fillStyle = '#ef4444';
+    for (const host of data.hostiles) {
+      ctx.beginPath();
+      ctx.arc(host.x * scale, host.z * scale, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Story Mission Beacon
+    if (data.missionTarget) {
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.arc(data.missionTarget.x * scale, data.missionTarget.z * scale, 5.2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.arc(data.missionTarget.x * scale, data.missionTarget.z * scale, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     // Waypoint marker
     if (data.waypoint) {
       ctx.strokeStyle = '#34d399';
@@ -264,6 +285,32 @@ export const Minimap: React.FC<MinimapProps> = ({
       ctx.fillText('T', tx, ty + 0.5);
     }
 
+    // Syndicate Hostiles
+    ctx.fillStyle = '#ef4444';
+    for (const host of data.hostiles) {
+      ctx.beginPath();
+      ctx.arc(toX(host.x), toY(host.z), 4.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Story Mission Beacon (M marker)
+    if (data.missionTarget) {
+      const mx = toX(data.missionTarget.x);
+      const my = toY(data.missionTarget.z);
+      ctx.fillStyle = '#422006';
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(mx, my, 10.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef08a';
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('M', mx, my + 0.5);
+    }
+
     // Waypoint beam marker + GPS route line
     if (data.waypoint) {
       const wx = toX(data.waypoint.x);
@@ -359,7 +406,7 @@ export const Minimap: React.FC<MinimapProps> = ({
         onClick={onExpand}
         aria-label="Open interactive city map"
         title="Click to open full City Map (M)"
-        className="pointer-events-auto fixed left-4 top-16 z-20 flex flex-col items-center rounded-full transition-transform hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-amber-400"
+        className="pointer-events-auto fixed left-4 top-[136px] z-20 flex flex-col items-center rounded-full transition-transform hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-emerald-400 sm:top-[146px]"
       >
         <canvas
           ref={radarRef}
@@ -367,8 +414,8 @@ export const Minimap: React.FC<MinimapProps> = ({
           height={112}
           className="h-24 w-24 rounded-full sm:h-28 sm:w-28"
         />
-        <span className="mt-1 flex items-center gap-1 rounded bg-slate-950/85 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-slate-300 border border-white/15">
-          <MapIcon className="h-2.5 w-2.5 text-amber-400" />
+        <span className="mt-1 flex items-center gap-1 rounded bg-slate-950/90 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-slate-200 border border-white/15">
+          <MapIcon className="h-2.5 w-2.5 text-emerald-400" />
           MAP
         </span>
       </button>
@@ -470,6 +517,23 @@ export const Minimap: React.FC<MinimapProps> = ({
                 >
                   Nearest Tank (T)
                 </button>
+                {data.missionTarget && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!data.missionTarget) return;
+                      if (clickMode === 'teleport') {
+                        onTeleport(data.missionTarget.x, data.missionTarget.z + 6);
+                        onClose();
+                      } else {
+                        onSetWaypoint(data.missionTarget.x, data.missionTarget.z);
+                      }
+                    }}
+                    className="rounded-md border border-yellow-500/45 bg-yellow-950/60 px-2.5 py-1.5 font-medium text-yellow-300 hover:bg-yellow-900/60"
+                  >
+                    Mission (M)
+                  </button>
+                )}
                 {data.waypoint && (
                   <button
                     type="button"
@@ -482,9 +546,10 @@ export const Minimap: React.FC<MinimapProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                <span className="text-yellow-300 font-semibold">M Mission</span>
+                <span className="text-rose-400 font-semibold">Hostiles</span>
                 <span className="text-emerald-400 font-semibold">H Heli</span>
                 <span className="text-amber-400 font-semibold">T Tank</span>
-                <span className="text-sky-400 font-semibold">Police</span>
                 <span className="text-cyan-300 font-semibold">Cores</span>
               </div>
             </div>

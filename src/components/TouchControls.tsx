@@ -2,16 +2,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Anchor,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Car,
   ChevronsUp,
   Crosshair,
+  Flame,
   LogOut,
   Move,
   Plane,
+  RefreshCw,
   Shield,
+  Volume2,
   Zap,
 } from 'lucide-react';
+import { WEAPONS, type DrivingMode, type WeaponId } from '../game/gameConfig';
 import type { ActiveVehicleRef, InputControls } from '../game/physics';
 
 interface TouchControlsProps {
@@ -20,6 +26,14 @@ interface TouchControlsProps {
   hasGrappleTarget: boolean;
   activeVehicle: ActiveVehicleRef | null;
   nearbyVehicle: ActiveVehicleRef | null;
+  drivingMode: DrivingMode;
+  activeWeapon: WeaponId;
+  ammo: number;
+  maxAmmo: number;
+  reloading: boolean;
+  aimActive: boolean;
+  onCycleWeapon: () => void;
+  onReload: () => void;
   onUserInteract: () => void;
 }
 
@@ -29,6 +43,14 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   hasGrappleTarget,
   activeVehicle,
   nearbyVehicle,
+  drivingMode,
+  activeWeapon,
+  ammo,
+  maxAmmo,
+  reloading,
+  aimActive,
+  onCycleWeapon,
+  onReload,
   onUserInteract,
 }) => {
   const [stickOffset, setStickOffset] = useState({ x: 0, y: 0 });
@@ -40,6 +62,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     slam: false,
     ascend: false,
     descend: false,
+    steerLeft: false,
+    steerRight: false,
+    gas: false,
+    brake: false,
+    fire: false,
+    horn: false,
   });
 
   const joyPointerId = useRef<number | null>(null);
@@ -129,7 +157,16 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   };
 
   const setHoldAction = (
-    key: 'rope' | 'reel' | 'ascend' | 'descend',
+    key:
+      | 'rope'
+      | 'reel'
+      | 'ascend'
+      | 'descend'
+      | 'steerLeft'
+      | 'steerRight'
+      | 'gas'
+      | 'brake'
+      | 'fire',
     held: boolean,
     e: React.PointerEvent<HTMLButtonElement>
   ) => {
@@ -143,11 +180,16 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     if (key === 'reel') inputRef.current.reelHeld = held;
     if (key === 'ascend') inputRef.current.ascendHeld = held;
     if (key === 'descend') inputRef.current.descendHeld = held;
+    if (key === 'steerLeft') inputRef.current.steerLeftHeld = held;
+    if (key === 'steerRight') inputRef.current.steerRightHeld = held;
+    if (key === 'gas') inputRef.current.gasHeld = held;
+    if (key === 'brake') inputRef.current.brakeHeld = held;
+    if (key === 'fire') inputRef.current.fireHeld = held;
     setActiveButtons((prev) => ({ ...prev, [key]: held }));
   };
 
   const triggerPulseAction = (
-    key: 'jump' | 'slam' | 'vehicle',
+    key: 'jump' | 'slam' | 'vehicle' | 'horn',
     e: React.PointerEvent<HTMLButtonElement>
   ) => {
     e.preventDefault();
@@ -156,7 +198,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     if (key === 'jump') inputRef.current.jumpQueued = true;
     if (key === 'slam') inputRef.current.slamQueued = true;
     if (key === 'vehicle') inputRef.current.vehicleToggleQueued = true;
-    if (key === 'jump' || key === 'slam') {
+    if (key === 'horn') inputRef.current.hornQueued = true;
+    if (key === 'jump' || key === 'slam' || key === 'horn') {
       setActiveButtons((prev) => ({ ...prev, [key]: true }));
       const id = window.setTimeout(() => {
         setActiveButtons((prev) => ({ ...prev, [key]: false }));
@@ -165,8 +208,19 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     }
   };
 
+  const toggleAimTouch = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onUserInteract();
+    inputRef.current.aimHeld = !inputRef.current.aimHeld;
+  };
+
   const vehicleMode = activeVehicle?.type ?? null;
+  const useGtaPedals =
+    (vehicleMode === 'car' || vehicleMode === 'tank') && drivingMode === 'pedals';
   const showVehicleBtn = activeVehicle !== null || nearbyVehicle !== null;
+  const weaponSpec = WEAPONS[activeWeapon];
+  const isGunEquipped = weaponSpec.isGun;
 
   const renderVehicleIcon = () => {
     if (activeVehicle) return <LogOut className="h-4 w-4" />;
@@ -178,10 +232,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const vehicleBtnText = activeVehicle
     ? `Exit ${activeVehicle.label}`
     : nearbyVehicle?.type === 'helicopter'
-    ? 'Fly Helicopter'
-    : nearbyVehicle?.type === 'tank'
-    ? 'Drive Tank'
-    : `Drive ${nearbyVehicle?.label ?? 'Car'}`;
+      ? 'Fly Helicopter'
+      : nearbyVehicle?.type === 'tank'
+        ? 'Drive Tank'
+        : `Drive ${nearbyVehicle?.label ?? 'Vehicle'}`;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 select-none">
@@ -195,30 +249,65 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         aria-label="Drag to orbit camera and aim"
       />
 
-      {/* Left Thumb Zone: Virtual Analog Joystick */}
-      <div
-        onPointerDown={onJoyDown}
-        onPointerMove={onJoyMove}
-        onPointerUp={onJoyUp}
-        onPointerCancel={onJoyUp}
-        role="application"
-        aria-label="Movement and steering virtual thumbstick"
-        className="pointer-events-auto absolute bottom-5 left-4 z-20 flex h-36 w-36 items-center justify-center rounded-full border-2 border-white/25 bg-slate-950/65 touch-none-canvas sm:bottom-8 sm:left-8"
-      >
-        <div className="pointer-events-none h-24 w-24 rounded-full border border-white/10" />
-        <div
-          style={{
-            transform: `translate(${stickOffset.x}px, ${stickOffset.y}px)`,
-          }}
-          className={`pointer-events-none absolute flex h-14 w-14 items-center justify-center rounded-full border-2 transition-colors ${
-            stickActive
-              ? 'border-amber-300 bg-amber-500 text-slate-950'
-              : 'border-white/45 bg-slate-800/90 text-slate-300'
-          }`}
-        >
-          <Move className="h-5 w-5" />
+      {/* Left Thumb Zone: GTA Steering Paddles (when driving in Pedals mode) OR Analog Thumbstick */}
+      {useGtaPedals ? (
+        <div className="pointer-events-none absolute bottom-6 left-4 z-20 flex items-center gap-3 sm:bottom-8 sm:left-8">
+          <button
+            type="button"
+            onPointerDown={(e) => setHoldAction('steerLeft', true, e)}
+            onPointerUp={(e) => setHoldAction('steerLeft', false, e)}
+            onPointerCancel={(e) => setHoldAction('steerLeft', false, e)}
+            aria-label="Steer left"
+            className={`pointer-events-auto flex h-[68px] w-[74px] flex-col items-center justify-center rounded-xl border-2 font-bold transition-transform active:scale-95 touch-none-canvas ${
+              activeButtons.steerLeft
+                ? 'border-emerald-200 bg-emerald-400 text-slate-950'
+                : 'border-white/30 bg-slate-950/85 text-slate-100'
+            }`}
+          >
+            <ArrowLeft className="h-6 w-6" />
+            <span className="text-[10px] tracking-wider">LEFT</span>
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => setHoldAction('steerRight', true, e)}
+            onPointerUp={(e) => setHoldAction('steerRight', false, e)}
+            onPointerCancel={(e) => setHoldAction('steerRight', false, e)}
+            aria-label="Steer right"
+            className={`pointer-events-auto flex h-[68px] w-[74px] flex-col items-center justify-center rounded-xl border-2 font-bold transition-transform active:scale-95 touch-none-canvas ${
+              activeButtons.steerRight
+                ? 'border-emerald-200 bg-emerald-400 text-slate-950'
+                : 'border-white/30 bg-slate-950/85 text-slate-100'
+            }`}
+          >
+            <ArrowRight className="h-6 w-6" />
+            <span className="text-[10px] tracking-wider">RIGHT</span>
+          </button>
         </div>
-      </div>
+      ) : (
+        <div
+          onPointerDown={onJoyDown}
+          onPointerMove={onJoyMove}
+          onPointerUp={onJoyUp}
+          onPointerCancel={onJoyUp}
+          role="application"
+          aria-label="Movement and steering virtual thumbstick"
+          className="pointer-events-auto absolute bottom-5 left-4 z-20 flex h-36 w-36 items-center justify-center rounded-full border-2 border-white/25 bg-slate-950/70 touch-none-canvas sm:bottom-8 sm:left-8"
+        >
+          <div className="pointer-events-none h-24 w-24 rounded-full border border-white/10" />
+          <div
+            style={{
+              transform: `translate(${stickOffset.x}px, ${stickOffset.y}px)`,
+            }}
+            className={`pointer-events-none absolute flex h-14 w-14 items-center justify-center rounded-full border-2 transition-colors ${
+              stickActive
+                ? 'border-emerald-300 bg-emerald-500 text-slate-950'
+                : 'border-white/45 bg-slate-800/90 text-slate-300'
+            }`}
+          >
+            <Move className="h-5 w-5" />
+          </div>
+        </div>
+      )}
 
       {/* Contextual Enter / Exit Vehicle Button */}
       {showVehicleBtn && (
@@ -226,7 +315,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           type="button"
           onPointerDown={(e) => triggerPulseAction('vehicle', e)}
           aria-label={vehicleBtnText}
-          className={`pointer-events-auto absolute bottom-52 right-4 z-20 flex min-h-[44px] items-center gap-2 rounded-lg border-2 px-3.5 py-2 text-xs font-bold tracking-wide shadow-lg transition-transform active:scale-95 touch-none-canvas sm:bottom-56 sm:right-8 ${
+          className={`pointer-events-auto absolute bottom-[244px] right-4 z-20 flex min-h-[42px] items-center gap-2 rounded-lg border-2 px-3.5 py-1.5 text-xs font-bold tracking-wide shadow-lg transition-transform active:scale-95 touch-none-canvas sm:bottom-[256px] sm:right-8 ${
             activeVehicle
               ? 'border-rose-300 bg-rose-500 text-slate-950'
               : 'border-emerald-300 bg-emerald-500 text-slate-950'
@@ -237,7 +326,47 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         </button>
       )}
 
-      {/* Right Thumb Zone: Ergonomic Action Cluster (adapts to On-Foot / Car / Helicopter / Tank) */}
+      {/* On-Foot Compact Weapon Cycle + Reload Strip */}
+      {vehicleMode === null && (
+        <div className="pointer-events-none absolute bottom-[194px] right-4 z-20 flex items-center gap-2 sm:bottom-[206px] sm:right-8">
+          {isGunEquipped && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onUserInteract();
+                onReload();
+              }}
+              aria-label="Reload weapon"
+              className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-lg border border-amber-400/50 bg-slate-950/90 px-2.5 text-[11px] font-bold tracking-wider text-amber-300 transition-transform active:scale-95 touch-none-canvas"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
+              <span>{reloading ? 'RLD...' : 'RLD'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onUserInteract();
+              onCycleWeapon();
+            }}
+            aria-label="Switch weapon"
+            className="pointer-events-auto flex h-10 items-center gap-2 rounded-lg border border-emerald-400/50 bg-slate-950/90 px-3 text-xs font-bold tracking-wider text-emerald-300 transition-transform active:scale-95 touch-none-canvas font-mono-tabular"
+          >
+            <span>{weaponSpec.label}</span>
+            {isGunEquipped && (
+              <span className="text-slate-300">
+                {ammo}/{maxAmmo}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Right Thumb Zone: Ergonomic Action Cluster (adapts to On-Foot Gun/Rope, GTA Car, Tank, Helicopter) */}
       <div className="pointer-events-none absolute bottom-5 right-4 z-20 h-44 w-44 sm:bottom-8 sm:right-8">
         {vehicleMode === 'helicopter' ? (
           <>
@@ -254,7 +383,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <ArrowUp className="h-5 w-5" />
-              <span>Up</span>
+              <span>UP</span>
             </button>
 
             <button
@@ -270,7 +399,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <ChevronsUp className="h-4 w-4" />
-              <span>Boost</span>
+              <span>BOOST</span>
             </button>
 
             <button
@@ -286,7 +415,71 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <ArrowDown className="h-5 w-5" />
-              <span>Down</span>
+              <span>DOWN</span>
+            </button>
+          </>
+        ) : vehicleMode === 'tank' && useGtaPedals ? (
+          <>
+            <button
+              type="button"
+              onPointerDown={(e) => triggerPulseAction('slam', e)}
+              aria-label="Fire tank cannon"
+              className={`pointer-events-auto absolute right-0 top-0 flex h-[64px] w-[64px] flex-col items-center justify-center rounded-full border-2 text-[11px] font-bold transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.slam
+                  ? 'border-orange-200 bg-orange-400 text-slate-950'
+                  : 'border-amber-300 bg-orange-600 text-white'
+              }`}
+            >
+              <Crosshair className="h-5 w-5" />
+              <span>FIRE</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => setHoldAction('reel', true, e)}
+              onPointerUp={(e) => setHoldAction('reel', false, e)}
+              onPointerCancel={(e) => setHoldAction('reel', false, e)}
+              aria-label="Hold for tank boost"
+              className={`pointer-events-auto absolute left-2 top-6 flex h-14 w-14 flex-col items-center justify-center rounded-full border text-[11px] font-semibold transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.reel
+                  ? 'border-cyan-300 bg-cyan-500 text-slate-950'
+                  : 'border-white/25 bg-slate-950/85 text-slate-100'
+              }`}
+            >
+              <ChevronsUp className="h-4 w-4" />
+              <span>NITRO</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => setHoldAction('brake', true, e)}
+              onPointerUp={(e) => setHoldAction('brake', false, e)}
+              onPointerCancel={(e) => setHoldAction('brake', false, e)}
+              aria-label="Hold to brake or reverse"
+              className={`pointer-events-auto absolute bottom-2 left-0 flex h-[58px] w-[62px] flex-col items-center justify-center rounded-xl border-2 text-[11px] font-bold transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.brake
+                  ? 'border-rose-200 bg-rose-500 text-slate-950'
+                  : 'border-rose-400/70 bg-slate-950/90 text-rose-300'
+              }`}
+            >
+              <ArrowDown className="h-4 w-4" />
+              <span>BRK</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => setHoldAction('gas', true, e)}
+              onPointerUp={(e) => setHoldAction('gas', false, e)}
+              onPointerCancel={(e) => setHoldAction('gas', false, e)}
+              aria-label="Hold to accelerate"
+              className={`pointer-events-auto absolute bottom-0 right-0 flex h-[76px] w-[72px] flex-col items-center justify-center rounded-xl border-2 text-xs font-bold transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.gas
+                  ? 'border-emerald-200 bg-emerald-400 text-slate-950'
+                  : 'border-emerald-400 bg-slate-950/90 text-emerald-300'
+              }`}
+            >
+              <ArrowUp className="h-5 w-5" />
+              <span>GAS</span>
             </button>
           </>
         ) : vehicleMode === 'tank' ? (
@@ -304,7 +497,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <ChevronsUp className="h-4 w-4" />
-              <span>Boost</span>
+              <span>BOOST</span>
             </button>
 
             <button
@@ -313,12 +506,76 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               aria-label="Fire tank cannon"
               className={`pointer-events-auto absolute bottom-0 right-0 flex h-[76px] w-[76px] flex-col items-center justify-center rounded-full border-2 text-xs font-bold transition-transform active:scale-95 touch-none-canvas ${
                 activeButtons.slam
-                  ? 'border-orange-200 bg-orange-400 text-slate-950 shadow-lg shadow-orange-500/40'
-                  : 'border-amber-300 bg-orange-600 text-white shadow-lg shadow-orange-600/30'
+                  ? 'border-orange-200 bg-orange-400 text-slate-950'
+                  : 'border-amber-300 bg-orange-600 text-white'
               }`}
             >
               <Crosshair className="h-5 w-5" />
               <span className="mt-0.5">FIRE</span>
+            </button>
+          </>
+        ) : vehicleMode === 'car' && useGtaPedals ? (
+          <>
+            <button
+              type="button"
+              onPointerDown={(e) => triggerPulseAction('horn', e)}
+              aria-label="Honk horn"
+              className={`pointer-events-auto absolute right-1 top-0 flex h-13 w-13 flex-col items-center justify-center rounded-full border text-[10px] font-bold transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.horn
+                  ? 'border-amber-200 bg-amber-400 text-slate-950'
+                  : 'border-amber-400/60 bg-slate-950/90 text-amber-300'
+              }`}
+            >
+              <Volume2 className="h-4 w-4" />
+              <span>HORN</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => setHoldAction('reel', true, e)}
+              onPointerUp={(e) => setHoldAction('reel', false, e)}
+              onPointerCancel={(e) => setHoldAction('reel', false, e)}
+              aria-label="Hold for nitro boost"
+              className={`pointer-events-auto absolute left-2 top-6 flex h-14 w-14 flex-col items-center justify-center rounded-full border text-[10px] font-bold transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.reel
+                  ? 'border-cyan-200 bg-cyan-400 text-slate-950'
+                  : 'border-cyan-400/70 bg-slate-950/90 text-cyan-300'
+              }`}
+            >
+              <ChevronsUp className="h-4 w-4" />
+              <span>NITRO</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => setHoldAction('brake', true, e)}
+              onPointerUp={(e) => setHoldAction('brake', false, e)}
+              onPointerCancel={(e) => setHoldAction('brake', false, e)}
+              aria-label="Hold to brake or reverse"
+              className={`pointer-events-auto absolute bottom-2 left-0 flex h-[60px] w-[62px] flex-col items-center justify-center rounded-xl border-2 text-[11px] font-bold transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.brake
+                  ? 'border-rose-200 bg-rose-500 text-slate-950'
+                  : 'border-rose-400/75 bg-slate-950/90 text-rose-300'
+              }`}
+            >
+              <ArrowDown className="h-4 w-4" />
+              <span>BRK</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => setHoldAction('gas', true, e)}
+              onPointerUp={(e) => setHoldAction('gas', false, e)}
+              onPointerCancel={(e) => setHoldAction('gas', false, e)}
+              aria-label="Hold to accelerate"
+              className={`pointer-events-auto absolute bottom-0 right-0 flex h-[78px] w-[72px] flex-col items-center justify-center rounded-xl border-2 text-xs font-bold transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.gas
+                  ? 'border-emerald-200 bg-emerald-400 text-slate-950'
+                  : 'border-emerald-400 bg-slate-950/90 text-emerald-300'
+              }`}
+            >
+              <ArrowUp className="h-5 w-5" />
+              <span>GAS</span>
             </button>
           </>
         ) : vehicleMode === 'car' ? (
@@ -336,7 +593,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <ArrowDown className="h-4 w-4" />
-              <span>Brake</span>
+              <span>BRAKE</span>
             </button>
 
             <button
@@ -352,7 +609,71 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <ChevronsUp className="h-5 w-5" />
-              <span className="mt-0.5">Turbo</span>
+              <span className="mt-0.5">TURBO</span>
+            </button>
+          </>
+        ) : isGunEquipped ? (
+          <>
+            <button
+              type="button"
+              onPointerDown={(e) => triggerPulseAction('jump', e)}
+              aria-label="Jump"
+              className={`pointer-events-auto absolute right-1 top-0 flex h-14 w-14 flex-col items-center justify-center rounded-full border text-[11px] font-semibold tracking-tight transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.jump
+                  ? 'border-sky-300 bg-sky-500 text-slate-950'
+                  : 'border-white/25 bg-slate-950/85 text-slate-100 hover:border-white/45'
+              }`}
+            >
+              <ArrowUp className="h-4 w-4" />
+              <span>JUMP</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={toggleAimTouch}
+              aria-label="Toggle aim down sights"
+              className={`pointer-events-auto absolute left-2 top-6 flex h-14 w-14 flex-col items-center justify-center rounded-full border text-[11px] font-bold tracking-tight transition-transform active:scale-95 touch-none-canvas ${
+                aimActive
+                  ? 'border-emerald-200 bg-emerald-400 text-slate-950'
+                  : 'border-emerald-400/60 bg-slate-950/85 text-emerald-300'
+              }`}
+            >
+              <Crosshair className="h-4 w-4" />
+              <span>AIM</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => setHoldAction('rope', true, e)}
+              onPointerUp={(e) => setHoldAction('rope', false, e)}
+              onPointerCancel={(e) => setHoldAction('rope', false, e)}
+              aria-label="Quick rope grapple"
+              className={`pointer-events-auto absolute bottom-2 left-0 flex h-14 w-14 flex-col items-center justify-center rounded-full border text-[11px] font-semibold tracking-tight transition-transform active:scale-95 touch-none-canvas ${
+                ropeActive || activeButtons.rope
+                  ? 'border-amber-200 bg-amber-500 text-slate-950'
+                  : hasGrappleTarget
+                    ? 'border-cyan-400 bg-slate-900/95 text-cyan-300'
+                    : 'border-white/25 bg-slate-950/85 text-slate-100'
+              }`}
+            >
+              <Anchor className="h-4 w-4" />
+              <span>ROPE</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => setHoldAction('fire', true, e)}
+              onPointerUp={(e) => setHoldAction('fire', false, e)}
+              onPointerCancel={(e) => setHoldAction('fire', false, e)}
+              aria-label="Hold to fire gun"
+              className={`pointer-events-auto absolute bottom-0 right-0 flex h-[74px] w-[74px] flex-col items-center justify-center rounded-full border-2 text-xs font-bold tracking-tight transition-transform active:scale-95 touch-none-canvas ${
+                activeButtons.fire
+                  ? 'border-rose-200 bg-rose-500 text-slate-950'
+                  : 'border-rose-400 bg-rose-950/90 text-rose-200'
+              }`}
+            >
+              <Flame className="h-5 w-5" />
+              <span className="mt-0.5">FIRE</span>
             </button>
           </>
         ) : (
@@ -368,7 +689,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <ArrowUp className="h-4 w-4" />
-              <span>Jump</span>
+              <span>JUMP</span>
             </button>
 
             <button
@@ -384,7 +705,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <ChevronsUp className="h-4 w-4" />
-              <span>Reel</span>
+              <span>REEL</span>
             </button>
 
             <button
@@ -398,7 +719,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               }`}
             >
               <Zap className="h-4 w-4" />
-              <span>Slam</span>
+              <span>SLAM</span>
             </button>
 
             <button
@@ -407,16 +728,16 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               onPointerUp={(e) => setHoldAction('rope', false, e)}
               onPointerCancel={(e) => setHoldAction('rope', false, e)}
               aria-label="Hold to grapple and swing"
-              className={`pointer-events-auto absolute bottom-0 right-0 flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full border-2 text-xs font-bold tracking-tight transition-transform active:scale-95 touch-none-canvas ${
+              className={`pointer-events-auto absolute bottom-0 right-0 flex h-[74px] w-[74px] flex-col items-center justify-center rounded-full border-2 text-xs font-bold tracking-tight transition-transform active:scale-95 touch-none-canvas ${
                 ropeActive || activeButtons.rope
-                  ? 'border-amber-200 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
+                  ? 'border-amber-200 bg-amber-500 text-slate-950'
                   : hasGrappleTarget
-                  ? 'border-cyan-400 bg-slate-900/95 text-cyan-300'
-                  : 'border-white/35 bg-slate-950/85 text-slate-200'
+                    ? 'border-cyan-400 bg-slate-900/95 text-cyan-300'
+                    : 'border-white/35 bg-slate-950/85 text-slate-200'
               }`}
             >
               <Anchor className="h-5 w-5" />
-              <span className="mt-0.5">Rope</span>
+              <span className="mt-0.5">ROPE</span>
             </button>
           </>
         )}

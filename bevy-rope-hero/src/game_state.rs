@@ -1,0 +1,631 @@
+use bevy::prelude::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GamePhase {
+    #[default]
+    Loading,
+    MainMenu,
+    Playing,
+    Settings,
+    Wasted,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum UiTheme {
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DrivingControlMode {
+    #[default]
+    Pedals,
+    Joystick,
+}
+
+#[derive(Resource)]
+pub struct GameSession {
+    pub phase: GamePhase,
+    pub load_progress: f32,
+    pub return_to_playing: bool,
+}
+
+impl Default for GameSession {
+    fn default() -> Self {
+        Self {
+            phase: GamePhase::Loading,
+            load_progress: 0.0,
+            return_to_playing: false,
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct GameSettings {
+    pub theme: UiTheme,
+    pub driving_mode: DrivingControlMode,
+    pub sound_enabled: bool,
+    pub master_volume: f32,
+    pub look_sensitivity: f32,
+    pub aim_assist: bool,
+}
+
+impl Default for GameSettings {
+    fn default() -> Self {
+        Self {
+            theme: UiTheme::Dark,
+            driving_mode: DrivingControlMode::Pedals,
+            sound_enabled: true,
+            master_volume: 0.8,
+            look_sensitivity: 1.0,
+            aim_assist: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CharacterId {
+    #[default]
+    Vex,
+    Kira,
+    Brutus,
+    Nova,
+}
+
+#[derive(Clone, Copy)]
+pub struct CharacterProfile {
+    pub id: CharacterId,
+    pub name: &'static str,
+    pub codename: &'static str,
+    pub speed_mult: f32,
+    pub max_health: f32,
+    pub max_armor: f32,
+    pub vehicle_mult: f32,
+    pub armor_color: Color,
+    pub suit_color: Color,
+    pub accent_color: Color,
+    pub cape_color: Color,
+}
+
+impl CharacterId {
+    pub const ALL: [CharacterId; 4] = [
+        CharacterId::Vex,
+        CharacterId::Kira,
+        CharacterId::Brutus,
+        CharacterId::Nova,
+    ];
+
+    pub fn next(self) -> Self {
+        match self {
+            CharacterId::Vex => CharacterId::Kira,
+            CharacterId::Kira => CharacterId::Brutus,
+            CharacterId::Brutus => CharacterId::Nova,
+            CharacterId::Nova => CharacterId::Vex,
+        }
+    }
+
+    pub fn profile(self) -> CharacterProfile {
+        match self {
+            CharacterId::Vex => CharacterProfile {
+                id: self,
+                name: "VEX",
+                codename: "Rope Tactician",
+                speed_mult: 1.0,
+                max_health: 100.0,
+                max_armor: 100.0,
+                vehicle_mult: 1.0,
+                armor_color: Color::srgb(0.14, 0.38, 0.86),
+                suit_color: Color::srgb(0.08, 0.11, 0.20),
+                accent_color: Color::srgb(0.22, 0.92, 1.0),
+                cape_color: Color::srgb(0.82, 0.12, 0.15),
+            },
+            CharacterId::Kira => CharacterProfile {
+                id: self,
+                name: "KIRA",
+                codename: "Neon Ghost",
+                speed_mult: 1.22,
+                max_health: 95.0,
+                max_armor: 85.0,
+                vehicle_mult: 1.05,
+                armor_color: Color::srgb(0.06, 0.58, 0.42),
+                suit_color: Color::srgb(0.05, 0.08, 0.10),
+                accent_color: Color::srgb(0.16, 1.0, 0.64),
+                cape_color: Color::srgb(0.04, 0.24, 0.20),
+            },
+            CharacterId::Brutus => CharacterProfile {
+                id: self,
+                name: "BRUTUS",
+                codename: "Iron Enforcer",
+                speed_mult: 0.92,
+                max_health: 150.0,
+                max_armor: 140.0,
+                vehicle_mult: 1.0,
+                armor_color: Color::srgb(0.26, 0.29, 0.34),
+                suit_color: Color::srgb(0.12, 0.13, 0.16),
+                accent_color: Color::srgb(0.98, 0.62, 0.10),
+                cape_color: Color::srgb(0.22, 0.14, 0.08),
+            },
+            CharacterId::Nova => CharacterProfile {
+                id: self,
+                name: "NOVA",
+                codename: "Street Racer",
+                speed_mult: 1.12,
+                max_health: 100.0,
+                max_armor: 90.0,
+                vehicle_mult: 1.25,
+                armor_color: Color::srgb(0.86, 0.14, 0.22),
+                suit_color: Color::srgb(0.90, 0.92, 0.96),
+                accent_color: Color::srgb(1.0, 0.82, 0.16),
+                cape_color: Color::srgb(0.10, 0.12, 0.18),
+            },
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct SelectedCharacter {
+    pub id: CharacterId,
+    pub dirty: bool,
+}
+
+impl Default for SelectedCharacter {
+    fn default() -> Self {
+        Self {
+            id: CharacterId::Vex,
+            dirty: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WeaponKind {
+    #[default]
+    Rope,
+    Pistol,
+    Smg,
+    Shotgun,
+    Railgun,
+}
+
+impl WeaponKind {
+    pub const ALL: [WeaponKind; 5] = [
+        WeaponKind::Rope,
+        WeaponKind::Pistol,
+        WeaponKind::Smg,
+        WeaponKind::Shotgun,
+        WeaponKind::Railgun,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            WeaponKind::Rope => 0,
+            WeaponKind::Pistol => 1,
+            WeaponKind::Smg => 2,
+            WeaponKind::Shotgun => 3,
+            WeaponKind::Railgun => 4,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            WeaponKind::Rope => WeaponKind::Pistol,
+            WeaponKind::Pistol => WeaponKind::Smg,
+            WeaponKind::Smg => WeaponKind::Shotgun,
+            WeaponKind::Shotgun => WeaponKind::Railgun,
+            WeaponKind::Railgun => WeaponKind::Rope,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WeaponKind::Rope => "ROPE",
+            WeaponKind::Pistol => "9MM",
+            WeaponKind::Smg => "SMG",
+            WeaponKind::Shotgun => "SHOTGUN",
+            WeaponKind::Railgun => "RAILGUN",
+        }
+    }
+
+    pub fn is_gun(self) -> bool {
+        self != WeaponKind::Rope
+    }
+
+    pub fn fire_interval(self) -> f32 {
+        match self {
+            WeaponKind::Rope => 0.2,
+            WeaponKind::Pistol => 0.24,
+            WeaponKind::Smg => 0.095,
+            WeaponKind::Shotgun => 0.68,
+            WeaponKind::Railgun => 0.92,
+        }
+    }
+
+    pub fn damage(self) -> f32 {
+        match self {
+            WeaponKind::Rope => 0.0,
+            WeaponKind::Pistol => 34.0,
+            WeaponKind::Smg => 20.0,
+            WeaponKind::Shotgun => 24.0, // per pellet (5 pellets)
+            WeaponKind::Railgun => 115.0,
+        }
+    }
+
+    pub fn pellets(self) -> usize {
+        match self {
+            WeaponKind::Shotgun => 5,
+            _ => 1,
+        }
+    }
+
+    pub fn spread(self) -> f32 {
+        match self {
+            WeaponKind::Pistol => 0.012,
+            WeaponKind::Smg => 0.036,
+            WeaponKind::Shotgun => 0.085,
+            WeaponKind::Railgun => 0.002,
+            WeaponKind::Rope => 0.0,
+        }
+    }
+
+    pub fn range(self) -> f32 {
+        match self {
+            WeaponKind::Pistol => 85.0,
+            WeaponKind::Smg => 70.0,
+            WeaponKind::Shotgun => 36.0,
+            WeaponKind::Railgun => 170.0,
+            WeaponKind::Rope => 95.0,
+        }
+    }
+
+    pub fn mag_size(self) -> u32 {
+        match self {
+            WeaponKind::Rope => 0,
+            WeaponKind::Pistol => 15,
+            WeaponKind::Smg => 32,
+            WeaponKind::Shotgun => 8,
+            WeaponKind::Railgun => 6,
+        }
+    }
+
+    pub fn tracer_color(self) -> Color {
+        match self {
+            WeaponKind::Pistol => Color::srgb(1.0, 0.86, 0.35),
+            WeaponKind::Smg => Color::srgb(1.0, 0.65, 0.20),
+            WeaponKind::Shotgun => Color::srgb(1.0, 0.40, 0.14),
+            WeaponKind::Railgun => Color::srgb(0.16, 0.96, 1.0),
+            WeaponKind::Rope => Color::srgb(0.98, 0.68, 0.14),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct BulletTracer {
+    pub start: Vec3,
+    pub end: Vec3,
+    pub color: Color,
+    pub timer: f32,
+}
+
+#[derive(Resource)]
+pub struct WeaponLoadout {
+    pub active: WeaponKind,
+    pub ammo: [u32; 5],
+    pub fire_cooldown: f32,
+    pub reload_timer: f32,
+    pub aim_held: bool,
+    pub muzzle_flash_timer: f32,
+    pub hit_marker_timer: f32,
+    pub tracers: Vec<BulletTracer>,
+}
+
+impl Default for WeaponLoadout {
+    fn default() -> Self {
+        Self {
+            active: WeaponKind::Pistol,
+            ammo: [0, 15, 32, 8, 6],
+            fire_cooldown: 0.0,
+            reload_timer: 0.0,
+            aim_held: false,
+            muzzle_flash_timer: 0.0,
+            hit_marker_timer: 0.0,
+            tracers: Vec::with_capacity(24),
+        }
+    }
+}
+
+impl WeaponLoadout {
+    pub fn current_ammo(&self) -> u32 {
+        self.ammo[self.active.index()]
+    }
+
+    pub fn refill_all(&mut self) {
+        for w in WeaponKind::ALL {
+            self.ammo[w.index()] = w.mag_size();
+        }
+        self.reload_timer = 0.0;
+    }
+}
+
+#[derive(Resource)]
+pub struct PlayerVitals {
+    pub health: f32,
+    pub max_health: f32,
+    pub armor: f32,
+    pub max_armor: f32,
+    pub cash: u32,
+    pub wanted_stars: u8,
+    pub wanted_heat: f32,
+    pub damage_flash: f32,
+    pub wasted_timer: f32,
+    pub kills: u32,
+}
+
+impl Default for PlayerVitals {
+    fn default() -> Self {
+        Self {
+            health: 100.0,
+            max_health: 100.0,
+            armor: 100.0,
+            max_armor: 100.0,
+            cash: 500,
+            wanted_stars: 0,
+            wanted_heat: 0.0,
+            damage_flash: 0.0,
+            wasted_timer: 0.0,
+            kills: 0,
+        }
+    }
+}
+
+impl PlayerVitals {
+    pub fn apply_damage(&mut self, amount: f32) {
+        if amount <= 0.0 || self.health <= 0.0 {
+            return;
+        }
+        self.damage_flash = 0.35;
+        let armor_absorb = (amount * 0.65).min(self.armor);
+        self.armor = (self.armor - armor_absorb).max(0.0);
+        let hp_loss = (amount - armor_absorb).max(0.0);
+        self.health = (self.health - hp_loss).max(0.0);
+    }
+
+    pub fn add_wanted_heat(&mut self, heat: f32) {
+        self.wanted_heat = (self.wanted_heat + heat).clamp(0.0, 100.0);
+        self.wanted_stars = match self.wanted_heat as u32 {
+            0..=14 => 0,
+            15..=34 => 1,
+            35..=54 => 2,
+            55..=74 => 3,
+            75..=91 => 4,
+            _ => 5,
+        };
+    }
+
+    pub fn sync_for_character(&mut self, profile: CharacterProfile) {
+        self.max_health = profile.max_health;
+        self.max_armor = profile.max_armor;
+        self.health = self.health.min(self.max_health);
+        self.armor = self.armor.min(self.max_armor);
+    }
+
+    pub fn respawn(&mut self, profile: CharacterProfile) {
+        self.max_health = profile.max_health;
+        self.max_armor = profile.max_armor;
+        self.health = profile.max_health;
+        self.armor = profile.max_armor * 0.5;
+        self.wanted_heat = 0.0;
+        self.wanted_stars = 0;
+        self.damage_flash = 0.0;
+        self.wasted_timer = 0.0;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum StorylineId {
+    #[default]
+    ShadowProtocol,
+    StreetKing,
+    CityGuardian,
+}
+
+impl StorylineId {
+    pub fn next(self) -> Self {
+        match self {
+            StorylineId::ShadowProtocol => StorylineId::StreetKing,
+            StorylineId::StreetKing => StorylineId::CityGuardian,
+            StorylineId::CityGuardian => StorylineId::ShadowProtocol,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            StorylineId::ShadowProtocol => "SHADOW PROTOCOL",
+            StorylineId::StreetKing => "STREET KING",
+            StorylineId::CityGuardian => "CITY GUARDIAN",
+        }
+    }
+
+    pub fn stage_info(self, stage: u8) -> (&'static str, Vec2, u32) {
+        match (self, stage) {
+            (StorylineId::ShadowProtocol, 0) => (
+                "M1: Hack the Plaza Relay Beacon",
+                Vec2::new(0.0, -34.0),
+                400,
+            ),
+            (StorylineId::ShadowProtocol, 1) => (
+                "M2: Eliminate 2 Syndicate Guards",
+                Vec2::new(36.0, 28.0),
+                750,
+            ),
+            (StorylineId::ShadowProtocol, _) => (
+                "M3: Seize the Rooftop Helicopter",
+                Vec2::new(32.0, -32.0),
+                1200,
+            ),
+            (StorylineId::StreetKing, 0) => (
+                "M1: Hijack a Street Vehicle",
+                Vec2::new(16.0, 12.0),
+                450,
+            ),
+            (StorylineId::StreetKing, 1) => (
+                "M2: Drive to South Highway Checkpoint",
+                Vec2::new(0.0, 96.0),
+                800,
+            ),
+            (StorylineId::StreetKing, _) => (
+                "M3: Capture the Tank Yard",
+                Vec2::new(-32.0, -32.0),
+                1500,
+            ),
+            (StorylineId::CityGuardian, 0) => (
+                "M1: Stop Rogue Syndicate Patrol",
+                Vec2::new(-34.0, 30.0),
+                500,
+            ),
+            (StorylineId::CityGuardian, 1) => (
+                "M2: Collect 3 City Energy Cores",
+                Vec2::new(0.0, 0.0),
+                900,
+            ),
+            (StorylineId::CityGuardian, _) => (
+                "M3: Reach North Tower Extraction",
+                Vec2::new(0.0, -110.0),
+                1400,
+            ),
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct StoryMissionState {
+    pub storyline: StorylineId,
+    pub stage: u8,
+    pub kills_at_stage_start: u32,
+    pub cores_at_stage_start: u32,
+    pub completed_missions: u32,
+    pub banner_text: String,
+    pub banner_timer: f32,
+}
+
+impl Default for StoryMissionState {
+    fn default() -> Self {
+        Self {
+            storyline: StorylineId::ShadowProtocol,
+            stage: 0,
+            kills_at_stage_start: 0,
+            cores_at_stage_start: 0,
+            completed_missions: 0,
+            banner_text: String::new(),
+            banner_timer: 0.0,
+        }
+    }
+}
+
+impl StoryMissionState {
+    pub fn current_objective(&self) -> (&'static str, Vec2, u32) {
+        self.storyline.stage_info(self.stage)
+    }
+
+    pub fn select_storyline(&mut self, storyline: StorylineId, kills: u32, cores: u32) {
+        self.storyline = storyline;
+        self.stage = 0;
+        self.kills_at_stage_start = kills;
+        self.cores_at_stage_start = cores;
+        self.banner_text = format!("STORY: {}", storyline.title());
+        self.banner_timer = 2.6;
+    }
+
+    pub fn advance_stage(&mut self, vitals: &mut PlayerVitals, kills: u32, cores: u32) {
+        let (_, _, reward) = self.current_objective();
+        vitals.cash += reward;
+        self.completed_missions += 1;
+        if self.stage < 2 {
+            self.stage += 1;
+            self.banner_text = format!("MISSION COMPLETE +${reward}");
+        } else {
+            self.storyline = self.storyline.next();
+            self.stage = 0;
+            self.banner_text = format!("STORY COMPLETE +${reward}! NEXT: {}", self.storyline.title());
+        }
+        self.kills_at_stage_start = kills;
+        self.cores_at_stage_start = cores;
+        self.banner_timer = 3.2;
+    }
+}
+
+pub struct GameStatePlugin;
+
+impl Plugin for GameStatePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<GameSession>()
+            .init_resource::<GameSettings>()
+            .init_resource::<SelectedCharacter>()
+            .init_resource::<WeaponLoadout>()
+            .init_resource::<PlayerVitals>()
+            .init_resource::<StoryMissionState>()
+            .add_systems(Update, tick_loading_and_vitals);
+    }
+}
+
+pub(crate) fn tick_loading_and_vitals(
+    time: Res<Time>,
+    mut session: ResMut<GameSession>,
+    mut vitals: ResMut<PlayerVitals>,
+    mut mission: ResMut<StoryMissionState>,
+    mut weapons: ResMut<WeaponLoadout>,
+    selected_char: Res<SelectedCharacter>,
+) {
+    let dt = time.delta_secs().min(0.05);
+
+    if session.phase == GamePhase::Loading {
+        session.load_progress = (session.load_progress + dt * 0.92).min(1.0);
+        if session.load_progress >= 1.0 {
+            session.phase = GamePhase::MainMenu;
+        }
+    }
+
+    if vitals.damage_flash > 0.0 {
+        vitals.damage_flash = (vitals.damage_flash - dt).max(0.0);
+    }
+    if mission.banner_timer > 0.0 {
+        mission.banner_timer = (mission.banner_timer - dt).max(0.0);
+    }
+    if weapons.muzzle_flash_timer > 0.0 {
+        weapons.muzzle_flash_timer = (weapons.muzzle_flash_timer - dt).max(0.0);
+    }
+    if weapons.hit_marker_timer > 0.0 {
+        weapons.hit_marker_timer = (weapons.hit_marker_timer - dt).max(0.0);
+    }
+    weapons.tracers.retain_mut(|t| {
+        t.timer -= dt;
+        t.timer > 0.0
+    });
+
+    if session.phase == GamePhase::Playing {
+        // Slowly cool wanted heat over time when out of combat
+        if vitals.wanted_heat > 0.0 {
+            vitals.wanted_heat = (vitals.wanted_heat - dt * 1.15).max(0.0);
+            let next_stars = match vitals.wanted_heat as u32 {
+                0..=14 => 0,
+                15..=34 => 1,
+                35..=54 => 2,
+                55..=74 => 3,
+                75..=91 => 4,
+                _ => 5,
+            };
+            vitals.wanted_stars = next_stars;
+        }
+        if vitals.health <= 0.0 {
+            session.phase = GamePhase::Wasted;
+            vitals.wasted_timer = 2.6;
+        }
+    } else if session.phase == GamePhase::Wasted {
+        vitals.wasted_timer = (vitals.wasted_timer - dt).max(0.0);
+        if vitals.wasted_timer <= 0.0 {
+            vitals.respawn(selected_char.id.profile());
+            weapons.refill_all();
+            session.phase = GamePhase::Playing;
+        }
+    }
+}

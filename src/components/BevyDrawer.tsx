@@ -8,6 +8,8 @@ import bevyIndexHtml from '../../bevy-rope-hero/index.html?raw';
 import bevyReadme from '../../bevy-rope-hero/README.md?raw';
 import libRs from '../../bevy-rope-hero/src/lib.rs?raw';
 import mainRs from '../../bevy-rope-hero/src/main.rs?raw';
+import gameStateRs from '../../bevy-rope-hero/src/game_state.rs?raw';
+import audioRs from '../../bevy-rope-hero/src/audio.rs?raw';
 import physicsRs from '../../bevy-rope-hero/src/physics.rs?raw';
 import touchRs from '../../bevy-rope-hero/src/touch_controls.rs?raw';
 import cityRs from '../../bevy-rope-hero/src/city.rs?raw';
@@ -59,6 +61,16 @@ const BEVY_FILES: BevyFile[] = [
     path: 'bevy-rope-hero/src/main.rs',
     label: 'src/main.rs (WASM Entry)',
     content: mainRs,
+  },
+  {
+    path: 'bevy-rope-hero/src/game_state.rs',
+    label: 'src/game_state.rs (ROPIUM State)',
+    content: gameStateRs,
+  },
+  {
+    path: 'bevy-rope-hero/src/audio.rs',
+    label: 'src/audio.rs (Procedural SFX)',
+    content: audioRs,
   },
   {
     path: 'bevy-rope-hero/src/physics.rs',

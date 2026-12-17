@@ -3,6 +3,10 @@ use bevy::input::mouse::MouseMotion;
 use bevy::prelude::*;
 
 use crate::city::{CoreScore, MAP_HALF_EXTENT};
+use crate::game_state::{
+    DrivingControlMode, GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter,
+    StoryMissionState, UiTheme, WeaponKind, WeaponLoadout,
+};
 use crate::hero::Hero;
 use crate::physics::{ActiveVehicle, RopeState, VehicleKind, WaypointState};
 
@@ -14,9 +18,18 @@ pub struct TouchInputState {
     pub reel_held: bool,
     pub ascend_held: bool,
     pub descend_held: bool,
+    pub fire_held: bool,
+    pub aim_held: bool,
+    pub gas_held: bool,
+    pub brake_held: bool,
+    pub steer_left_held: bool,
+    pub steer_right_held: bool,
     pub jump_queued: bool,
     pub slam_queued: bool,
     pub vehicle_toggle_queued: bool,
+    pub weapon_switch_queued: bool,
+    pub reload_queued: bool,
+    pub horn_queued: bool,
     pub map_open: bool,
     map_pin_mode: bool,
     joystick_touch_id: Option<u64>,
@@ -28,41 +41,74 @@ pub struct TouchInputState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TouchZoneHit {
     MapToggle,
+    SettingsToggle,
     VehicleToggle,
+    WeaponCycle,
     Primary,
     Top,
     Mid,
     Low,
+    SteerLeft,
+    SteerRight,
     Joystick,
     Look,
 }
 
 #[derive(Component)]
-pub(crate) struct JoystickKnob;
-
-#[derive(Component)]
-pub(crate) struct HudText;
+pub(crate) enum MovingDotKind {
+    JoystickKnob,
+    MiniMapHero,
+    MiniMapMission,
+    FullMapHero,
+}
 
 #[derive(Component)]
 pub(crate) struct CrosshairDot;
 
 #[derive(Component)]
-pub(crate) struct VehicleBtnRoot;
+pub(crate) enum LeftControlKind {
+    Joystick,
+    SteerPads,
+}
 
 #[derive(Component)]
-pub(crate) struct VehicleBtnLabel;
+pub(crate) enum OverlayKind {
+    Loading,
+    MainMenu,
+    Settings,
+    Wasted,
+    MapModal,
+    VehicleBtn,
+    WeaponBtn,
+    DamageVignette,
+}
 
 #[derive(Component)]
-pub(crate) struct MiniMapHeroDot;
+pub(crate) enum HudTextKind {
+    TopStats,
+    MissionLine,
+    Banner,
+    VehicleBtn,
+    WeaponBtn,
+    MapMode,
+    LoadingPct,
+    MenuChar,
+    MenuStory,
+    MenuTheme,
+    SettingsTheme,
+    SettingsDriving,
+    SettingsAudio,
+    SettingsSens,
+    SettingsChar,
+    SettingsStory,
+}
 
 #[derive(Component)]
-pub(crate) struct MapOverlayRoot;
-
-#[derive(Component)]
-pub(crate) struct MapHeroDot;
-
-#[derive(Component)]
-pub(crate) struct MapModeLabel;
+pub(crate) enum BarFillKind {
+    Health,
+    Armor,
+    Loading,
+}
 
 #[derive(Component)]
 pub(crate) enum ActionButtonLabel {
@@ -84,21 +130,29 @@ impl Plugin for TouchControlsPlugin {
                 (
                     update_joystick_and_minimap_hud,
                     update_buttons_and_map_hud,
+                    update_vitals_and_menus_hud,
                 ),
             );
     }
 }
 
-/// Shared non-overlapping touch hitbox classification used by both runtime input and automated tests.
+/// Shared non-overlapping touch hitbox classification used by runtime input and automated tests.
 pub fn classify_hud_touch(
     pos: Vec2,
     w: f32,
     h: f32,
     vehicle_btn_visible: bool,
+    pedals_active: bool,
+    weapon_btn_visible: bool,
 ) -> TouchZoneHit {
-    // Top-right live Mini-Radar Map (92x92 at right: 22, top: 18)
-    if pos.x >= w - 122.0 && pos.x <= w - 14.0 && pos.y >= 10.0 && pos.y <= 118.0 {
+    // Top-right Live Mini-Radar Map (92x92 at right: 22, top: 18)
+    if pos.x >= w - 118.0 && pos.x <= w - 14.0 && pos.y >= 10.0 && pos.y <= 116.0 {
         return TouchZoneHit::MapToggle;
+    }
+
+    // Top-right Settings button (64x34 at right: 124, top: 18)
+    if pos.x >= w - 192.0 && pos.x <= w - 120.0 && pos.y >= 10.0 && pos.y <= 58.0 {
+        return TouchZoneHit::SettingsToggle;
     }
 
     // Contextual DRIVE / FLY / EXIT button (118x38 at right: 22, bottom: 186)
@@ -109,6 +163,16 @@ pub fn classify_hud_touch(
         && pos.y <= h - 180.0
     {
         return TouchZoneHit::VehicleToggle;
+    }
+
+    // On-foot Weapon Cycle button (66x44 at right: 184, bottom: 26)
+    if weapon_btn_visible
+        && pos.x >= w - 254.0
+        && pos.x <= w - 180.0
+        && pos.y >= h - 76.0
+        && pos.y <= h - 20.0
+    {
+        return TouchZoneHit::WeaponCycle;
     }
 
     let in_circle = |right: f32, bottom: f32, size: f32| -> bool {
@@ -129,28 +193,163 @@ pub fn classify_hud_touch(
     if in_circle(112.0, 96.0, 58.0) {
         return TouchZoneHit::Mid;
     }
-    if pos.x < w * 0.42 && pos.y > h * 0.40 {
+
+    if pedals_active {
+        if pos.x >= 12.0 && pos.x <= 100.0 && pos.y >= h - 108.0 && pos.y <= h - 14.0 {
+            return TouchZoneHit::SteerLeft;
+        }
+        if pos.x >= 104.0 && pos.x <= 194.0 && pos.y >= h - 108.0 && pos.y <= h - 14.0 {
+            return TouchZoneHit::SteerRight;
+        }
+    } else if pos.x < w * 0.42 && pos.y > h * 0.40 {
         return TouchZoneHit::Joystick;
     }
+
     TouchZoneHit::Look
 }
 
 fn spawn_touch_hud(mut commands: Commands) {
-    // Top-left live HUD text (safely inset from rounded corners / status bar)
+    // Red hit/damage flash vignette border
     commands.spawn((
-        HudText,
-        Text::new("HERO · 0 m/s · Alt 0m · Cores 0/0"),
-        TextFont::from_font_size(14.0),
-        TextColor(Color::srgb(0.95, 0.97, 1.0)),
+        OverlayKind::DamageVignette,
+        Visibility::Hidden,
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(22.0),
+            left: Val::Px(0.0),
+            right: Val::Px(0.0),
+            top: Val::Px(0.0),
+            bottom: Val::Px(0.0),
+            border: UiRect::all(Val::Px(8.0)),
+            ..default()
+        },
+        BorderColor::all(Color::srgba(0.95, 0.14, 0.18, 0.72)),
+        BackgroundColor(Color::srgba(0.95, 0.12, 0.16, 0.12)),
+    ));
+
+    // Top-left ROPIUM status, HP/Armor bars, and active Mission objective
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(18.0),
+                top: Val::Px(14.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(8.0)),
+                ..default()
+            },
+            BorderColor::all(Color::srgba(0.10, 0.90, 0.62, 0.55)),
+            BackgroundColor(Color::srgba(0.03, 0.06, 0.11, 0.80)),
+        ))
+        .with_children(|hud| {
+            hud.spawn((
+                HudTextKind::TopStats,
+                Text::new("ROPIUM · VEX · $500 · 0 m/s"),
+                TextFont::from_font_size(12.5),
+                TextColor(Color::srgb(0.94, 0.98, 1.0)),
+            ));
+
+            // HP + Armor bars row
+            hud.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(8.0),
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|bars| {
+                // Health Bar
+                bars.spawn((
+                    Node {
+                        width: Val::Px(96.0),
+                        height: Val::Px(7.0),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.14, 0.20, 0.28, 0.9)),
+                ))
+                .with_child((
+                    BarFillKind::Health,
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.10, 0.86, 0.48)),
+                ));
+
+                // Armor Bar
+                bars.spawn((
+                    Node {
+                        width: Val::Px(76.0),
+                        height: Val::Px(7.0),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.14, 0.20, 0.28, 0.9)),
+                ))
+                .with_child((
+                    BarFillKind::Armor,
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.16, 0.78, 0.98)),
+                ));
+            });
+
+            hud.spawn((
+                HudTextKind::MissionLine,
+                Text::new("M1: Hack the Plaza Relay Beacon"),
+                TextFont::from_font_size(11.0),
+                TextColor(Color::srgb(0.98, 0.82, 0.24)),
+            ));
+        });
+
+    // Top-center Mission Complete / Storyline Banner
+    commands.spawn((
+        HudTextKind::Banner,
+        Text::new(""),
+        TextFont::from_font_size(15.0),
+        TextColor(Color::srgb(0.18, 1.0, 0.66)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
             top: Val::Px(18.0),
+            margin: UiRect::left(Val::Px(-120.0)),
             ..default()
         },
     ));
 
-    // Top-right Always-Visible Live Mini-Radar Map (tap anywhere on it to open full City Map)
+    // Top-right Settings button (64x34 at right: 124, top: 18)
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(124.0),
+                top: Val::Px(18.0),
+                width: Val::Px(64.0),
+                height: Val::Px(34.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(8.0)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BorderColor::all(Color::srgba(0.16, 0.92, 0.64, 0.78)),
+            BackgroundColor(Color::srgba(0.04, 0.08, 0.14, 0.88)),
+        ))
+        .with_child((
+            Text::new("MENU"),
+            TextFont::from_font_size(11.0),
+            TextColor(Color::srgb(0.24, 0.96, 0.72)),
+        ));
+
+    // Top-right Always-Visible Live Mini-Radar Map (92x92 at right: 22, top: 18)
     let mini_size = 92.0_f32;
     let mini_half = mini_size * 0.5;
     let mini_scale = 40.0_f32;
@@ -171,7 +370,6 @@ fn spawn_touch_hud(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.05, 0.09, 0.17, 0.90)),
         ))
         .with_children(|radar| {
-            // Subtle avenue grid lines
             for &frac in &[0.25_f32, 0.5, 0.75] {
                 radar.spawn((
                     Node {
@@ -197,7 +395,6 @@ fn spawn_touch_hud(mut commands: Commands) {
                 ));
             }
 
-            // Helipad emerald marker on minimap (32, -32)
             let hx = mini_half + (32.0 / MAP_HALF_EXTENT) * mini_scale;
             let hz = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
             radar.spawn((
@@ -213,7 +410,6 @@ fn spawn_touch_hud(mut commands: Commands) {
                 BackgroundColor(Color::srgb(0.10, 0.84, 0.52)),
             ));
 
-            // Tank Yard amber marker on minimap (-32, -32)
             let tx = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
             let tz = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
             radar.spawn((
@@ -228,9 +424,24 @@ fn spawn_touch_hud(mut commands: Commands) {
                 BackgroundColor(Color::srgb(0.98, 0.62, 0.08)),
             ));
 
-            // Live cyan Hero dot on minimap
+            // Live Mission gold beacon dot
             radar.spawn((
-                MiniMapHeroDot,
+                MovingDotKind::MiniMapMission,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(mini_half - 4.0),
+                    top: Val::Px(mini_half - 4.0),
+                    width: Val::Px(8.0),
+                    height: Val::Px(8.0),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(1.0, 0.84, 0.16)),
+            ));
+
+            // Live cyan Hero dot
+            radar.spawn((
+                MovingDotKind::MiniMapHero,
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(mini_half - 4.0),
@@ -243,7 +454,6 @@ fn spawn_touch_hud(mut commands: Commands) {
                 BackgroundColor(Color::srgb(0.22, 0.92, 1.0)),
             ));
 
-            // Clear bottom label bar inside minimap so players immediately see it is tappable
             radar
                 .spawn((
                     Node {
@@ -283,13 +493,14 @@ fn spawn_touch_hud(mut commands: Commands) {
             border: UiRect::all(Val::Px(2.0)),
             ..default()
         },
-        BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.7)),
+        BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.72)),
         BackgroundColor::DEFAULT,
     ));
 
-    // Bottom-left virtual analog thumbstick (128x128 at left: 22, bottom: 18 -> center (86, h-82))
+    // Bottom-left Virtual Analog Thumbstick (on foot / heli / Joystick driving mode)
     commands
         .spawn((
+            LeftControlKind::Joystick,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(22.0),
@@ -306,7 +517,7 @@ fn spawn_touch_hud(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.05, 0.08, 0.14, 0.56)),
         ))
         .with_child((
-            JoystickKnob,
+            MovingDotKind::JoystickKnob,
             Node {
                 width: Val::Px(48.0),
                 height: Val::Px(48.0),
@@ -318,10 +529,47 @@ fn spawn_touch_hud(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.96, 0.62, 0.05, 0.88)),
         ));
 
-    // Contextual DRIVE / FLY / EXIT Vehicle Button cleanly between minimap and right action cluster
+    // Bottom-left True GTA Driving Steering Paddles (< / >)
     commands
         .spawn((
-            VehicleBtnRoot,
+            LeftControlKind::SteerPads,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(20.0),
+                bottom: Val::Px(24.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(16.0),
+                ..default()
+            },
+        ))
+        .with_children(|row| {
+            for label in ["<", ">"] {
+                row.spawn((
+                    Node {
+                        width: Val::Px(74.0),
+                        height: Val::Px(74.0),
+                        border: UiRect::all(Val::Px(2.0)),
+                        border_radius: BorderRadius::all(Val::Px(14.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BorderColor::all(Color::srgba(0.18, 0.94, 0.68, 0.85)),
+                    BackgroundColor(Color::srgba(0.05, 0.10, 0.18, 0.84)),
+                ))
+                .with_child((
+                    Text::new(label),
+                    TextFont::from_font_size(28.0),
+                    TextColor(Color::srgb(0.92, 0.98, 1.0)),
+                ));
+            }
+        });
+
+    // Contextual DRIVE / FLY / EXIT Vehicle Button
+    commands
+        .spawn((
+            OverlayKind::VehicleBtn,
             Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
@@ -339,17 +587,43 @@ fn spawn_touch_hud(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.08, 0.78, 0.50, 0.92)),
         ))
         .with_child((
-            VehicleBtnLabel,
+            HudTextKind::VehicleBtn,
             Text::new("DRIVE"),
             TextFont::from_font_size(12.0),
             TextColor(Color::srgb(0.03, 0.06, 0.10)),
         ));
 
-    // Bottom-right non-overlapping ergonomic thumb-zone action buttons
+    // On-foot Weapon Switch / Ammo button (right: 184, bottom: 26)
+    commands
+        .spawn((
+            OverlayKind::WeaponBtn,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(184.0),
+                bottom: Val::Px(26.0),
+                width: Val::Px(66.0),
+                height: Val::Px(44.0),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(10.0)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BorderColor::all(Color::srgba(0.18, 0.92, 0.98, 0.85)),
+            BackgroundColor(Color::srgba(0.06, 0.11, 0.20, 0.88)),
+        ))
+        .with_child((
+            HudTextKind::WeaponBtn,
+            Text::new("9MM 15"),
+            TextFont::from_font_size(11.0),
+            TextColor(Color::srgb(0.92, 0.98, 1.0)),
+        ));
+
+    // Bottom-right non-overlapping thumb-zone action buttons
     let buttons = [
         (
             ActionButtonLabel::Primary,
-            "ROPE",
+            "FIRE",
             18.0,
             18.0,
             74.0,
@@ -365,7 +639,7 @@ fn spawn_touch_hud(mut commands: Commands) {
         ),
         (
             ActionButtonLabel::Mid,
-            "REEL",
+            "AIM",
             112.0,
             96.0,
             58.0,
@@ -407,13 +681,13 @@ fn spawn_touch_hud(mut commands: Commands) {
             ));
     }
 
-    // Compact Interactive 6x6 City Map Overlay (272x276 so it fits cleanly even on 320px-tall phones!)
+    // Compact Interactive 6x6 City Map Overlay (272x276)
     let box_size = 196.0_f32;
     let box_half = box_size * 0.5;
     let box_scale = 88.0_f32;
     commands
         .spawn((
-            MapOverlayRoot,
+            OverlayKind::MapModal,
             Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
@@ -437,7 +711,6 @@ fn spawn_touch_hud(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.04, 0.07, 0.14, 0.96)),
         ))
         .with_children(|panel| {
-            // Header row: Mode toggle + clear Close [X] button
             panel
                 .spawn(Node {
                     width: Val::Percent(100.0),
@@ -448,7 +721,7 @@ fn spawn_touch_hud(mut commands: Commands) {
                 })
                 .with_children(|hdr| {
                     hdr.spawn((
-                        MapModeLabel,
+                        HudTextKind::MapMode,
                         Text::new("TAP MAP: TELEPORT (TAP: PIN)"),
                         TextFont::from_font_size(10.5),
                         TextColor(Color::srgb(0.95, 0.97, 1.0)),
@@ -471,7 +744,6 @@ fn spawn_touch_hud(mut commands: Commands) {
                     ));
                 });
 
-            // 196x196 interactive map canvas box
             panel
                 .spawn((
                     Node {
@@ -485,7 +757,6 @@ fn spawn_touch_hud(mut commands: Commands) {
                     BackgroundColor(Color::srgb(0.07, 0.11, 0.20)),
                 ))
                 .with_children(|map_box| {
-                    // Avenue grid lines inside full map
                     for &frac in &[0.167_f32, 0.333, 0.5, 0.667, 0.833] {
                         map_box.spawn((
                             Node {
@@ -511,7 +782,6 @@ fn spawn_touch_hud(mut commands: Commands) {
                         ));
                     }
 
-                    // Helipad Marker (32, -32)
                     let hx = box_half + (32.0 / MAP_HALF_EXTENT) * box_scale;
                     let hz = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
                     map_box
@@ -535,7 +805,6 @@ fn spawn_touch_hud(mut commands: Commands) {
                             TextColor(Color::srgb(0.02, 0.05, 0.08)),
                         ));
 
-                    // Tank Yard Marker (-32, -32)
                     let tx = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
                     let tz = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
                     map_box
@@ -558,9 +827,8 @@ fn spawn_touch_hud(mut commands: Commands) {
                             TextColor(Color::srgb(0.02, 0.05, 0.08)),
                         ));
 
-                    // Live Hero dot on full map
                     map_box.spawn((
-                        MapHeroDot,
+                        MovingDotKind::FullMapHero,
                         Node {
                             position_type: PositionType::Absolute,
                             left: Val::Px(box_half - 5.0),
@@ -584,6 +852,336 @@ fn spawn_touch_hud(mut commands: Commands) {
                 },
             ));
         });
+
+    // ROPIUM Hacker Loading Screen Overlay
+    commands
+        .spawn((
+            OverlayKind::Loading,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                top: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(12.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.02, 0.04, 0.07)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("ROPIUM"),
+                TextFont::from_font_size(40.0),
+                TextColor(Color::srgb(0.14, 0.98, 0.64)),
+            ));
+            root.spawn((
+                Text::new("[ BOOTING OPEN-WORLD SANDBOX KERNEL ]"),
+                TextFont::from_font_size(12.0),
+                TextColor(Color::srgb(0.58, 0.78, 0.74)),
+            ));
+            root.spawn((
+                Node {
+                    width: Val::Px(260.0),
+                    height: Val::Px(10.0),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BorderColor::all(Color::srgba(0.14, 0.98, 0.64, 0.75)),
+                BackgroundColor(Color::srgb(0.06, 0.10, 0.15)),
+            ))
+            .with_child((
+                BarFillKind::Loading,
+                Node {
+                    width: Val::Percent(10.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.14, 0.98, 0.64)),
+            ));
+            root.spawn((
+                HudTextKind::LoadingPct,
+                Text::new("LOADING 0%"),
+                TextFont::from_font_size(12.0),
+                TextColor(Color::srgb(0.82, 0.96, 0.90)),
+            ));
+        });
+
+    // ROPIUM Hacker Main Menu Overlay (340x280 centered panel)
+    commands
+        .spawn((
+            OverlayKind::MainMenu,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                width: Val::Px(340.0),
+                height: Val::Px(280.0),
+                margin: UiRect {
+                    left: Val::Px(-170.0),
+                    top: Val::Px(-140.0),
+                    ..default()
+                },
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                padding: UiRect::all(Val::Px(16.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(12.0)),
+                ..default()
+            },
+            BorderColor::all(Color::srgba(0.14, 0.98, 0.64, 0.85)),
+            BackgroundColor(Color::srgba(0.03, 0.06, 0.10, 0.92)),
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Text::new("ROPIUM // TERMINAL"),
+                TextFont::from_font_size(24.0),
+                TextColor(Color::srgb(0.14, 0.98, 0.64)),
+            ));
+
+            // Row 1: PLAY
+            panel
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(42.0),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.08, 0.84, 0.54)),
+                ))
+                .with_child((
+                    Text::new("> LAUNCH SANDBOX"),
+                    TextFont::from_font_size(15.0),
+                    TextColor(Color::srgb(0.02, 0.06, 0.08)),
+                ));
+
+            // Row 2: AGENT select
+            panel
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(38.0),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BorderColor::all(Color::srgba(0.18, 0.84, 0.96, 0.7)),
+                    BackgroundColor(Color::srgba(0.06, 0.12, 0.20, 0.9)),
+                ))
+                .with_child((
+                    HudTextKind::MenuChar,
+                    Text::new("AGENT: VEX — Rope Tactician"),
+                    TextFont::from_font_size(12.5),
+                    TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                ));
+
+            // Row 3: STORY select
+            panel
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(38.0),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BorderColor::all(Color::srgba(0.98, 0.76, 0.18, 0.7)),
+                    BackgroundColor(Color::srgba(0.06, 0.12, 0.20, 0.9)),
+                ))
+                .with_child((
+                    HudTextKind::MenuStory,
+                    Text::new("STORY: SHADOW PROTOCOL"),
+                    TextFont::from_font_size(12.5),
+                    TextColor(Color::srgb(0.98, 0.86, 0.32)),
+                ));
+
+            // Row 4: THEME | SETTINGS
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(38.0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(10.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((
+                        Node {
+                            width: Val::Percent(50.0),
+                            height: Val::Percent(100.0),
+                            border: UiRect::all(Val::Px(1.5)),
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BorderColor::all(Color::srgba(0.55, 0.68, 0.82, 0.7)),
+                        BackgroundColor(Color::srgba(0.08, 0.13, 0.20, 0.92)),
+                    ))
+                    .with_child((
+                        HudTextKind::MenuTheme,
+                        Text::new("THEME: DARK"),
+                        TextFont::from_font_size(12.0),
+                        TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                    ));
+
+                    row.spawn((
+                        Node {
+                            width: Val::Percent(50.0),
+                            height: Val::Percent(100.0),
+                            border: UiRect::all(Val::Px(1.5)),
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BorderColor::all(Color::srgba(0.14, 0.98, 0.64, 0.7)),
+                        BackgroundColor(Color::srgba(0.08, 0.13, 0.20, 0.92)),
+                    ))
+                    .with_child((
+                        Text::new("SETTINGS"),
+                        TextFont::from_font_size(12.0),
+                        TextColor(Color::srgb(0.18, 0.98, 0.68)),
+                    ));
+                });
+        });
+
+    // ROPIUM Settings Modal Overlay (340x300 centered panel)
+    commands
+        .spawn((
+            OverlayKind::Settings,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                width: Val::Px(340.0),
+                height: Val::Px(300.0),
+                margin: UiRect {
+                    left: Val::Px(-170.0),
+                    top: Val::Px(-150.0),
+                    ..default()
+                },
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                padding: UiRect::all(Val::Px(12.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(12.0)),
+                ..default()
+            },
+            BorderColor::all(Color::srgba(0.14, 0.98, 0.64, 0.85)),
+            BackgroundColor(Color::srgba(0.03, 0.06, 0.10, 0.95)),
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Text::new("ROPIUM // SETTINGS"),
+                TextFont::from_font_size(18.0),
+                TextColor(Color::srgb(0.14, 0.98, 0.64)),
+            ));
+
+            let rows: [(HudTextKind, &str); 6] = [
+                (HudTextKind::SettingsTheme, "UI THEME: DARK"),
+                (HudTextKind::SettingsDriving, "DRIVING: GTA PEDALS"),
+                (HudTextKind::SettingsAudio, "AUDIO SFX: ON (80%)"),
+                (HudTextKind::SettingsSens, "SENSITIVITY: NORMAL"),
+                (HudTextKind::SettingsChar, "AGENT: VEX"),
+                (HudTextKind::SettingsStory, "STORY: SHADOW PROTOCOL"),
+            ];
+
+            for (kind, initial) in rows {
+                panel
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(30.0),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BorderColor::all(Color::srgba(0.45, 0.62, 0.78, 0.55)),
+                        BackgroundColor(Color::srgba(0.08, 0.13, 0.22, 0.90)),
+                    ))
+                    .with_child((
+                        kind,
+                        Text::new(initial),
+                        TextFont::from_font_size(11.5),
+                        TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                    ));
+            }
+
+            panel
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(34.0),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.08, 0.84, 0.54)),
+                ))
+                .with_child((
+                    Text::new("RESUME GAME"),
+                    TextFont::from_font_size(13.0),
+                    TextColor(Color::srgb(0.02, 0.06, 0.08)),
+                ));
+        });
+
+    // WASTED Recovery Banner Overlay
+    commands
+        .spawn((
+            OverlayKind::Wasted,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                width: Val::Px(300.0),
+                height: Val::Px(90.0),
+                margin: UiRect {
+                    left: Val::Px(-150.0),
+                    top: Val::Px(-45.0),
+                    ..default()
+                },
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(10.0)),
+                ..default()
+            },
+            BorderColor::all(Color::srgb(0.98, 0.20, 0.24)),
+            BackgroundColor(Color::srgba(0.10, 0.02, 0.03, 0.92)),
+        ))
+        .with_children(|wasted| {
+            wasted.spawn((
+                Text::new("WASTED"),
+                TextFont::from_font_size(32.0),
+                TextColor(Color::srgb(0.98, 0.24, 0.28)),
+            ));
+            wasted.spawn((
+                Text::new("REBOOTING AGENT AT CENTRAL PLAZA..."),
+                TextFont::from_font_size(11.0),
+                TextColor(Color::srgb(0.92, 0.82, 0.84)),
+            ));
+        });
 }
 
 pub fn handle_map_tap(
@@ -598,7 +1196,6 @@ pub fn handle_map_tap(
     let modal_top = h * 0.5 - 138.0;
     let modal_bottom = h * 0.5 + 138.0;
 
-    // Tap outside modal closes it immediately
     if pos.x < modal_left || pos.x > modal_right || pos.y < modal_top || pos.y > modal_bottom {
         state.map_open = false;
         return;
@@ -607,19 +1204,16 @@ pub fn handle_map_tap(
     let map_left = w * 0.5 - 98.0;
     let map_top = modal_top + 46.0;
 
-    // Top-right red [X] close button inside modal header
     if pos.x >= modal_right - 44.0 && pos.y <= modal_top + 44.0 {
         state.map_open = false;
         return;
     }
 
-    // Rest of modal header toggles Fast Travel vs Waypoint pin mode
     if pos.y < map_top {
         state.map_pin_mode = !state.map_pin_mode;
         return;
     }
 
-    // Tap inside 196x196 map box
     if pos.x >= map_left
         && pos.x <= map_left + 196.0
         && pos.y >= map_top
@@ -638,13 +1232,100 @@ pub fn handle_map_tap(
     }
 }
 
+fn handle_menu_or_settings_tap(
+    pos: Vec2,
+    w: f32,
+    h: f32,
+    session: &mut GameSession,
+    settings: &mut GameSettings,
+    selected_char: &mut SelectedCharacter,
+    mission: &mut StoryMissionState,
+    vitals: &PlayerVitals,
+) {
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+
+    if session.phase == GamePhase::MainMenu {
+        let top = cy - 140.0;
+        let rel_y = pos.y - top;
+        if (pos.x - cx).abs() > 175.0 || rel_y < 0.0 || rel_y > 280.0 {
+            return;
+        }
+        if rel_y >= 52.0 && rel_y <= 104.0 {
+            session.phase = GamePhase::Playing;
+        } else if rel_y > 104.0 && rel_y <= 152.0 {
+            selected_char.id = selected_char.id.next();
+            selected_char.dirty = true;
+        } else if rel_y > 152.0 && rel_y <= 204.0 {
+            let next_story = mission.storyline.next();
+            mission.select_storyline(next_story, vitals.kills, 0);
+        } else if rel_y > 204.0 {
+            if pos.x < cx {
+                settings.theme = match settings.theme {
+                    UiTheme::Dark => UiTheme::Light,
+                    UiTheme::Light => UiTheme::Dark,
+                };
+            } else {
+                session.return_to_playing = false;
+                session.phase = GamePhase::Settings;
+            }
+        }
+    } else if session.phase == GamePhase::Settings {
+        let top = cy - 150.0;
+        let rel_y = pos.y - top;
+        if (pos.x - cx).abs() > 175.0 || rel_y < 0.0 || rel_y > 300.0 {
+            session.phase = if session.return_to_playing {
+                GamePhase::Playing
+            } else {
+                GamePhase::MainMenu
+            };
+            return;
+        }
+        if rel_y >= 36.0 && rel_y < 72.0 {
+            settings.theme = match settings.theme {
+                UiTheme::Dark => UiTheme::Light,
+                UiTheme::Light => UiTheme::Dark,
+            };
+        } else if rel_y >= 72.0 && rel_y < 108.0 {
+            settings.driving_mode = match settings.driving_mode {
+                DrivingControlMode::Pedals => DrivingControlMode::Joystick,
+                DrivingControlMode::Joystick => DrivingControlMode::Pedals,
+            };
+        } else if rel_y >= 108.0 && rel_y < 144.0 {
+            settings.sound_enabled = !settings.sound_enabled;
+        } else if rel_y >= 144.0 && rel_y < 180.0 {
+            settings.look_sensitivity = if settings.look_sensitivity < 0.8 {
+                1.0
+            } else if settings.look_sensitivity < 1.25 {
+                1.45
+            } else {
+                0.65
+            };
+        } else if rel_y >= 180.0 && rel_y < 216.0 {
+            selected_char.id = selected_char.id.next();
+            selected_char.dirty = true;
+        } else if rel_y >= 216.0 && rel_y < 252.0 {
+            let next_story = mission.storyline.next();
+            mission.select_storyline(next_story, vitals.kills, 0);
+        } else if rel_y >= 252.0 {
+            session.phase = GamePhase::Playing;
+        }
+    }
+}
+
 fn gather_mobile_touch_and_keyboard_input(
     touches: Res<Touches>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mut mouse_motion: MessageReader<MouseMotion>,
     windows: Query<&Window>,
+    mut session: ResMut<GameSession>,
+    mut settings: ResMut<GameSettings>,
+    mut selected_char: ResMut<SelectedCharacter>,
+    mut mission: ResMut<StoryMissionState>,
+    vitals: Res<PlayerVitals>,
     active_vehicle: Res<ActiveVehicle>,
+    weapons: Res<WeaponLoadout>,
     mut waypoint: ResMut<WaypointState>,
     mut state: ResMut<TouchInputState>,
 ) {
@@ -653,9 +1334,77 @@ fn gather_mobile_touch_and_keyboard_input(
     };
     let w = window.width().max(1.0);
     let h = window.height().max(1.0);
-    let veh_btn_visible = active_vehicle.entity.is_some() || active_vehicle.nearby_entity.is_some();
 
-    // Clear stale touch IDs automatically (prevents stuck touches on Android TouchPhase::Canceled)
+    // Drain mouse motion every frame so event queue never builds up
+    let mut raw_mouse_delta = Vec2::ZERO;
+    for motion in mouse_motion.read() {
+        raw_mouse_delta += motion.delta;
+    }
+
+    // Handle Loading / MainMenu / Settings / Wasted overlays before gameplay controls
+    if session.phase != GamePhase::Playing {
+        state.move_axis = Vec2::ZERO;
+        state.look_delta = Vec2::ZERO;
+        state.fire_held = false;
+        state.rope_held = false;
+        state.gas_held = false;
+        state.brake_held = false;
+        state.steer_left_held = false;
+        state.steer_right_held = false;
+
+        if session.phase == GamePhase::MainMenu
+            && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space))
+        {
+            session.phase = GamePhase::Playing;
+            return;
+        }
+        if session.phase == GamePhase::Settings && keys.just_pressed(KeyCode::Escape) {
+            session.phase = if session.return_to_playing {
+                GamePhase::Playing
+            } else {
+                GamePhase::MainMenu
+            };
+            return;
+        }
+
+        for touch in touches.iter_just_pressed() {
+            handle_menu_or_settings_tap(
+                touch.position(),
+                w,
+                h,
+                &mut session,
+                &mut settings,
+                &mut selected_char,
+                &mut mission,
+                &vitals,
+            );
+        }
+        if mouse_buttons.just_pressed(MouseButton::Left) {
+            if let Some(cursor) = window.cursor_position() {
+                handle_menu_or_settings_tap(
+                    cursor,
+                    w,
+                    h,
+                    &mut session,
+                    &mut settings,
+                    &mut selected_char,
+                    &mut mission,
+                    &vitals,
+                );
+            }
+        }
+        return;
+    }
+
+    let veh_btn_visible = active_vehicle.entity.is_some() || active_vehicle.nearby_entity.is_some();
+    let pedals_active = settings.driving_mode == DrivingControlMode::Pedals
+        && active_vehicle
+            .kind
+            .map(|k| k.uses_driving_pedals())
+            .unwrap_or(false);
+    let weapon_btn_visible = active_vehicle.entity.is_none();
+    let on_foot_gun = active_vehicle.entity.is_none() && weapons.active.is_gun();
+
     if let Some(id) = state.joystick_touch_id {
         if touches.get_pressed(id).is_none() {
             state.joystick_touch_id = None;
@@ -669,7 +1418,7 @@ fn gather_mobile_touch_and_keyboard_input(
 
     state.look_delta = Vec2::ZERO;
 
-    // Latch pulse events so FixedUpdate NEVER drops taps on low-FPS mobile phones
+    // Keyboard pulse shortcuts
     if keys.just_pressed(KeyCode::Space) {
         state.jump_queued = true;
     }
@@ -679,11 +1428,34 @@ fn gather_mobile_touch_and_keyboard_input(
     if keys.just_pressed(KeyCode::KeyV) {
         state.vehicle_toggle_queued = true;
     }
-    if keys.just_pressed(KeyCode::KeyM) || keys.just_pressed(KeyCode::Escape) {
-        if keys.just_pressed(KeyCode::Escape) {
+    if keys.just_pressed(KeyCode::Tab) {
+        state.weapon_switch_queued = true;
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        state.reload_queued = true;
+    }
+    if keys.just_pressed(KeyCode::KeyH) {
+        state.horn_queued = true;
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        selected_char.id = selected_char.id.next();
+        selected_char.dirty = true;
+    }
+    if keys.just_pressed(KeyCode::KeyP) {
+        session.return_to_playing = true;
+        session.phase = GamePhase::Settings;
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyM) {
+        state.map_open = !state.map_open;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        if state.map_open {
             state.map_open = false;
         } else {
-            state.map_open = !state.map_open;
+            session.return_to_playing = true;
+            session.phase = GamePhase::Settings;
+            return;
         }
     }
 
@@ -691,10 +1463,24 @@ fn gather_mobile_touch_and_keyboard_input(
     let mut touch_mid = false;
     let mut touch_top = false;
     let mut touch_low = false;
+    let mut touch_steer_left = false;
+    let mut touch_steer_right = false;
 
     for touch in touches.iter_just_pressed() {
         let pos = touch.position();
-        let zone = classify_hud_touch(pos, w, h, veh_btn_visible);
+        let zone = classify_hud_touch(
+            pos,
+            w,
+            h,
+            veh_btn_visible,
+            pedals_active,
+            weapon_btn_visible,
+        );
+        if zone == TouchZoneHit::SettingsToggle {
+            session.return_to_playing = true;
+            session.phase = GamePhase::Settings;
+            return;
+        }
         if zone == TouchZoneHit::MapToggle {
             state.map_open = !state.map_open;
             continue;
@@ -704,26 +1490,42 @@ fn gather_mobile_touch_and_keyboard_input(
             continue;
         }
         match zone {
-            TouchZoneHit::VehicleToggle => {
-                state.vehicle_toggle_queued = true;
-            }
+            TouchZoneHit::VehicleToggle => state.vehicle_toggle_queued = true,
+            TouchZoneHit::WeaponCycle => state.weapon_switch_queued = true,
             TouchZoneHit::Top => {
-                state.jump_queued = true;
+                if active_vehicle.kind == Some(VehicleKind::Tank) && pedals_active {
+                    state.slam_queued = true;
+                } else if active_vehicle
+                    .kind
+                    .map(|k| k.is_ground_car())
+                    .unwrap_or(false)
+                {
+                    state.horn_queued = true;
+                } else {
+                    state.jump_queued = true;
+                }
                 touch_top = true;
             }
             TouchZoneHit::Low => {
-                state.slam_queued = true;
+                if !pedals_active {
+                    state.slam_queued = true;
+                }
                 touch_low = true;
             }
             TouchZoneHit::Primary => {
-                if active_vehicle.kind == Some(VehicleKind::Tank) {
+                if active_vehicle.kind == Some(VehicleKind::Tank) && !pedals_active {
                     state.slam_queued = true;
                 }
                 touch_primary = true;
             }
             TouchZoneHit::Mid => {
+                if on_foot_gun {
+                    state.aim_held = !state.aim_held;
+                }
                 touch_mid = true;
             }
+            TouchZoneHit::SteerLeft => touch_steer_left = true,
+            TouchZoneHit::SteerRight => touch_steer_right = true,
             TouchZoneHit::Joystick => {
                 if state.joystick_touch_id.is_none() {
                     state.joystick_touch_id = Some(touch.id());
@@ -735,7 +1537,7 @@ fn gather_mobile_touch_and_keyboard_input(
                     state.look_touch_id = Some(touch.id());
                 }
             }
-            TouchZoneHit::MapToggle => {}
+            TouchZoneHit::MapToggle | TouchZoneHit::SettingsToggle => {}
         }
     }
 
@@ -750,33 +1552,77 @@ fn gather_mobile_touch_and_keyboard_input(
             } else if Some(touch.id()) == state.look_touch_id {
                 state.look_delta += touch.delta();
             } else {
-                match classify_hud_touch(pos, w, h, veh_btn_visible) {
+                match classify_hud_touch(
+                    pos,
+                    w,
+                    h,
+                    veh_btn_visible,
+                    pedals_active,
+                    weapon_btn_visible,
+                ) {
                     TouchZoneHit::Primary => touch_primary = true,
                     TouchZoneHit::Mid => touch_mid = true,
                     TouchZoneHit::Top => touch_top = true,
                     TouchZoneHit::Low => touch_low = true,
+                    TouchZoneHit::SteerLeft => touch_steer_left = true,
+                    TouchZoneHit::SteerRight => touch_steer_right = true,
                     _ => {}
                 }
             }
         }
     }
 
-    // Desktop / Web mouse support for HUD buttons, Joystick drag & Map
+    // Desktop / Web mouse support for HUD buttons, Steering Paddles, Joystick & Map
+    let mut mouse_on_hud = false;
     if let Some(cursor) = window.cursor_position() {
-        let zone = classify_hud_touch(cursor, w, h, veh_btn_visible);
+        let zone = classify_hud_touch(
+            cursor,
+            w,
+            h,
+            veh_btn_visible,
+            pedals_active,
+            weapon_btn_visible,
+        );
+        mouse_on_hud = zone != TouchZoneHit::Look;
         if mouse_buttons.just_pressed(MouseButton::Left) {
-            if zone == TouchZoneHit::MapToggle {
+            if zone == TouchZoneHit::SettingsToggle {
+                session.return_to_playing = true;
+                session.phase = GamePhase::Settings;
+                return;
+            } else if zone == TouchZoneHit::MapToggle {
                 state.map_open = !state.map_open;
             } else if state.map_open {
                 handle_map_tap(cursor, w, h, &mut state, &mut waypoint);
             } else {
                 match zone {
                     TouchZoneHit::VehicleToggle => state.vehicle_toggle_queued = true,
-                    TouchZoneHit::Top => state.jump_queued = true,
-                    TouchZoneHit::Low => state.slam_queued = true,
-                    TouchZoneHit::Primary => {
-                        if active_vehicle.kind == Some(VehicleKind::Tank) {
+                    TouchZoneHit::WeaponCycle => state.weapon_switch_queued = true,
+                    TouchZoneHit::Top => {
+                        if active_vehicle.kind == Some(VehicleKind::Tank) && pedals_active {
                             state.slam_queued = true;
+                        } else if active_vehicle
+                            .kind
+                            .map(|k| k.is_ground_car())
+                            .unwrap_or(false)
+                        {
+                            state.horn_queued = true;
+                        } else {
+                            state.jump_queued = true;
+                        }
+                    }
+                    TouchZoneHit::Low => {
+                        if !pedals_active {
+                            state.slam_queued = true;
+                        }
+                    }
+                    TouchZoneHit::Primary => {
+                        if active_vehicle.kind == Some(VehicleKind::Tank) && !pedals_active {
+                            state.slam_queued = true;
+                        }
+                    }
+                    TouchZoneHit::Mid => {
+                        if on_foot_gun {
+                            state.aim_held = !state.aim_held;
                         }
                     }
                     TouchZoneHit::Joystick => {
@@ -800,6 +1646,8 @@ fn gather_mobile_touch_and_keyboard_input(
                     TouchZoneHit::Mid => touch_mid = true,
                     TouchZoneHit::Top => touch_top = true,
                     TouchZoneHit::Low => touch_low = true,
+                    TouchZoneHit::SteerLeft => touch_steer_left = true,
+                    TouchZoneHit::SteerRight => touch_steer_right = true,
                     _ => {}
                 }
             }
@@ -833,20 +1681,39 @@ fn gather_mobile_touch_and_keyboard_input(
         kb_axis.normalize_or_zero()
     };
 
-    // Always drain mouse_motion even when dragging joystick so browser event queue never backs up
     let allow_mouse_look = !state.map_open
         && !state.joystick_mouse_drag
-        && (mouse_buttons.pressed(MouseButton::Right) || mouse_buttons.pressed(MouseButton::Left));
-    for motion in mouse_motion.read() {
-        if allow_mouse_look {
-            state.look_delta += motion.delta;
-        }
+        && (mouse_buttons.pressed(MouseButton::Right)
+            || (mouse_buttons.pressed(MouseButton::Left) && !mouse_on_hud));
+    if allow_mouse_look {
+        state.look_delta += raw_mouse_delta;
     }
 
-    state.rope_held = touch_primary || keys.pressed(KeyCode::KeyE);
-    state.reel_held = touch_mid || keys.pressed(KeyCode::ShiftLeft);
+    // Driving pedals & steering paddles
+    state.steer_left_held = touch_steer_left;
+    state.steer_right_held = touch_steer_right;
+    state.gas_held = pedals_active && touch_primary;
+    state.brake_held = pedals_active && touch_low;
+
+    // On-foot Aim (Q key or right-click hold when gun active, plus mobile AIM toggle)
+    if keys.pressed(KeyCode::KeyQ) || (on_foot_gun && mouse_buttons.pressed(MouseButton::Right)) {
+        state.aim_held = true;
+    } else if keys.just_released(KeyCode::KeyQ)
+        || (on_foot_gun && mouse_buttons.just_released(MouseButton::Right))
+    {
+        state.aim_held = false;
+    }
+    if !on_foot_gun {
+        state.aim_held = false;
+    }
+
+    // Gun fire vs Grapple rope
+    state.fire_held = on_foot_gun && (touch_primary || keys.pressed(KeyCode::KeyJ));
+    state.rope_held = (!on_foot_gun && !pedals_active && touch_primary)
+        || keys.pressed(KeyCode::KeyE);
+    state.reel_held = (!on_foot_gun && touch_mid) || keys.pressed(KeyCode::ShiftLeft);
     state.ascend_held = touch_top || keys.pressed(KeyCode::Space);
-    state.descend_held = touch_low
+    state.descend_held = (!pedals_active && touch_low)
         || (active_vehicle.kind == Some(VehicleKind::Helicopter) && touch_primary)
         || keys.pressed(KeyCode::KeyF);
 }
@@ -863,80 +1730,161 @@ pub(crate) fn update_joystick_and_minimap_hud(
     time: Res<Time>,
     mut cache: Local<HudVisualCache>,
     state: Res<TouchInputState>,
+    settings: Res<GameSettings>,
+    selected_char: Res<SelectedCharacter>,
+    vitals: Res<PlayerVitals>,
+    mission: Res<StoryMissionState>,
     score: Res<CoreScore>,
     vehicle: Res<ActiveVehicle>,
     hero_q: Query<(&Transform, &LinearVelocity), With<Hero>>,
-    mut knob_q: Query<&mut Node, (With<JoystickKnob>, Without<MapHeroDot>, Without<MiniMapHeroDot>)>,
-    mut mini_dot_q: Query<&mut Node, (With<MiniMapHeroDot>, Without<JoystickKnob>, Without<MapHeroDot>)>,
-    mut map_dot_q: Query<&mut Node, (With<MapHeroDot>, Without<JoystickKnob>, Without<MiniMapHeroDot>)>,
-    mut hud_q: Query<&mut Text, With<HudText>>,
+    mut left_ctrl_q: Query<(&LeftControlKind, &mut Visibility)>,
+    mut dots_q: Query<(&MovingDotKind, &mut Node)>,
+    mut hud_text_q: Query<(&HudTextKind, &mut Text)>,
 ) {
-    // Quantize joystick knob updates so we only trigger Taffy UI layout when knob moves >= 2px.
-    // This eliminates drag-button frame lag in WebGL2 and Android.
+    // Toggle Joystick vs GTA Steering Paddles cleanly when entering/exiting cars/bikes/tanks
+    let use_pedals = settings.driving_mode == DrivingControlMode::Pedals
+        && vehicle
+            .kind
+            .map(|k| k.uses_driving_pedals())
+            .unwrap_or(false);
+    for (kind, mut vis) in &mut left_ctrl_q {
+        let want = match kind {
+            LeftControlKind::Joystick => !use_pedals,
+            LeftControlKind::SteerPads => use_pedals,
+        };
+        let target_vis = if want {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != target_vis {
+            *vis = target_vis;
+        }
+    }
+
     let target_knob = Vec2::new(
         (state.move_axis.x * 36.0).round(),
         (-state.move_axis.y * 36.0).round(),
     );
-    if (target_knob - cache.last_knob_px).length_squared() >= 4.0 {
-        if let Ok(mut knob) = knob_q.single_mut() {
-            knob.left = Val::Px(target_knob.x);
-            knob.top = Val::Px(target_knob.y);
-            cache.last_knob_px = target_knob;
-        }
+    let knob_moved = (target_knob - cache.last_knob_px).length_squared() >= 4.0;
+    if knob_moved {
+        cache.last_knob_px = target_knob;
     }
 
     let dt = time.delta_secs();
     cache.hud_timer += dt;
     cache.map_dot_timer += dt;
 
+    let mut update_dots = false;
+    let mut mini_hero_px = cache.last_mini_px;
+    let mut mini_mission_px = Vec2::new(42.0, 42.0);
+    let mut full_map_px = Vec2::new(93.0, 93.0);
+
     if let Ok((tf, vel)) = hero_q.single() {
         if cache.hud_timer >= 0.2 {
             cache.hud_timer = 0.0;
-            if let Ok(mut text) = hud_q.single_mut() {
-                let mode_str = vehicle.kind.map(|k| k.label()).unwrap_or("HERO");
-                let next_hud = format!(
-                    "{} · {:.0} m/s · Alt {:.0}m · Cores {}/{}",
-                    mode_str,
-                    vel.length(),
-                    (tf.translation.y - 1.0).max(0.0),
-                    score.collected,
-                    score.total
-                );
-                if **text != next_hud {
-                    **text = next_hud;
+            let mode_str = vehicle
+                .kind
+                .map(|k| k.label())
+                .unwrap_or(selected_char.id.profile().name);
+            let stars = match vitals.wanted_stars {
+                0 => "",
+                1 => " · *",
+                2 => " · **",
+                3 => " · ***",
+                4 => " · ****",
+                _ => " · *****",
+            };
+            let next_top = format!(
+                "ROPIUM · {} · ${} · {:.0}m/s · C:{}/{}{}",
+                mode_str,
+                vitals.cash,
+                vel.length(),
+                score.collected,
+                score.total,
+                stars
+            );
+            let (obj_txt, _, _) = mission.current_objective();
+            let banner_txt = if mission.banner_timer > 0.0 {
+                mission.banner_text.as_str()
+            } else {
+                ""
+            };
+            for (kind, mut text) in &mut hud_text_q {
+                match kind {
+                    HudTextKind::TopStats => {
+                        if **text != next_top {
+                            **text = next_top.clone();
+                        }
+                    }
+                    HudTextKind::MissionLine => {
+                        if **text != obj_txt {
+                            **text = obj_txt.into();
+                        }
+                    }
+                    HudTextKind::Banner => {
+                        if **text != banner_txt {
+                            **text = banner_txt.into();
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
 
-        // Throttled live minimap + full map hero dot updates (8 Hz, delta-guarded)
         if cache.map_dot_timer >= 0.12 {
             cache.map_dot_timer = 0.0;
-            let mini_x = (46.0 + (tf.translation.x / MAP_HALF_EXTENT) * 40.0 - 4.0)
-                .clamp(4.0, 80.0)
-                .round();
-            let mini_z = (46.0 + (tf.translation.z / MAP_HALF_EXTENT) * 40.0 - 4.0)
-                .clamp(4.0, 68.0)
-                .round();
-            let next_mini = Vec2::new(mini_x, mini_z);
-            if (next_mini - cache.last_mini_px).length_squared() >= 1.5 {
-                if let Ok(mut dot) = mini_dot_q.single_mut() {
-                    dot.left = Val::Px(mini_x);
-                    dot.top = Val::Px(mini_z);
-                    cache.last_mini_px = next_mini;
-                }
-            }
+            update_dots = true;
+            mini_hero_px = Vec2::new(
+                (46.0 + (tf.translation.x / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                    .clamp(4.0, 80.0)
+                    .round(),
+                (46.0 + (tf.translation.z / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                    .clamp(4.0, 68.0)
+                    .round(),
+            );
+            cache.last_mini_px = mini_hero_px;
 
-            if state.map_open {
-                if let Ok(mut dot) = map_dot_q.single_mut() {
-                    let mx = (98.0 + (tf.translation.x / MAP_HALF_EXTENT) * 88.0 - 5.0)
-                        .clamp(4.0, 182.0)
-                        .round();
-                    let mz = (98.0 + (tf.translation.z / MAP_HALF_EXTENT) * 88.0 - 5.0)
-                        .clamp(4.0, 182.0)
-                        .round();
-                    dot.left = Val::Px(mx);
-                    dot.top = Val::Px(mz);
+            let (_, m_pt, _) = mission.current_objective();
+            mini_mission_px = Vec2::new(
+                (46.0 + (m_pt.x / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                    .clamp(4.0, 80.0)
+                    .round(),
+                (46.0 + (m_pt.y / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                    .clamp(4.0, 68.0)
+                    .round(),
+            );
+            full_map_px = Vec2::new(
+                (98.0 + (tf.translation.x / MAP_HALF_EXTENT) * 88.0 - 5.0)
+                    .clamp(4.0, 182.0)
+                    .round(),
+                (98.0 + (tf.translation.z / MAP_HALF_EXTENT) * 88.0 - 5.0)
+                    .clamp(4.0, 182.0)
+                    .round(),
+            );
+        }
+    }
+
+    if knob_moved || update_dots {
+        for (kind, mut node) in &mut dots_q {
+            match kind {
+                MovingDotKind::JoystickKnob if knob_moved => {
+                    node.left = Val::Px(target_knob.x);
+                    node.top = Val::Px(target_knob.y);
                 }
+                MovingDotKind::MiniMapHero if update_dots => {
+                    node.left = Val::Px(mini_hero_px.x);
+                    node.top = Val::Px(mini_hero_px.y);
+                }
+                MovingDotKind::MiniMapMission if update_dots => {
+                    node.left = Val::Px(mini_mission_px.x);
+                    node.top = Val::Px(mini_mission_px.y);
+                }
+                MovingDotKind::FullMapHero if update_dots && state.map_open => {
+                    node.left = Val::Px(full_map_px.x);
+                    node.top = Val::Px(full_map_px.y);
+                }
+                _ => {}
             }
         }
     }
@@ -945,124 +1893,163 @@ pub(crate) fn update_joystick_and_minimap_hud(
 pub(crate) fn update_buttons_and_map_hud(
     mut last_crosshair_mode: Local<u8>,
     state: Res<TouchInputState>,
+    settings: Res<GameSettings>,
     rope: Res<RopeState>,
+    weapons: Res<WeaponLoadout>,
     vehicle: Res<ActiveVehicle>,
     mut crosshair_q: Query<&mut BorderColor, With<CrosshairDot>>,
-    mut veh_root_q: Query<
-        (&mut Visibility, &mut BackgroundColor),
-        (With<VehicleBtnRoot>, Without<MapOverlayRoot>),
-    >,
-    mut veh_label_q: Query<
-        &mut Text,
-        (
-            With<VehicleBtnLabel>,
-            Without<MapModeLabel>,
-            Without<ActionButtonLabel>,
-        ),
-    >,
-    mut map_root_q: Query<&mut Visibility, (With<MapOverlayRoot>, Without<VehicleBtnRoot>)>,
-    mut map_mode_q: Query<
-        &mut Text,
-        (
-            With<MapModeLabel>,
-            Without<VehicleBtnLabel>,
-            Without<ActionButtonLabel>,
-        ),
-    >,
-    mut action_labels_q: Query<
-        (&ActionButtonLabel, &mut Text),
-        (Without<VehicleBtnLabel>, Without<MapModeLabel>),
-    >,
+    mut overlays_q: Query<(&OverlayKind, &mut Visibility, &mut BackgroundColor)>,
+    mut hud_text_q: Query<(&HudTextKind, &mut Text), Without<ActionButtonLabel>>,
+    mut action_labels_q: Query<(&ActionButtonLabel, &mut Text), Without<HudTextKind>>,
 ) {
-    if let Ok((mut vis, mut bg)) = veh_root_q.single_mut() {
-        if let Some(kind) = vehicle.kind {
-            if *vis != Visibility::Visible {
-                *vis = Visibility::Visible;
-            }
-            let exit_col = Color::srgba(0.92, 0.25, 0.32, 0.92);
-            if bg.0 != exit_col {
-                bg.0 = exit_col;
-            }
-            if let Ok(mut label) = veh_label_q.single_mut() {
-                let next_lbl = format!("EXIT {}", kind.label());
-                if **label != next_lbl {
-                    **label = next_lbl;
+    let pedals_active = settings.driving_mode == DrivingControlMode::Pedals
+        && vehicle
+            .kind
+            .map(|k| k.uses_driving_pedals())
+            .unwrap_or(false);
+    let on_foot_gun = vehicle.entity.is_none() && weapons.active.is_gun();
+
+    for (kind, mut vis, mut bg) in &mut overlays_q {
+        match kind {
+            OverlayKind::VehicleBtn => {
+                if vehicle.kind.is_some() {
+                    if *vis != Visibility::Visible {
+                        *vis = Visibility::Visible;
+                    }
+                    let exit_col = Color::srgba(0.92, 0.25, 0.32, 0.92);
+                    if bg.0 != exit_col {
+                        bg.0 = exit_col;
+                    }
+                } else if vehicle.nearby_kind.is_some() {
+                    if *vis != Visibility::Visible {
+                        *vis = Visibility::Visible;
+                    }
+                    let enter_col = Color::srgba(0.08, 0.78, 0.50, 0.92);
+                    if bg.0 != enter_col {
+                        bg.0 = enter_col;
+                    }
+                } else if *vis != Visibility::Hidden {
+                    *vis = Visibility::Hidden;
                 }
             }
-        } else if let Some(kind) = vehicle.nearby_kind {
-            if *vis != Visibility::Visible {
-                *vis = Visibility::Visible;
-            }
-            let enter_col = Color::srgba(0.08, 0.78, 0.50, 0.92);
-            if bg.0 != enter_col {
-                bg.0 = enter_col;
-            }
-            if let Ok(mut label) = veh_label_q.single_mut() {
-                let next_lbl = match kind {
-                    VehicleKind::Helicopter => "FLY HELI",
-                    VehicleKind::Tank => "DRIVE TANK",
-                    VehicleKind::Police => "DRIVE COP",
-                    VehicleKind::Car => "DRIVE CAR",
+            OverlayKind::WeaponBtn => {
+                let target = if vehicle.entity.is_none() {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
                 };
-                if **label != next_lbl {
-                    **label = next_lbl.into();
+                if *vis != target {
+                    *vis = target;
                 }
             }
-        } else if *vis != Visibility::Hidden {
-            *vis = Visibility::Hidden;
-        }
-    }
-
-    if let Ok(mut map_vis) = map_root_q.single_mut() {
-        let target_vis = if state.map_open {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-        if *map_vis != target_vis {
-            *map_vis = target_vis;
-        }
-    }
-
-    if state.map_open {
-        if let Ok(mut mode_txt) = map_mode_q.single_mut() {
-            let next_mode = if state.map_pin_mode {
-                "TAP MAP: SET PIN (TAP: TELEPORT)"
-            } else {
-                "TAP MAP: TELEPORT (TAP: PIN)"
-            };
-            if **mode_txt != next_mode {
-                **mode_txt = next_mode.into();
+            OverlayKind::MapModal => {
+                let target = if state.map_open {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target {
+                    *vis = target;
+                }
             }
+            _ => {}
+        }
+    }
+
+    for (kind, mut text) in &mut hud_text_q {
+        match kind {
+            HudTextKind::VehicleBtn => {
+                let next_lbl = if let Some(vk) = vehicle.kind {
+                    format!("EXIT {}", vk.label())
+                } else if let Some(nk) = vehicle.nearby_kind {
+                    match nk {
+                        VehicleKind::Helicopter => "FLY HELI".into(),
+                        VehicleKind::Tank => "DRIVE TANK".into(),
+                        VehicleKind::Police => "DRIVE COP".into(),
+                        VehicleKind::Supercar => "DRIVE GT".into(),
+                        VehicleKind::Bike => "RIDE BIKE".into(),
+                        VehicleKind::Car => "DRIVE CAR".into(),
+                    }
+                } else {
+                    String::new()
+                };
+                if !next_lbl.is_empty() && **text != next_lbl {
+                    **text = next_lbl;
+                }
+            }
+            HudTextKind::WeaponBtn => {
+                let next_lbl = if weapons.active == WeaponKind::Rope {
+                    "ROPE".into()
+                } else if weapons.reload_timer > 0.0 {
+                    "RLD...".into()
+                } else {
+                    format!("{} {}", weapons.active.label(), weapons.current_ammo())
+                };
+                if **text != next_lbl {
+                    **text = next_lbl;
+                }
+            }
+            HudTextKind::MapMode if state.map_open => {
+                let next_mode = if state.map_pin_mode {
+                    "TAP MAP: SET PIN (TAP: TELEPORT)"
+                } else {
+                    "TAP MAP: TELEPORT (TAP: PIN)"
+                };
+                if **text != next_mode {
+                    **text = next_mode.into();
+                }
+            }
+            _ => {}
         }
     }
 
     for (slot, mut text) in &mut action_labels_q {
-        let next = match (vehicle.kind, slot) {
-            (Some(VehicleKind::Helicopter), ActionButtonLabel::Top) => "UP",
-            (Some(VehicleKind::Helicopter), ActionButtonLabel::Primary) => "DOWN",
-            (Some(VehicleKind::Helicopter), ActionButtonLabel::Mid) => "BOOST",
-            (Some(VehicleKind::Helicopter), ActionButtonLabel::Low) => "DESC",
-            (Some(VehicleKind::Tank), ActionButtonLabel::Primary) => "FIRE",
-            (Some(VehicleKind::Tank), ActionButtonLabel::Mid) => "BOOST",
-            (Some(VehicleKind::Tank), ActionButtonLabel::Low) => "FIRE",
-            (Some(VehicleKind::Tank), ActionButtonLabel::Top) => "AIM",
-            (Some(VehicleKind::Car | VehicleKind::Police), ActionButtonLabel::Primary) => "BRAKE",
-            (Some(VehicleKind::Car | VehicleKind::Police), ActionButtonLabel::Mid) => "TURBO",
-            (Some(VehicleKind::Car | VehicleKind::Police), ActionButtonLabel::Top) => "HORN",
-            (Some(VehicleKind::Car | VehicleKind::Police), ActionButtonLabel::Low) => "DRIFT",
-            (None, ActionButtonLabel::Primary) => "ROPE",
-            (None, ActionButtonLabel::Top) => "JUMP",
-            (None, ActionButtonLabel::Mid) => "REEL",
-            (None, ActionButtonLabel::Low) => "SLAM",
+        let next = match (vehicle.kind, pedals_active, on_foot_gun, slot) {
+            (Some(VehicleKind::Helicopter), _, _, ActionButtonLabel::Top) => "UP",
+            (Some(VehicleKind::Helicopter), _, _, ActionButtonLabel::Primary) => "DOWN",
+            (Some(VehicleKind::Helicopter), _, _, ActionButtonLabel::Mid) => "BOOST",
+            (Some(VehicleKind::Helicopter), _, _, ActionButtonLabel::Low) => "DESC",
+            (Some(VehicleKind::Tank), true, _, ActionButtonLabel::Primary) => "GAS",
+            (Some(VehicleKind::Tank), true, _, ActionButtonLabel::Low) => "BRK",
+            (Some(VehicleKind::Tank), true, _, ActionButtonLabel::Top) => "FIRE",
+            (Some(VehicleKind::Tank), true, _, ActionButtonLabel::Mid) => "NITRO",
+            (Some(VehicleKind::Tank), false, _, ActionButtonLabel::Primary) => "FIRE",
+            (Some(VehicleKind::Tank), false, _, ActionButtonLabel::Low) => "FIRE",
+            (Some(VehicleKind::Tank), false, _, ActionButtonLabel::Top) => "AIM",
+            (Some(VehicleKind::Tank), false, _, ActionButtonLabel::Mid) => "BOOST",
+            (Some(k), true, _, ActionButtonLabel::Primary) if k.is_ground_car() => "GAS",
+            (Some(k), true, _, ActionButtonLabel::Low) if k.is_ground_car() => "BRK",
+            (Some(k), true, _, ActionButtonLabel::Mid) if k.is_ground_car() => "NITRO",
+            (Some(k), true, _, ActionButtonLabel::Top) if k.is_ground_car() => "HORN",
+            (Some(k), false, _, ActionButtonLabel::Primary) if k.is_ground_car() => "BRAKE",
+            (Some(k), false, _, ActionButtonLabel::Low) if k.is_ground_car() => "DRIFT",
+            (Some(k), false, _, ActionButtonLabel::Mid) if k.is_ground_car() => "TURBO",
+            (Some(k), false, _, ActionButtonLabel::Top) if k.is_ground_car() => "HORN",
+            (None, _, true, ActionButtonLabel::Primary) => "FIRE",
+            (None, _, true, ActionButtonLabel::Mid) => {
+                if weapons.aim_held {
+                    "ADS*"
+                } else {
+                    "AIM"
+                }
+            }
+            (None, _, false, ActionButtonLabel::Primary) => "ROPE",
+            (None, _, false, ActionButtonLabel::Mid) => "REEL",
+            (None, _, _, ActionButtonLabel::Top) => "JUMP",
+            (None, _, _, ActionButtonLabel::Low) => "SLAM",
+            _ => "",
         };
-        if **text != next {
+        if !next.is_empty() && **text != next {
             **text = next.into();
         }
     }
 
-    let next_mode: u8 = if vehicle.kind == Some(VehicleKind::Tank) {
+    let next_mode: u8 = if weapons.hit_marker_timer > 0.0 {
+        4
+    } else if vehicle.kind == Some(VehicleKind::Tank) {
         1
+    } else if weapons.aim_held {
+        5
     } else if rope.active {
         2
     } else if rope.candidate_hit.is_some() {
@@ -1073,12 +2060,161 @@ pub(crate) fn update_buttons_and_map_hud(
     if next_mode != *last_crosshair_mode {
         if let Ok(mut border) = crosshair_q.single_mut() {
             *border = match next_mode {
+                4 => BorderColor::all(Color::srgb(1.0, 0.22, 0.24)),
+                5 => BorderColor::all(Color::srgb(0.14, 1.0, 0.62)),
                 1 => BorderColor::all(Color::srgb(1.0, 0.45, 0.12)),
                 2 => BorderColor::all(Color::srgb(0.98, 0.68, 0.14)),
                 3 => BorderColor::all(Color::srgb(0.14, 0.88, 0.96)),
-                _ => BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.7)),
+                _ => BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.72)),
             };
             *last_crosshair_mode = next_mode;
+        }
+    }
+}
+
+pub(crate) fn update_vitals_and_menus_hud(
+    session: Res<GameSession>,
+    settings: Res<GameSettings>,
+    selected_char: Res<SelectedCharacter>,
+    vitals: Res<PlayerVitals>,
+    mission: Res<StoryMissionState>,
+    mut overlays_q: Query<(&OverlayKind, &mut Visibility, &mut BackgroundColor)>,
+    mut bars_q: Query<(&BarFillKind, &mut Node)>,
+    mut texts_q: Query<(&HudTextKind, &mut Text)>,
+) {
+    let is_light = settings.theme == UiTheme::Light;
+    let panel_bg = if is_light {
+        Color::srgba(0.93, 0.96, 0.99, 0.95)
+    } else {
+        Color::srgba(0.03, 0.06, 0.10, 0.94)
+    };
+    let loading_bg = if is_light {
+        Color::srgb(0.94, 0.97, 0.99)
+    } else {
+        Color::srgb(0.02, 0.04, 0.07)
+    };
+
+    for (kind, mut vis, mut bg) in &mut overlays_q {
+        match kind {
+            OverlayKind::Loading => {
+                let target = if session.phase == GamePhase::Loading {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target {
+                    *vis = target;
+                }
+                if bg.0 != loading_bg {
+                    bg.0 = loading_bg;
+                }
+            }
+            OverlayKind::MainMenu => {
+                let target = if session.phase == GamePhase::MainMenu {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target {
+                    *vis = target;
+                }
+                if bg.0 != panel_bg {
+                    bg.0 = panel_bg;
+                }
+            }
+            OverlayKind::Settings => {
+                let target = if session.phase == GamePhase::Settings {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target {
+                    *vis = target;
+                }
+                if bg.0 != panel_bg {
+                    bg.0 = panel_bg;
+                }
+            }
+            OverlayKind::Wasted => {
+                let target = if session.phase == GamePhase::Wasted {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target {
+                    *vis = target;
+                }
+            }
+            OverlayKind::DamageVignette => {
+                let target = if vitals.damage_flash > 0.01 && session.phase == GamePhase::Playing {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target {
+                    *vis = target;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for (kind, mut node) in &mut bars_q {
+        let pct = match kind {
+            BarFillKind::Health => ((vitals.health / vitals.max_health.max(1.0)) * 100.0)
+                .clamp(0.0, 100.0)
+                .round(),
+            BarFillKind::Armor => ((vitals.armor / vitals.max_armor.max(1.0)) * 100.0)
+                .clamp(0.0, 100.0)
+                .round(),
+            BarFillKind::Loading => (session.load_progress * 100.0).clamp(0.0, 100.0).round(),
+        };
+        let target = Val::Percent(pct);
+        if node.width != target {
+            node.width = target;
+        }
+    }
+
+    let profile = selected_char.id.profile();
+    let theme_lbl = match settings.theme {
+        UiTheme::Dark => "DARK",
+        UiTheme::Light => "LIGHT",
+    };
+    let drive_lbl = match settings.driving_mode {
+        DrivingControlMode::Pedals => "GTA PEDALS",
+        DrivingControlMode::Joystick => "JOYSTICK",
+    };
+    let sens_lbl = if settings.look_sensitivity < 0.8 {
+        "LOW"
+    } else if settings.look_sensitivity > 1.25 {
+        "HIGH"
+    } else {
+        "NORMAL"
+    };
+
+    for (kind, mut text) in &mut texts_q {
+        let next: Option<String> = match kind {
+            HudTextKind::LoadingPct => {
+                Some(format!("LOADING {:.0}%", (session.load_progress * 100.0).clamp(0.0, 100.0)))
+            }
+            HudTextKind::MenuChar => Some(format!("AGENT: {} — {}", profile.name, profile.codename)),
+            HudTextKind::MenuStory => Some(format!("STORY: {}", mission.storyline.title())),
+            HudTextKind::MenuTheme => Some(format!("THEME: {theme_lbl}")),
+            HudTextKind::SettingsTheme => Some(format!("UI THEME: {theme_lbl}")),
+            HudTextKind::SettingsDriving => Some(format!("DRIVING: {drive_lbl}")),
+            HudTextKind::SettingsAudio => Some(format!(
+                "AUDIO SFX: {}",
+                if settings.sound_enabled { "ON" } else { "MUTED" }
+            )),
+            HudTextKind::SettingsSens => Some(format!("SENSITIVITY: {sens_lbl}")),
+            HudTextKind::SettingsChar => Some(format!("AGENT: {} ({})", profile.name, profile.codename)),
+            HudTextKind::SettingsStory => Some(format!("STORY: {}", mission.storyline.title())),
+            _ => None,
+        };
+        if let Some(val) = next {
+            if **text != val {
+                **text = val;
+            }
         }
     }
 }
