@@ -52,7 +52,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             bevy-rope-hero/target/
-          key: ${{ runner.os }}-bevy-android-${{ hashFiles('bevy-rope-hero/Cargo.toml', 'bevy-rope-hero/Cargo.lock') }}
+          key: ${{ runner.os }}-bevy-android-${{ hashFiles('bevy-rope-hero/Cargo.toml', 'bevy-rope-hero/Cargo.lock', 'bevy-rope-hero/patches/**') }}
           restore-keys: |
             ${{ runner.os }}-bevy-android-
 
@@ -63,6 +63,27 @@ jobs:
               curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
             fi
             cargo binstall --no-confirm cargo-ndk || cargo install cargo-ndk
+          fi
+
+      - name: Patch wgpu-hal Vulkan descriptor allocator for ARM Mali GPUs (gfx-rs/wgpu#10264)
+        working-directory: bevy-rope-hero
+        run: |
+          cargo fetch --target aarch64-linux-android
+          CRATE_TAR=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/cache" -name 'wgpu-hal-30.*.crate' | sort -V | tail -n 1)
+          if [ -z "$CRATE_TAR" ]; then
+            echo "ERROR: Could not locate wgpu-hal-30.*.crate in Cargo cache"
+            exit 1
+          fi
+          rm -rf /tmp/wgpu-hal-patched
+          mkdir -p /tmp/wgpu-hal-patched
+          tar -xzf "$CRATE_TAR" --strip-components=1 -C /tmp/wgpu-hal-patched
+          if grep -q 'ERROR_FRAGMENTED_POOL) => unreachable!' /tmp/wgpu-hal-patched/src/vulkan/descriptor.rs; then
+            cp -f patches/wgpu-hal-30.0.2-descriptor.rs /tmp/wgpu-hal-patched/src/vulkan/descriptor.rs
+            mkdir -p .cargo
+            printf '[patch.crates-io]\nwgpu-hal = { path = "/tmp/wgpu-hal-patched" }\n' > .cargo/config.toml
+            echo "Applied Mali VK_ERROR_FRAGMENTED_POOL patch to $CRATE_TAR"
+          else
+            echo "wgpu-hal already contains Mali descriptor pool recovery"
           fi
 
       - name: Compile Bevy 0.20 + Avian3D 0.8 for arm64-v8a & bundle libc++_shared.so
