@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import type { VehicleStyle } from './gameConfig';
 import {
+  cloneSkinnedGlb,
+  cloneStaticGlb,
+  GLB_DOWNTOWN_BUILDINGS,
+  GLB_MODELS,
+  GLB_OUTER_BUILDINGS,
+} from './glbLoader';
+import {
   createAsphaltTexture,
   createFacadeTexture,
   createRoadStripTexture,
@@ -116,7 +123,9 @@ export interface CityWorld {
   cores: EnergyCore[];
   npcs: NpcCitizen[];
   pickups: SupplyPickup[];
+  mixers: THREE.AnimationMixer[];
   disposables: Array<{ dispose: () => void }>;
+  cancelAsyncLoads: () => void;
 }
 
 function seededRand(seed: number): () => number {
@@ -136,7 +145,14 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
   const helicopters: HelicopterVehicle[] = [];
   const tanks: TankVehicle[] = [];
   const cores: EnergyCore[] = [];
+  const mixers: THREE.AnimationMixer[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
+  let cancelled = false;
+  const cancelAsyncLoads = () => {
+    cancelled = true;
+    mixers.forEach((m) => m.stopAllAction());
+    mixers.length = 0;
+  };
 
   const rand = seededRand(42026);
 
@@ -246,6 +262,50 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
   plazaRing.rotation.x = -Math.PI / 2;
   plazaRing.position.set(0, 0.295, 0);
   root.add(plazaRing);
+
+  // Central GTA Plaza Fountain (CC0 GLB) right in front of Spawn Plaza
+  colliders.push({
+    minX: -2.2,
+    maxX: 2.2,
+    minY: 0,
+    maxY: 2.6,
+    minZ: -6.8,
+    maxZ: -2.4,
+    center: new THREE.Vector3(0, 1.3, -4.6),
+    width: 4.4,
+    depth: 4.4,
+  });
+  void cloneStaticGlb(GLB_MODELS.maps.fountain, !isSoftwareGl, !isSoftwareGl)
+    .then((fountainObj) => {
+      if (cancelled) return;
+      fountainObj.position.set(0, 0.28, -4.6);
+      fountainObj.scale.setScalar(0.68);
+      root.add(fountainObj);
+    })
+    .catch(() => {
+      // Fallback safely if offline
+    });
+
+  // Vice-City Boulevard Palm Trees (CC0 GLB) on open downtown sidewalk corners
+  const palmSpots: Array<[number, number]> = [
+    [15.5, 46.5], [-15.5, 46.5], [15.5, -46.5], [-15.5, -46.5],
+    [46.5, 15.5], [-46.5, 15.5], [46.5, -15.5], [-46.5, -15.5],
+    [15.5, 78.5], [-15.5, 78.5], [15.5, -78.5], [-15.5, -78.5],
+    [78.5, 15.5], [-78.5, 15.5], [78.5, -15.5], [-78.5, -15.5],
+  ];
+  palmSpots.forEach(([px, pz], pi) => {
+    void cloneStaticGlb(GLB_MODELS.maps.palmTree, !isSoftwareGl, false)
+      .then((palmObj) => {
+        if (cancelled) return;
+        palmObj.position.set(px, 0.28, pz);
+        palmObj.rotation.y = pi * 0.95;
+        palmObj.scale.setScalar(1.05);
+        root.add(palmObj);
+      })
+      .catch(() => {
+        // Ignore if asset unavailable
+      });
+  });
 
   // Shared materials for city blocks, sidewalks, and skyscrapers
   const sidewalkMat = new THREE.MeshStandardMaterial({
@@ -383,54 +443,54 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
         root.add(pole, lamp);
       }
 
+      const isOuterRing = Math.abs(bx) >= 150 || Math.abs(bz) >= 150;
       const w = 18 + Math.floor(rand() * 8);
       const d = 18 + Math.floor(rand() * 8);
-      const h = 34 + Math.floor(rand() * 68);
+      const h = isOuterRing
+        ? 14 + Math.floor(rand() * 24)
+        : 30 + Math.floor(rand() * 48);
 
       const towerGroup = new THREE.Group();
       towerGroup.position.set(bx, 0.24, bz);
 
-      const podiumH = 4.5;
-      const podiumGeo = new THREE.BoxGeometry(w + 2.4, podiumH, d + 2.4);
-      const podium = new THREE.Mesh(podiumGeo, trimMat);
-      podium.position.y = podiumH / 2;
-      podium.castShadow = !isSoftwareGl;
-      podium.receiveShadow = !isSoftwareGl;
-      towerGroup.add(podium);
-      disposables.push(podiumGeo);
-
-      const shaftH = h - podiumH;
-      const shaftGeo = new THREE.BoxGeometry(w, shaftH, d);
+      // Instant placeholder block visible during the ~30ms GLB load, replaced cleanly once GLB arrives
+      const placeholderGroup = new THREE.Group();
+      const shaftGeo = new THREE.BoxGeometry(w, h, d);
       const useWarm = rand() > 0.45;
       const shaft = new THREE.Mesh(shaftGeo, useWarm ? towerMatWarm : towerMatCool);
-      shaft.position.y = podiumH + shaftH / 2;
+      shaft.position.y = h / 2;
       shaft.castShadow = !isSoftwareGl;
       shaft.receiveShadow = !isSoftwareGl;
-      towerGroup.add(shaft);
+      placeholderGroup.add(shaft);
       disposables.push(shaftGeo);
 
-      const crownW = w * 0.65;
-      const crownD = d * 0.65;
-      const crownH = 4.6;
-      const crownGeo = new THREE.BoxGeometry(crownW, crownH, crownD);
-      const crown = new THREE.Mesh(crownGeo, trimMat);
-      crown.position.y = h + crownH / 2;
-      towerGroup.add(crown);
-      disposables.push(crownGeo);
-
-      const spireGeo = new THREE.CylinderGeometry(0.16, 0.4, 7.5, 8);
-      const spire = new THREE.Mesh(spireGeo, useWarm ? beaconMat : cyanAccentMat);
-      spire.position.y = h + crownH + 3.75;
-      towerGroup.add(spire);
-      disposables.push(spireGeo);
-
-      const ledgeGeo = new THREE.BoxGeometry(w + 0.7, 0.75, d + 0.7);
-      const ledge = new THREE.Mesh(ledgeGeo, useWarm ? beaconMat : cyanAccentMat);
-      ledge.position.y = h - 0.35;
-      towerGroup.add(ledge);
-      disposables.push(ledgeGeo);
-
+      towerGroup.add(placeholderGroup);
       root.add(towerGroup);
+
+      // Upgrade block visual with CC0 GTA skyscraper / apartment / shop / warehouse .glb
+      const catalog = isOuterRing ? GLB_OUTER_BUILDINGS : GLB_DOWNTOWN_BUILDINGS;
+      const spec = catalog[blockIdx % catalog.length];
+      const quarterTurn = blockIdx % 4;
+      const rotY = quarterTurn * (Math.PI / 2);
+      const fitW = quarterTurn % 2 === 1 ? d : w;
+      const fitD = quarterTurn % 2 === 1 ? w : d;
+      const scaleX = fitW / spec.rawW;
+      const scaleY = h / spec.rawH;
+      const scaleZ = fitD / spec.rawD;
+      const baseOffsetY = -spec.minY * scaleY;
+
+      void cloneStaticGlb(spec.url, !isSoftwareGl, !isSoftwareGl)
+        .then((glbBuilding) => {
+          if (cancelled) return;
+          glbBuilding.position.y = baseOffsetY;
+          glbBuilding.rotation.y = rotY;
+          glbBuilding.scale.set(scaleX, scaleY, scaleZ);
+          towerGroup.remove(placeholderGroup);
+          towerGroup.add(glbBuilding);
+        })
+        .catch(() => {
+          // Keep procedural fallback tower if offline
+        });
 
       const roofWorldY = 0.24 + h;
       colliders.push({
@@ -610,21 +670,22 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       wR.position.set(0, 0.36, -0.92);
       carGroup.add(frame, shield, wF, wR);
     } else {
+      const placeholderCar = new THREE.Group();
       const chassis = new THREE.Mesh(chassisGeo, paintMat);
       chassis.position.y = style === 'supercar' ? 0.56 : 0.68;
       if (style === 'supercar') chassis.scale.set(1.06, 0.78, 1.06);
       chassis.castShadow = !isSoftwareGl;
-      carGroup.add(chassis);
+      placeholderCar.add(chassis);
 
       const cabin = new THREE.Mesh(cabinGeo, isPolice ? policeRoofMat : glassMat);
       cabin.position.set(0, style === 'supercar' ? 1.06 : 1.32, -0.15);
       if (style === 'supercar') cabin.scale.set(0.95, 0.78, 0.92);
-      carGroup.add(cabin);
+      placeholderCar.add(cabin);
 
       if (style === 'supercar') {
         const spoiler = new THREE.Mesh(spoilerGeo, wheelMat);
         spoiler.position.set(0, 1.08, -2.12);
-        carGroup.add(spoiler);
+        placeholderCar.add(spoiler);
       }
 
       if (isPolice) {
@@ -632,7 +693,7 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
         barRed.position.set(-0.34, 1.72, -0.15);
         const barBlue = new THREE.Mesh(sirenGeo, sirenBlueMat);
         barBlue.position.set(0.34, 1.72, -0.15);
-        carGroup.add(barRed, barBlue);
+        placeholderCar.add(barRed, barBlue);
       }
 
       const wheelOffsets: Array<[number, number]> = [
@@ -644,20 +705,38 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       for (const [wx, wz] of wheelOffsets) {
         const wheel = new THREE.Mesh(wheelGeo, wheelMat);
         wheel.position.set(wx, 0.4, wz);
-        carGroup.add(wheel);
+        placeholderCar.add(wheel);
       }
+      carGroup.add(placeholderCar);
 
-      const hlGeo = new THREE.BoxGeometry(0.4, 0.2, 0.1);
-      disposables.push(hlGeo);
-      const hlL = new THREE.Mesh(hlGeo, headlightMat);
-      hlL.position.set(-0.68, 0.72, 2.2);
-      const hlR = new THREE.Mesh(hlGeo, headlightMat);
-      hlR.position.set(0.68, 0.72, 2.2);
-      const tlL = new THREE.Mesh(hlGeo, taillightMat);
-      tlL.position.set(-0.68, 0.72, -2.2);
-      const tlR = new THREE.Mesh(hlGeo, taillightMat);
-      tlR.position.set(0.68, 0.72, -2.2);
-      carGroup.add(hlL, hlR, tlL, tlR);
+      // Swap placeholder car with CC0 GTA .glb vehicle once loaded
+      const carGlbUrl =
+        style === 'supercar'
+          ? GLB_MODELS.cars.supercar
+          : isPolice
+            ? GLB_MODELS.cars.police
+            : idx % 2 === 1
+              ? GLB_MODELS.cars.taxi
+              : GLB_MODELS.cars.sedan;
+      const carScale: [number, number, number] =
+        style === 'supercar'
+          ? [1.75, 1.4, 1.62]
+          : isPolice
+            ? [1.42, 1.35, 1.48]
+            : idx % 2 === 1
+              ? [1.42, 1.32, 1.54]
+              : [1.42, 1.35, 1.62];
+
+      void cloneStaticGlb(carGlbUrl, !isSoftwareGl, false)
+        .then((glbCar) => {
+          if (cancelled) return;
+          glbCar.scale.set(carScale[0], carScale[1], carScale[2]);
+          carGroup.remove(placeholderCar);
+          carGroup.add(glbCar);
+        })
+        .catch(() => {
+          // Keep procedural fallback car if offline
+        });
     }
 
     const pos =
@@ -743,6 +822,7 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
 
   npcSpawns.forEach((sp, i) => {
     const group = new THREE.Group();
+    const placeholderNpc = new THREE.Group();
     const torsoMat = sp.hostile ? hostileSuitMat : citizenMats[i % citizenMats.length];
     const head = new THREE.Mesh(npcHeadGeo, sp.hostile ? hostileSuitMat : skinMat);
     head.position.set(0, 1.56, 0);
@@ -752,12 +832,33 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     legL.position.set(-0.12, 0.36, 0);
     const legR = new THREE.Mesh(npcLegGeo, wheelMat);
     legR.position.set(0.12, 0.36, 0);
-    group.add(head, torso, legL, legR);
+    placeholderNpc.add(head, torso, legL, legR);
+    group.add(placeholderNpc);
+
     if (sp.hostile) {
-      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.14), hostileVisorMat);
-      visor.position.set(0, 1.58, 0.14);
-      group.add(visor);
+      const pipGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+      disposables.push(pipGeo);
+      const pip = new THREE.Mesh(pipGeo, hostileVisorMat);
+      pip.position.set(0, 2.15, 0);
+      group.add(pip);
     }
+
+    const charUrl = sp.hostile ? GLB_MODELS.characters.guard : GLB_MODELS.characters.npc;
+    void cloneSkinnedGlb(charUrl, 'walk', !isSoftwareGl)
+      .then(({ root: charRoot, mixer }) => {
+        if (cancelled) {
+          mixer.stopAllAction();
+          return;
+        }
+        charRoot.scale.setScalar(2.55);
+        group.remove(placeholderNpc);
+        group.add(charRoot);
+        mixers.push(mixer);
+      })
+      .catch(() => {
+        // Keep procedural fallback character if offline
+      });
+
     const home = new THREE.Vector3(sp.x, 0.04, sp.z);
     group.position.copy(home);
     root.add(group);
@@ -828,7 +929,9 @@ export function buildCityWorld(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     cores,
     npcs,
     pickups,
+    mixers,
     disposables,
+    cancelAsyncLoads,
   };
 }
 

@@ -795,6 +795,11 @@ export class RopeHeroEngine {
           THREE.MathUtils.clamp(0.62 - heightAboveGround * 0.025, 0.08, 0.62);
       }
 
+      // Update animated .glb citizens & guards
+      for (let mi = 0; mi < this.city.mixers.length; mi++) {
+        this.city.mixers[mi].update(dt);
+      }
+
       // Sync bullet tracers
       this.syncTracers();
 
@@ -1028,6 +1033,7 @@ export class RopeHeroEngine {
 
     this.audio.dispose();
     this.envRT.dispose();
+    this.city.cancelAsyncLoads();
     this.city.disposables.forEach((d) => d.dispose());
     this.heroRig.disposables.forEach((d) => d.dispose());
 

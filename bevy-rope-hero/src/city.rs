@@ -3,6 +3,11 @@ use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+use crate::assets_loader::{
+    build_character_anim_graph, glb_scene_root, GlbCharacterAnim, GLB_CAR_POLICE, GLB_CAR_SEDAN,
+    GLB_CAR_SUPERCAR, GLB_CAR_TAXI, GLB_CHAR_GUARD, GLB_CHAR_NPC, GLB_DOWNTOWN_BUILDINGS,
+    GLB_MAP_FOUNTAIN, GLB_MAP_PALM_TREE, GLB_OUTER_BUILDINGS,
+};
 use crate::audio::{SfxEvent, SfxQueue};
 use crate::game_state::{
     BulletTracer, GamePhase, GameSession, PlayerVitals, WeaponLoadout,
@@ -111,56 +116,6 @@ impl Plugin for CityPlugin {
     }
 }
 
-fn create_window_facade_image(warm: bool) -> Image {
-    let w = 64_u32;
-    let h = 128_u32;
-    let mut data = Vec::with_capacity((w * h * 4) as usize);
-
-    for y in 0..h {
-        for x in 0..w {
-            let cell_x = x % 8;
-            let cell_y = y % 8;
-            let col = x / 8;
-            let row = y / 8;
-            let is_window = (1..=6).contains(&cell_x) && (1..=5).contains(&cell_y);
-
-            let (r, g, b) = if is_window {
-                let seed = ((col * 73856093) ^ (row * 19349663)).wrapping_mul(16807);
-                let lit = (seed % 10) < 4;
-                if lit {
-                    if warm {
-                        (253_u8, 224_u8, 120_u8)
-                    } else {
-                        (110_u8, 231_u8, 250_u8)
-                    }
-                } else {
-                    (28_u8, 45_u8, 72_u8)
-                }
-            } else if warm {
-                (44_u8, 39_u8, 58_u8)
-            } else {
-                (26_u8, 42_u8, 66_u8)
-            };
-
-            data.push(r);
-            data.push(g);
-            data.push(b);
-            data.push(255);
-        }
-    }
-
-    Image::new(
-        Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-}
 
 /// Procedural road texture with yellow centerlines & dashed white lanes baked in.
 /// Replaces ~300 separate lane-dash entities with 14 textured meshes for mobile GPU savings.
@@ -208,6 +163,8 @@ fn create_road_image() -> Image {
 
 fn build_metropolis_world(
     mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -280,6 +237,43 @@ fn build_metropolis_world(
         Collider::cylinder(8.5, 0.28),
     ));
 
+    // Central GTA Plaza Fountain (CC0 GLB) right in front of Spawn Plaza
+    commands.spawn((
+        glb_scene_root(&asset_server, GLB_MAP_FOUNTAIN),
+        Transform::from_xyz(0.0, 0.28, -4.6).with_scale(Vec3::splat(0.68)),
+        RigidBody::Static,
+        Collider::cylinder(2.2, 2.2),
+    ));
+
+    // Vice-City Boulevard Palm Trees (CC0 GLB) on open downtown sidewalk corners
+    let palm_spots: [(f32, f32); 16] = [
+        (15.5, 46.5),
+        (-15.5, 46.5),
+        (15.5, -46.5),
+        (-15.5, -46.5),
+        (46.5, 15.5),
+        (-46.5, 15.5),
+        (46.5, -15.5),
+        (-46.5, -15.5),
+        (15.5, 78.5),
+        (-15.5, 78.5),
+        (15.5, -78.5),
+        (-15.5, -78.5),
+        (78.5, 15.5),
+        (-78.5, 15.5),
+        (78.5, -15.5),
+        (-78.5, -15.5),
+    ];
+    for (pi, &(px, pz)) in palm_spots.iter().enumerate() {
+        let yaw = (pi as f32) * 0.95;
+        commands.spawn((
+            glb_scene_root(&asset_server, GLB_MAP_PALM_TREE),
+            Transform::from_xyz(px, 0.28, pz)
+                .with_rotation(Quat::from_rotation_y(yaw))
+                .with_scale(Vec3::splat(1.05)),
+        ));
+    }
+
     // Materials for 6x6 city blocks
     let sidewalk_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.27, 0.32, 0.40),
@@ -287,32 +281,6 @@ fn build_metropolis_world(
         ..default()
     });
     let sidewalk_mesh = meshes.add(Cuboid::new(40.0, 0.24, 40.0));
-
-    let facade_cool_tex = images.add(create_window_facade_image(false));
-    let facade_warm_tex = images.add(create_window_facade_image(true));
-
-    let tower_cool = materials.add(StandardMaterial {
-        base_color_texture: Some(facade_cool_tex),
-        metallic: 0.25,
-        perceptual_roughness: 0.55,
-        ..default()
-    });
-    let tower_warm = materials.add(StandardMaterial {
-        base_color_texture: Some(facade_warm_tex),
-        metallic: 0.22,
-        perceptual_roughness: 0.58,
-        ..default()
-    });
-    let amber_trim = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.98, 0.65, 0.12),
-        unlit: true,
-        ..default()
-    });
-    let cyan_trim = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.14, 0.84, 0.96),
-        unlit: true,
-        ..default()
-    });
     let heli_pad_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.10, 0.80, 0.52),
         unlit: true,
@@ -414,35 +382,47 @@ fn build_metropolis_world(
             let hash = ((ix as i32 + 5).wrapping_mul(73856093)
                 ^ (iz as i32 + 7).wrapping_mul(19349663))
             .unsigned_abs();
+            let is_outer_ring = bx.abs() >= 150.0 || bz.abs() >= 150.0;
+            let spec = if is_outer_ring {
+                GLB_OUTER_BUILDINGS[(hash as usize) % GLB_OUTER_BUILDINGS.len()]
+            } else {
+                GLB_DOWNTOWN_BUILDINGS[(hash as usize) % GLB_DOWNTOWN_BUILDINGS.len()]
+            };
+
             let width = 18.0 + (hash % 8) as f32;
             let depth = 18.0 + ((hash / 7) % 8) as f32;
-            let height = 32.0 + (hash % 54) as f32;
-            let warm = (ix + iz) % 2 == 0;
+            let height = if is_outer_ring {
+                14.0 + (hash % 24) as f32
+            } else {
+                30.0 + (hash % 46) as f32
+            };
 
-            // Instanced shared unit cube + matching scaled collider (batches all towers into 2 draw calls!)
+            // Static lightweight cuboid physics collider matching the .glb building footprint
+            // (keeps mobile PowerVR/Mali at 60 FPS with pixel-accurate rooftops & rope grapples)
             commands.spawn((
-                Mesh3d(unit_cube.clone()),
-                MeshMaterial3d(if warm {
-                    tower_warm.clone()
-                } else {
-                    tower_cool.clone()
-                }),
-                Transform::from_xyz(bx, 0.24 + height * 0.5, bz)
-                    .with_scale(Vec3::new(width, height, depth)),
+                Transform::from_xyz(bx, 0.24 + height * 0.5, bz),
                 RigidBody::Static,
-                Collider::cuboid(1.0, 1.0, 1.0),
+                Collider::cuboid(width, height, depth),
             ));
 
-            // Unlit glowing rooftop trim band (also batched via shared unit_cube)
+            // CC0 GTA .glb skyscraper / apartment / shop / warehouse visual mesh
+            let quarter_turn = (hash % 4) as usize;
+            let rot_y = quarter_turn as f32 * std::f32::consts::FRAC_PI_2;
+            let (fit_w, fit_d) = if quarter_turn % 2 == 1 {
+                (depth, width)
+            } else {
+                (width, depth)
+            };
+            let scale_x = fit_w / spec.raw_w;
+            let scale_y = height / spec.raw_h;
+            let scale_z = fit_d / spec.raw_d;
+            let base_y = 0.24 - spec.min_y * scale_y;
+
             commands.spawn((
-                Mesh3d(unit_cube.clone()),
-                MeshMaterial3d(if warm {
-                    amber_trim.clone()
-                } else {
-                    cyan_trim.clone()
-                }),
-                Transform::from_xyz(bx, 0.24 + height - 0.4, bz)
-                    .with_scale(Vec3::new(width + 0.8, 1.1, depth + 0.8)),
+                glb_scene_root(&asset_server, spec.path),
+                Transform::from_xyz(bx, base_y, bz)
+                    .with_rotation(Quat::from_rotation_y(rot_y))
+                    .with_scale(Vec3::new(scale_x, scale_y, scale_z)),
             ));
 
             // Rooftop Energy Cores on alternating blocks
@@ -485,8 +465,8 @@ fn build_metropolis_world(
     }
     score.total = core_count;
 
-    // Drivable Traffic Cars, Police Cruisers, and a Parked Hero Sports Car right next to spawn
-    spawn_city_cars(&mut commands, &mut meshes, &mut materials);
+    // Drivable Traffic Cars, Police Cruisers, Taxis, Supercars, and Street NPCs (all CC0 GLB)
+    spawn_city_cars(&mut commands, &asset_server, &mut graphs, &mut meshes, &mut materials);
 
     // Dynamic Physics Crates around Plaza
     let crate_mat = materials.add(StandardMaterial {
@@ -632,9 +612,9 @@ fn spawn_tank(
             Collider::cuboid(3.6, 1.9, 5.8),
             LockedAxes::new().lock_rotation_x().lock_rotation_z(),
             Mass(9000.0),
-            LinearDamping(1.8),
+            LinearDamping(0.15),
             AngularDamping(4.0),
-            Friction::new(0.7),
+            Friction::new(0.06),
         ))
         .id();
 
@@ -676,14 +656,11 @@ fn spawn_tank(
 
 fn spawn_city_cars(
     commands: &mut Commands,
+    asset_server: &AssetServer,
+    graphs: &mut Assets<AnimationGraph>,
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
 ) {
-    let chassis_mesh = meshes.add(Cuboid::new(2.1, 0.72, 4.3));
-    let cabin_mesh = meshes.add(Cuboid::new(1.72, 0.62, 2.2));
-    let wheel_mesh = meshes.add(Cylinder::new(0.38, 0.3));
-    let siren_mesh = meshes.add(Cuboid::new(0.62, 0.2, 0.42));
-
     let wheel_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.05, 0.07, 0.1),
         perceptual_roughness: 0.9,
@@ -693,20 +670,6 @@ fn spawn_city_cars(
         base_color: Color::srgb(0.05, 0.09, 0.18),
         metallic: 0.6,
         perceptual_roughness: 0.25,
-        ..default()
-    });
-    let police_roof_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.92, 0.95, 0.99),
-        ..default()
-    });
-    let police_blue_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.18, 0.62, 1.0),
-        unlit: true,
-        ..default()
-    });
-    let police_red_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.20, 0.22),
-        unlit: true,
         ..default()
     });
 
@@ -826,29 +789,22 @@ fn spawn_city_cars(
         ),
     ];
 
-    let supercar_chassis = meshes.add(Cuboid::new(2.15, 0.56, 4.45));
-    let supercar_cabin = meshes.add(Cuboid::new(1.75, 0.42, 1.95));
-    let spoiler_mesh = meshes.add(Cuboid::new(2.1, 0.12, 0.45));
     let bike_body = meshes.add(Cuboid::new(0.62, 0.58, 2.25));
     let bike_windshield = meshes.add(Cuboid::new(0.54, 0.36, 0.52));
     let bike_wheel = meshes.add(Cylinder::new(0.36, 0.20));
 
     for (idx, &(axis_z, dir, lane_coord, start, parked, style, color)) in specs.iter().enumerate() {
         let is_police = style == VehicleStyle::Police;
-        let car_mat = materials.add(StandardMaterial {
-            base_color: color,
-            metallic: if style == VehicleStyle::Supercar {
-                0.72
-            } else {
-                0.45
-            },
-            perceptual_roughness: if style == VehicleStyle::Supercar {
-                0.22
-            } else {
-                0.35
-            },
-            ..default()
-        });
+        let car_mat = if style == VehicleStyle::Bike {
+            Some(materials.add(StandardMaterial {
+                base_color: color,
+                metallic: 0.55,
+                perceptual_roughness: 0.28,
+                ..default()
+            }))
+        } else {
+            None
+        };
         let pos = if axis_z {
             Vec3::new(lane_coord, 0.68, start)
         } else {
@@ -903,18 +859,20 @@ fn spawn_city_cars(
                 SweptCcd::default(),
                 collider,
                 mass,
-                Friction::new(0.45),
-                Restitution::new(0.2),
-                LinearDamping(0.35),
+                Friction::new(0.05),
+                Restitution::new(0.15),
+                LinearDamping(0.05),
                 AngularDamping(1.5),
             ))
             .with_children(|car| match style {
                 VehicleStyle::Bike => {
-                    car.spawn((
-                        Mesh3d(bike_body.clone()),
-                        MeshMaterial3d(car_mat),
-                        Transform::from_xyz(0.0, 0.08, 0.0),
-                    ));
+                    if let Some(bike_mat) = car_mat {
+                        car.spawn((
+                            Mesh3d(bike_body.clone()),
+                            MeshMaterial3d(bike_mat),
+                            Transform::from_xyz(0.0, 0.08, 0.0),
+                        ));
+                    }
                     car.spawn((
                         Mesh3d(bike_windshield.clone()),
                         MeshMaterial3d(glass_mat.clone()),
@@ -931,122 +889,43 @@ fn spawn_city_cars(
                 }
                 VehicleStyle::Supercar => {
                     car.spawn((
-                        Mesh3d(supercar_chassis.clone()),
-                        MeshMaterial3d(car_mat.clone()),
-                        Transform::from_xyz(0.0, -0.06, 0.0),
+                        glb_scene_root(asset_server, GLB_CAR_SUPERCAR),
+                        Transform::from_xyz(0.0, -0.58, 0.0).with_scale(Vec3::new(1.75, 1.40, 1.62)),
                     ));
-                    car.spawn((
-                        Mesh3d(supercar_cabin.clone()),
-                        MeshMaterial3d(glass_mat.clone()),
-                        Transform::from_xyz(0.0, 0.40, -0.20),
-                    ));
-                    car.spawn((
-                        Mesh3d(spoiler_mesh.clone()),
-                        MeshMaterial3d(wheel_mat.clone()),
-                        Transform::from_xyz(0.0, 0.42, -1.95),
-                    ));
-                    for (wx, wz) in [
-                        (-1.05_f32, 1.40_f32),
-                        (1.05, 1.40),
-                        (-1.05, -1.40),
-                        (1.05, -1.40),
-                    ] {
-                        car.spawn((
-                            Mesh3d(wheel_mesh.clone()),
-                            MeshMaterial3d(wheel_mat.clone()),
-                            Transform::from_xyz(wx, -0.26, wz)
-                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
-                        ));
-                    }
                 }
-                _ => {
+                VehicleStyle::Police => {
                     car.spawn((
-                        Mesh3d(chassis_mesh.clone()),
-                        MeshMaterial3d(car_mat),
-                        Transform::from_xyz(0.0, 0.02, 0.0),
+                        glb_scene_root(asset_server, GLB_CAR_POLICE),
+                        Transform::from_xyz(0.0, -0.62, 0.0).with_scale(Vec3::new(1.42, 1.35, 1.48)),
                     ));
+                }
+                VehicleStyle::Sedan => {
+                    let use_taxi = idx % 2 == 1;
+                    let (path, scale) = if use_taxi {
+                        (GLB_CAR_TAXI, Vec3::new(1.42, 1.32, 1.54))
+                    } else {
+                        (GLB_CAR_SEDAN, Vec3::new(1.42, 1.35, 1.62))
+                    };
                     car.spawn((
-                        Mesh3d(cabin_mesh.clone()),
-                        MeshMaterial3d(if is_police {
-                            police_roof_mat.clone()
-                        } else {
-                            glass_mat.clone()
-                        }),
-                        Transform::from_xyz(0.0, 0.64, -0.15),
+                        glb_scene_root(asset_server, path),
+                        Transform::from_xyz(0.0, -0.62, 0.0).with_scale(scale),
                     ));
-                    if is_police {
-                        car.spawn((
-                            Mesh3d(siren_mesh.clone()),
-                            MeshMaterial3d(police_red_mat.clone()),
-                            Transform::from_xyz(-0.32, 1.04, -0.15),
-                        ));
-                        car.spawn((
-                            Mesh3d(siren_mesh.clone()),
-                            MeshMaterial3d(police_blue_mat.clone()),
-                            Transform::from_xyz(0.32, 1.04, -0.15),
-                        ));
-                    }
-                    for (wx, wz) in [
-                        (-1.05_f32, 1.35_f32),
-                        (1.05, 1.35),
-                        (-1.05, -1.35),
-                        (1.05, -1.35),
-                    ] {
-                        car.spawn((
-                            Mesh3d(wheel_mesh.clone()),
-                            MeshMaterial3d(wheel_mat.clone()),
-                            Transform::from_xyz(wx, -0.25, wz)
-                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
-                        ));
-                    }
                 }
             });
     }
 
-    // 7. City People (Strolling Citizens + Armed Syndicate Hostiles) using shared unit cube
+    // 7. City People (Animated CC0 GLB Citizens + Armed Syndicate Hostile Guards)
     let npc_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    let skin_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.84, 0.68, 0.56),
-        perceptual_roughness: 0.85,
-        ..default()
-    });
-    let pants_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.14, 0.17, 0.24),
-        perceptual_roughness: 0.88,
-        ..default()
-    });
-    let hostile_vest_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.84, 0.14, 0.18),
-        perceptual_roughness: 0.45,
-        ..default()
-    });
-    let hostile_visor_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.45, 0.12),
+    let hostile_marker_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.22, 0.20),
         unlit: true,
         ..default()
     });
-    let citizen_jackets = [
-        materials.add(StandardMaterial {
-            base_color: Color::srgb(0.18, 0.56, 0.86),
-            perceptual_roughness: 0.78,
-            ..default()
-        }),
-        materials.add(StandardMaterial {
-            base_color: Color::srgb(0.16, 0.72, 0.52),
-            perceptual_roughness: 0.78,
-            ..default()
-        }),
-        materials.add(StandardMaterial {
-            base_color: Color::srgb(0.88, 0.64, 0.16),
-            perceptual_roughness: 0.78,
-            ..default()
-        }),
-        materials.add(StandardMaterial {
-            base_color: Color::srgb(0.72, 0.34, 0.76),
-            perceptual_roughness: 0.78,
-            ..default()
-        }),
-    ];
+    // Animation clip index 2 = Walk, index 3 = Sprint in Kenney CC0 Mini Characters
+    let (citizen_graph, citizen_walk, citizen_sprint) =
+        build_character_anim_graph(asset_server, graphs, GLB_CHAR_NPC, 2, Some(3));
+    let (guard_graph, guard_walk, guard_sprint) =
+        build_character_anim_graph(asset_server, graphs, GLB_CHAR_GUARD, 2, Some(3));
 
     // (x, z, axis_z, dir, hostile)
     let npc_specs: [(f32, f32, bool, f32, bool); 16] = [
@@ -1071,12 +950,12 @@ fn spawn_city_cars(
     ];
 
     for (i, &(nx, nz, axis_z, dir, hostile)) in npc_specs.iter().enumerate() {
-        let jacket = if hostile {
-            hostile_vest_mat.clone()
-        } else {
-            citizen_jackets[i % citizen_jackets.len()].clone()
-        };
         let home = Vec3::new(nx, 0.0, nz);
+        let (char_path, graph_handle, idle_node, run_node) = if hostile {
+            (GLB_CHAR_GUARD, guard_graph.clone(), guard_walk, guard_sprint)
+        } else {
+            (GLB_CHAR_NPC, citizen_graph.clone(), citizen_walk, citizen_sprint)
+        };
         commands
             .spawn((
                 NpcCitizen {
@@ -1096,39 +975,25 @@ fn spawn_city_cars(
                 Visibility::Visible,
             ))
             .with_children(|npc| {
-                // Legs
+                // Rotate child .glb by PI so Kenney +Z forward matches Bevy NPC yaw convention
                 npc.spawn((
-                    Mesh3d(npc_cube.clone()),
-                    MeshMaterial3d(pants_mat.clone()),
-                    Transform::from_xyz(-0.12, 0.42, 0.0).with_scale(Vec3::new(0.18, 0.84, 0.20)),
-                ));
-                npc.spawn((
-                    Mesh3d(npc_cube.clone()),
-                    MeshMaterial3d(pants_mat.clone()),
-                    Transform::from_xyz(0.12, 0.42, 0.0).with_scale(Vec3::new(0.18, 0.84, 0.20)),
-                ));
-                // Torso
-                npc.spawn((
-                    Mesh3d(npc_cube.clone()),
-                    MeshMaterial3d(jacket),
-                    Transform::from_xyz(0.0, 1.12, 0.0).with_scale(Vec3::new(0.48, 0.62, 0.28)),
-                ));
-                // Head
-                npc.spawn((
-                    Mesh3d(npc_cube.clone()),
-                    MeshMaterial3d(if hostile {
-                        pants_mat.clone()
-                    } else {
-                        skin_mat.clone()
-                    }),
-                    Transform::from_xyz(0.0, 1.62, 0.0).with_scale(Vec3::new(0.28, 0.28, 0.28)),
+                    glb_scene_root(asset_server, char_path),
+                    Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::PI))
+                        .with_scale(Vec3::splat(2.55)),
+                    GlbCharacterAnim {
+                        graph_handle,
+                        idle_node,
+                        run_node,
+                        swing_node: None,
+                    },
                 ));
                 if hostile {
+                    // Compact glowing red target pip above armed Syndicate guards
                     npc.spawn((
                         Mesh3d(npc_cube.clone()),
-                        MeshMaterial3d(hostile_visor_mat.clone()),
-                        Transform::from_xyz(0.0, 1.64, -0.14)
-                            .with_scale(Vec3::new(0.26, 0.08, 0.06)),
+                        MeshMaterial3d(hostile_marker_mat.clone()),
+                        Transform::from_xyz(0.0, 2.15, 0.0)
+                            .with_scale(Vec3::new(0.22, 0.22, 0.22)),
                     ));
                 }
             });

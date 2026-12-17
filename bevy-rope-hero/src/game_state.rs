@@ -75,7 +75,6 @@ pub enum CharacterId {
 
 #[derive(Clone, Copy)]
 pub struct CharacterProfile {
-    pub id: CharacterId,
     pub name: &'static str,
     pub codename: &'static str,
     pub speed_mult: f32,
@@ -89,13 +88,6 @@ pub struct CharacterProfile {
 }
 
 impl CharacterId {
-    pub const ALL: [CharacterId; 4] = [
-        CharacterId::Vex,
-        CharacterId::Kira,
-        CharacterId::Brutus,
-        CharacterId::Nova,
-    ];
-
     pub fn next(self) -> Self {
         match self {
             CharacterId::Vex => CharacterId::Kira,
@@ -108,7 +100,6 @@ impl CharacterId {
     pub fn profile(self) -> CharacterProfile {
         match self {
             CharacterId::Vex => CharacterProfile {
-                id: self,
                 name: "VEX",
                 codename: "Rope Tactician",
                 speed_mult: 1.0,
@@ -121,7 +112,6 @@ impl CharacterId {
                 cape_color: Color::srgb(0.82, 0.12, 0.15),
             },
             CharacterId::Kira => CharacterProfile {
-                id: self,
                 name: "KIRA",
                 codename: "Neon Ghost",
                 speed_mult: 1.22,
@@ -134,7 +124,6 @@ impl CharacterId {
                 cape_color: Color::srgb(0.04, 0.24, 0.20),
             },
             CharacterId::Brutus => CharacterProfile {
-                id: self,
                 name: "BRUTUS",
                 codename: "Iron Enforcer",
                 speed_mult: 0.92,
@@ -147,7 +136,6 @@ impl CharacterId {
                 cape_color: Color::srgb(0.22, 0.14, 0.08),
             },
             CharacterId::Nova => CharacterProfile {
-                id: self,
                 name: "NOVA",
                 codename: "Street Racer",
                 speed_mult: 1.12,

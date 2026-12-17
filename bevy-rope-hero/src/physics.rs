@@ -631,7 +631,12 @@ pub(crate) fn control_active_car(
     }
 
     *car_rot = Rotation::from(Quat::from_rotation_y(yaw));
-    car_pos.y = car_pos.y.max(0.68);
+    if car_pos.y <= 0.72 {
+        car_pos.y = 0.68;
+        if car_vel.y < 0.0 {
+            car_vel.y = 0.0;
+        }
+    }
     car_ang.0 = Vec3::ZERO;
 
     let new_fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
@@ -785,7 +790,12 @@ pub(crate) fn control_active_tank(
     let (mut yaw, _, _) = Quat::from(*rot).to_euler(EulerRot::YXZ);
     yaw += steer * 1.45 * dt;
     *rot = Rotation::from(Quat::from_rotation_y(yaw));
-    pos.y = pos.y.max(1.1);
+    if pos.y <= 1.15 {
+        pos.y = 1.1;
+        if vel.y < 0.0 {
+            vel.y = 0.0;
+        }
+    }
     ang.0 = Vec3::ZERO;
 
     let fwd = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
@@ -904,6 +914,7 @@ pub(crate) fn fire_tank_cannon(
 pub(crate) fn fire_hero_weapon(
     time: Res<Time>,
     session: Res<GameSession>,
+    settings: Res<GameSettings>,
     active_vehicle: Res<ActiveVehicle>,
     mut input: ResMut<TouchInputState>,
     mut weapons: ResMut<WeaponLoadout>,
@@ -1023,7 +1034,8 @@ pub(crate) fn fire_hero_weapon(
             let proj = to_npc.dot(aim_vec);
             if proj > 0.4 && proj < best_dist {
                 let perp = to_npc - aim_vec * proj;
-                let hit_radius = if weapons.aim_held { 0.95 } else { 1.15 };
+                let assist_bonus = if settings.aim_assist { 0.24 } else { 0.0 };
+                let hit_radius = (if weapons.aim_held { 0.78 } else { 0.94 }) + assist_bonus;
                 if perp.length_squared() <= hit_radius * hit_radius {
                     best_dist = proj;
                     hit_npc = Some(npc_ent);

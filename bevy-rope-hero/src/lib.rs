@@ -1,4 +1,5 @@
 use avian3d::prelude::*;
+use bevy::asset::AssetMetaCheck;
 use bevy::prelude::*;
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 use bevy::window::WindowResolution;
@@ -79,6 +80,10 @@ pub fn run_app() {
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_plugins((
             DefaultPlugins
+                .set(AssetPlugin {
+                    meta_check: AssetMetaCheck::Never,
+                    ..default()
+                })
                 .set(WindowPlugin {
                     primary_window: Some(primary_window),
                     ..default()
@@ -545,10 +550,35 @@ mod tests {
 
         step_ticks(&mut app, 25);
 
-        let vel = app.world().get::<LinearVelocity>(supercar).unwrap().0;
-        let speed = Vec2::new(vel.x, vel.z).length();
-        assert!(speed > 12.0, "GTA GAS pedal must accelerate supercar, got speed={speed}");
-        assert!(vel.x > 0.5, "GTA Left steering paddle must turn vehicle, got vx={}", vel.x);
+        let vel_early = app.world().get::<LinearVelocity>(supercar).unwrap().0;
+        let speed_early = Vec2::new(vel_early.x, vel_early.z).length();
+        assert!(
+            speed_early > 12.0,
+            "GTA GAS pedal must accelerate supercar, got speed={speed_early}"
+        );
+        assert!(
+            vel_early.x > 0.5,
+            "GTA Left steering paddle must turn vehicle, got vx={}",
+            vel_early.x
+        );
+
+        // Straighten steering and drive for 3 full seconds (180 ticks) to confirm car never slows down
+        app.world_mut()
+            .resource_mut::<TouchInputState>()
+            .steer_left_held = false;
+        step_ticks(&mut app, 180);
+
+        let vel_late = app.world().get::<LinearVelocity>(supercar).unwrap().0;
+        let speed_late = Vec2::new(vel_late.x, vel_late.z).length();
+        assert!(
+            speed_late > 30.0,
+            "Car must maintain full top speed after several seconds of driving, got speed={speed_late}"
+        );
+        assert!(
+            vel_late.y.abs() < 1.0,
+            "Grounded car must not accumulate downward gravity velocity, got vy={}",
+            vel_late.y
+        );
     }
 
     #[test]
