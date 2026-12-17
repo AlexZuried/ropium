@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::hero::Hero;
+use crate::physics::ActiveVehicle;
 
 pub const MAP_HALF_EXTENT: f32 = 225.0;
 
@@ -118,7 +119,7 @@ fn create_window_facade_image(warm: bool) -> Image {
 }
 
 /// Procedural road texture with yellow centerlines & dashed white lanes baked in.
-/// Replaces ~300 separate lane-dash entities with 14 textured meshes for huge mobile GPU savings.
+/// Replaces ~300 separate lane-dash entities with 14 textured meshes for mobile GPU savings.
 fn create_road_image() -> Image {
     let w = 64_u32;
     let h = 512_u32;
@@ -168,6 +169,10 @@ fn build_metropolis_world(
     mut images: ResMut<Assets<Image>>,
     mut score: ResMut<CoreScore>,
 ) {
+    // Shared unit cuboid mesh so Bevy batches/instances buildings, trims, pads, and vehicles
+    let unit_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let helipad_cyl = meshes.add(Cylinder::new(12.0, 0.12));
+
     // Directional sunlight with shadow maps disabled for smooth mobile PowerVR/Mali FPS
     commands.spawn((
         DirectionalLight {
@@ -180,22 +185,22 @@ fn build_metropolis_world(
 
     // Expanded 520m x 520m ground asphalt base for 6x6 city blocks
     commands.spawn((
-        Mesh3d(meshes.add(Cuboid::new(520.0, 2.0, 520.0))),
+        Mesh3d(unit_cube.clone()),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.10, 0.13, 0.18),
-            perceptual_roughness: 0.9,
+            unlit: true,
             ..default()
         })),
-        Transform::from_xyz(0.0, -1.0, 0.0),
+        Transform::from_xyz(0.0, -1.0, 0.0).with_scale(Vec3::new(520.0, 2.0, 520.0)),
         RigidBody::Static,
-        Collider::cuboid(520.0, 2.0, 520.0),
+        Collider::cuboid(1.0, 1.0, 1.0),
     ));
 
-    // 7x7 Avenues using single procedural lane-striped road texture (only 14 draw calls!)
+    // 7x7 Avenues using single procedural lane-striped road texture (unlit for minimal fragment cost)
     let road_tex = images.add(create_road_image());
     let road_mat = materials.add(StandardMaterial {
         base_color_texture: Some(road_tex),
-        perceptual_roughness: 0.85,
+        unlit: true,
         ..default()
     });
 
@@ -223,7 +228,7 @@ fn build_metropolis_world(
         Mesh3d(meshes.add(Cylinder::new(8.5, 0.28))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.20, 0.26, 0.36),
-            perceptual_roughness: 0.7,
+            perceptual_roughness: 0.78,
             ..default()
         })),
         Transform::from_xyz(0.0, 0.14, 0.0),
@@ -234,7 +239,7 @@ fn build_metropolis_world(
     // Materials for 6x6 city blocks
     let sidewalk_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.27, 0.32, 0.40),
-        perceptual_roughness: 0.88,
+        perceptual_roughness: 0.9,
         ..default()
     });
     let sidewalk_mesh = meshes.add(Cuboid::new(40.0, 0.24, 40.0));
@@ -244,41 +249,71 @@ fn build_metropolis_world(
 
     let tower_cool = materials.add(StandardMaterial {
         base_color_texture: Some(facade_cool_tex),
-        metallic: 0.35,
-        perceptual_roughness: 0.42,
+        metallic: 0.25,
+        perceptual_roughness: 0.55,
         ..default()
     });
     let tower_warm = materials.add(StandardMaterial {
         base_color_texture: Some(facade_warm_tex),
-        metallic: 0.32,
-        perceptual_roughness: 0.44,
+        metallic: 0.22,
+        perceptual_roughness: 0.58,
         ..default()
     });
     let amber_trim = materials.add(StandardMaterial {
         base_color: Color::srgb(0.98, 0.65, 0.12),
-        emissive: LinearRgba::rgb(1.2, 0.65, 0.1),
+        unlit: true,
         ..default()
     });
     let cyan_trim = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.14, 0.82, 0.94),
-        emissive: LinearRgba::rgb(0.2, 1.2, 1.5),
+        base_color: Color::srgb(0.14, 0.84, 0.96),
+        unlit: true,
         ..default()
     });
     let heli_pad_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.08, 0.75, 0.48),
-        emissive: LinearRgba::rgb(0.12, 0.8, 0.45),
+        base_color: Color::srgb(0.10, 0.80, 0.52),
+        unlit: true,
         ..default()
     });
     let tank_pad_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.88, 0.56, 0.10),
-        emissive: LinearRgba::rgb(0.75, 0.42, 0.06),
+        base_color: Color::srgb(0.90, 0.58, 0.10),
+        unlit: true,
         ..default()
     });
 
     let core_mesh = meshes.add(Cuboid::new(1.3, 1.3, 1.3));
     let core_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.14, 0.88, 0.96),
-        emissive: LinearRgba::rgb(0.3, 1.6, 1.9),
+        base_color: Color::srgb(0.18, 0.92, 1.0),
+        unlit: true,
+        ..default()
+    });
+
+    let heli_body_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.12, 0.48, 0.36),
+        metallic: 0.45,
+        perceptual_roughness: 0.38,
+        ..default()
+    });
+    let heli_glass_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.18, 0.84, 0.98),
+        unlit: true,
+        ..default()
+    });
+    let dark_metal_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.08, 0.10, 0.14),
+        perceptual_roughness: 0.65,
+        ..default()
+    });
+
+    let tank_armor_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.28, 0.34, 0.22),
+        metallic: 0.4,
+        perceptual_roughness: 0.58,
+        ..default()
+    });
+    let tank_cannon_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.18, 0.22, 0.16),
+        metallic: 0.55,
+        perceptual_roughness: 0.42,
         ..default()
     });
 
@@ -299,22 +334,36 @@ fn build_metropolis_world(
             // Dedicated Helipad Yards at (32, -32) and (160, -96)
             if (bx == 32.0 && bz == -32.0) || (bx == 160.0 && bz == -96.0) {
                 commands.spawn((
-                    Mesh3d(meshes.add(Cylinder::new(12.0, 0.12))),
+                    Mesh3d(helipad_cyl.clone()),
                     MeshMaterial3d(heli_pad_mat.clone()),
                     Transform::from_xyz(bx, 0.30, bz),
                 ));
-                spawn_helicopter(&mut commands, &mut meshes, &mut materials, Vec3::new(bx, 1.8, bz));
+                spawn_helicopter(
+                    &mut commands,
+                    unit_cube.clone(),
+                    heli_body_mat.clone(),
+                    heli_glass_mat.clone(),
+                    dark_metal_mat.clone(),
+                    Vec3::new(bx, 1.8, bz),
+                );
                 continue;
             }
 
             // Dedicated Tank Yards at (-32, -32) and (-160, 96)
             if (bx == -32.0 && bz == -32.0) || (bx == -160.0 && bz == 96.0) {
                 commands.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(24.0, 0.12, 24.0))),
+                    Mesh3d(unit_cube.clone()),
                     MeshMaterial3d(tank_pad_mat.clone()),
-                    Transform::from_xyz(bx, 0.30, bz),
+                    Transform::from_xyz(bx, 0.30, bz).with_scale(Vec3::new(24.0, 0.12, 24.0)),
                 ));
-                spawn_tank(&mut commands, &mut meshes, &mut materials, Vec3::new(bx, 1.15, bz));
+                spawn_tank(
+                    &mut commands,
+                    unit_cube.clone(),
+                    tank_armor_mat.clone(),
+                    dark_metal_mat.clone(),
+                    tank_cannon_mat.clone(),
+                    Vec3::new(bx, 1.25, bz),
+                );
                 continue;
             }
 
@@ -326,28 +375,30 @@ fn build_metropolis_world(
             let height = 32.0 + (hash % 54) as f32;
             let warm = (ix + iz) % 2 == 0;
 
-            // Main skyscraper mesh + collider (lean 2 meshes per tower for mobile GPU speed)
+            // Instanced shared unit cube + matching scaled collider (batches all towers into 2 draw calls!)
             commands.spawn((
-                Mesh3d(meshes.add(Cuboid::new(width, height, depth))),
+                Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(if warm {
                     tower_warm.clone()
                 } else {
                     tower_cool.clone()
                 }),
-                Transform::from_xyz(bx, 0.24 + height * 0.5, bz),
+                Transform::from_xyz(bx, 0.24 + height * 0.5, bz)
+                    .with_scale(Vec3::new(width, height, depth)),
                 RigidBody::Static,
-                Collider::cuboid(width, height, depth),
+                Collider::cuboid(1.0, 1.0, 1.0),
             ));
 
-            // Glowing rooftop trim band
+            // Unlit glowing rooftop trim band (also batched via shared unit_cube)
             commands.spawn((
-                Mesh3d(meshes.add(Cuboid::new(width + 0.8, 1.1, depth + 0.8))),
+                Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(if warm {
                     amber_trim.clone()
                 } else {
                     cyan_trim.clone()
                 }),
-                Transform::from_xyz(bx, 0.24 + height - 0.4, bz),
+                Transform::from_xyz(bx, 0.24 + height - 0.4, bz)
+                    .with_scale(Vec3::new(width + 0.8, 1.1, depth + 0.8)),
             ));
 
             // Rooftop Energy Cores on alternating blocks
@@ -396,7 +447,7 @@ fn build_metropolis_world(
     // Dynamic Physics Crates around Plaza
     let crate_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.92, 0.45, 0.14),
-        perceptual_roughness: 0.65,
+        perceptual_roughness: 0.7,
         ..default()
     });
     let crate_mesh = meshes.add(Cuboid::new(1.8, 1.8, 1.8));
@@ -416,6 +467,7 @@ fn build_metropolis_world(
             Transform::from_xyz(cx, 1.2, cz),
             RigidBody::Dynamic,
             TransformInterpolation,
+            SweptCcd::default(),
             Collider::cuboid(1.8, 1.8, 1.8),
             Mass(25.0),
         ));
@@ -424,29 +476,12 @@ fn build_metropolis_world(
 
 fn spawn_helicopter(
     commands: &mut Commands,
-    meshes: &mut ResMut<Assets<Mesh>>,
-    materials: &mut ResMut<Assets<StandardMaterial>>,
+    unit_cube: Handle<Mesh>,
+    body_mat: Handle<StandardMaterial>,
+    glass_mat: Handle<StandardMaterial>,
+    dark_mat: Handle<StandardMaterial>,
     pos: Vec3,
 ) {
-    let body_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.12, 0.48, 0.36),
-        metallic: 0.55,
-        perceptual_roughness: 0.32,
-        ..default()
-    });
-    let glass_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.16, 0.78, 0.94),
-        emissive: LinearRgba::rgb(0.12, 0.55, 0.72),
-        metallic: 0.7,
-        perceptual_roughness: 0.15,
-        ..default()
-    });
-    let dark_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.08, 0.10, 0.14),
-        perceptual_roughness: 0.6,
-        ..default()
-    });
-
     commands
         .spawn((
             Helicopter {
@@ -457,6 +492,7 @@ fn spawn_helicopter(
             Visibility::Visible,
             RigidBody::Dynamic,
             TransformInterpolation,
+            SweptCcd::default(),
             Collider::cuboid(2.8, 2.2, 6.2),
             LockedAxes::new().lock_rotation_x().lock_rotation_z(),
             Mass(1800.0),
@@ -467,33 +503,33 @@ fn spawn_helicopter(
         .with_children(|heli| {
             // Fuselage
             heli.spawn((
-                Mesh3d(meshes.add(Cuboid::new(2.4, 1.7, 4.8))),
+                Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(body_mat.clone()),
-                Transform::from_xyz(0.0, 0.0, 0.0),
+                Transform::from_xyz(0.0, 0.0, 0.0).with_scale(Vec3::new(2.4, 1.7, 4.8)),
             ));
             // Cockpit canopy
             heli.spawn((
-                Mesh3d(meshes.add(Cuboid::new(2.1, 1.1, 1.9))),
+                Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(glass_mat),
-                Transform::from_xyz(0.0, 0.25, -2.0),
+                Transform::from_xyz(0.0, 0.25, -2.0).with_scale(Vec3::new(2.1, 1.1, 1.9)),
             ));
             // Tail boom + vertical fin
             heli.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.65, 0.65, 5.0))),
+                Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(body_mat.clone()),
-                Transform::from_xyz(0.0, 0.3, 4.4),
+                Transform::from_xyz(0.0, 0.3, 4.4).with_scale(Vec3::new(0.65, 0.65, 5.0)),
             ));
             heli.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.22, 1.7, 0.95))),
+                Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(body_mat),
-                Transform::from_xyz(0.0, 0.95, 6.6),
+                Transform::from_xyz(0.0, 0.95, 6.6).with_scale(Vec3::new(0.22, 1.7, 0.95)),
             ));
             // Landing skids
             for sx in [-1.25_f32, 1.25_f32] {
                 heli.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(0.18, 0.18, 4.6))),
+                    Mesh3d(unit_cube.clone()),
                     MeshMaterial3d(dark_mat.clone()),
-                    Transform::from_xyz(sx, -1.05, -0.1),
+                    Transform::from_xyz(sx, -1.05, -0.1).with_scale(Vec3::new(0.18, 0.18, 4.6)),
                 ));
             }
             // Spinning Main Rotor
@@ -504,12 +540,14 @@ fn spawn_helicopter(
             ))
             .with_children(|rotor| {
                 rotor.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(11.0, 0.08, 0.36))),
+                    Mesh3d(unit_cube.clone()),
                     MeshMaterial3d(dark_mat.clone()),
+                    Transform::from_scale(Vec3::new(11.0, 0.08, 0.36)),
                 ));
                 rotor.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(0.36, 0.08, 11.0))),
+                    Mesh3d(unit_cube.clone()),
                     MeshMaterial3d(dark_mat.clone()),
+                    Transform::from_scale(Vec3::new(0.36, 0.08, 11.0)),
                 ));
             });
             // Spinning Tail Rotor
@@ -520,8 +558,9 @@ fn spawn_helicopter(
             ))
             .with_children(|tr| {
                 tr.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(0.08, 2.0, 0.22))),
+                    Mesh3d(unit_cube),
                     MeshMaterial3d(dark_mat),
+                    Transform::from_scale(Vec3::new(0.08, 2.0, 0.22)),
                 ));
             });
         });
@@ -529,28 +568,12 @@ fn spawn_helicopter(
 
 fn spawn_tank(
     commands: &mut Commands,
-    meshes: &mut ResMut<Assets<Mesh>>,
-    materials: &mut ResMut<Assets<StandardMaterial>>,
+    unit_cube: Handle<Mesh>,
+    armor_mat: Handle<StandardMaterial>,
+    tread_mat: Handle<StandardMaterial>,
+    cannon_mat: Handle<StandardMaterial>,
     pos: Vec3,
 ) {
-    let armor_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.28, 0.34, 0.22),
-        metallic: 0.45,
-        perceptual_roughness: 0.55,
-        ..default()
-    });
-    let tread_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.08, 0.09, 0.11),
-        perceptual_roughness: 0.9,
-        ..default()
-    });
-    let cannon_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.18, 0.22, 0.16),
-        metallic: 0.65,
-        perceptual_roughness: 0.38,
-        ..default()
-    });
-
     let tank_entity = commands
         .spawn((
             Tank {
@@ -561,6 +584,7 @@ fn spawn_tank(
             Visibility::Visible,
             RigidBody::Dynamic,
             TransformInterpolation,
+            SweptCcd::default(),
             Collider::cuboid(3.6, 1.9, 5.8),
             LockedAxes::new().lock_rotation_x().lock_rotation_z(),
             Mass(9000.0),
@@ -573,16 +597,16 @@ fn spawn_tank(
     commands.entity(tank_entity).with_children(|tank| {
         // Hull
         tank.spawn((
-            Mesh3d(meshes.add(Cuboid::new(3.2, 1.15, 5.4))),
+            Mesh3d(unit_cube.clone()),
             MeshMaterial3d(armor_mat.clone()),
-            Transform::from_xyz(0.0, 0.1, 0.0),
+            Transform::from_xyz(0.0, 0.1, 0.0).with_scale(Vec3::new(3.2, 1.15, 5.4)),
         ));
         // Left & Right Treads
         for tx in [-1.65_f32, 1.65_f32] {
             tank.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.75, 0.95, 5.8))),
+                Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(tread_mat.clone()),
-                Transform::from_xyz(tx, -0.35, 0.0),
+                Transform::from_xyz(tx, -0.35, 0.0).with_scale(Vec3::new(0.75, 0.95, 5.8)),
             ));
         }
         // Rotating Turret + Long Cannon Barrel
@@ -593,13 +617,14 @@ fn spawn_tank(
         ))
         .with_children(|turret| {
             turret.spawn((
-                Mesh3d(meshes.add(Cuboid::new(2.3, 0.88, 2.7))),
+                Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(armor_mat),
+                Transform::from_scale(Vec3::new(2.3, 0.88, 2.7)),
             ));
             turret.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.32, 0.32, 4.4))),
+                Mesh3d(unit_cube),
                 MeshMaterial3d(cannon_mat),
-                Transform::from_xyz(0.0, 0.08, -3.2),
+                Transform::from_xyz(0.0, 0.08, -3.2).with_scale(Vec3::new(0.32, 0.32, 4.4)),
             ));
         });
     });
@@ -622,8 +647,8 @@ fn spawn_city_cars(
     });
     let glass_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.05, 0.09, 0.18),
-        metallic: 0.7,
-        perceptual_roughness: 0.2,
+        metallic: 0.6,
+        perceptual_roughness: 0.25,
         ..default()
     });
     let police_roof_mat = materials.add(StandardMaterial {
@@ -631,13 +656,13 @@ fn spawn_city_cars(
         ..default()
     });
     let police_blue_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.15, 0.55, 1.0),
-        emissive: LinearRgba::rgb(0.3, 1.4, 2.5),
+        base_color: Color::srgb(0.18, 0.62, 1.0),
+        unlit: true,
         ..default()
     });
     let police_red_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.18, 0.2),
-        emissive: LinearRgba::rgb(2.4, 0.2, 0.2),
+        base_color: Color::srgb(1.0, 0.20, 0.22),
+        unlit: true,
         ..default()
     });
 
@@ -661,8 +686,8 @@ fn spawn_city_cars(
     {
         let car_mat = materials.add(StandardMaterial {
             base_color: color,
-            metallic: 0.55,
-            perceptual_roughness: 0.28,
+            metallic: 0.45,
+            perceptual_roughness: 0.35,
             ..default()
         });
         let pos = if axis_z {
@@ -706,12 +731,13 @@ fn spawn_city_cars(
                 Visibility::Visible,
                 RigidBody::Dynamic,
                 TransformInterpolation,
+                SweptCcd::default(),
                 Collider::cuboid(2.1, 1.1, 4.3),
                 Mass(1200.0),
                 Friction::new(0.45),
                 Restitution::new(0.2),
                 LinearDamping(0.35),
-                AngularDamping(1.2),
+                AngularDamping(1.5),
             ))
             .with_children(|car| {
                 car.spawn((
@@ -757,78 +783,149 @@ fn spawn_city_cars(
     }
 }
 
-fn update_traffic_cars(
+/// Runs in FixedUpdate using Avian3D `Position` & `Rotation` directly so physics bodies
+/// never drift out of sync with interpolated `Transform`, never tunnel through the road
+/// during shockwave slams, and collide solidly with a standing Hero instead of passing through.
+pub(crate) fn update_traffic_cars(
     time: Res<Time>,
-    mut query: Query<(
-        &mut TrafficCar,
-        &mut Transform,
-        &mut LinearVelocity,
-        &mut AngularVelocity,
-    )>,
+    active_vehicle: Res<ActiveVehicle>,
+    mut hero_q: Query<(&mut Position, &mut LinearVelocity), (With<Hero>, Without<TrafficCar>)>,
+    mut query: Query<
+        (
+            &mut TrafficCar,
+            &mut Position,
+            &mut Rotation,
+            &mut Transform,
+            &mut LinearVelocity,
+            &mut AngularVelocity,
+        ),
+        Without<Hero>,
+    >,
 ) {
     let dt = time.delta_secs();
-    for (mut car, mut tf, mut vel, mut ang_vel) in &mut query {
+    let mut hero_ref = if active_vehicle.entity.is_none() {
+        hero_q.single_mut().ok()
+    } else {
+        None
+    };
+
+    for (mut car, mut pos, mut rot, mut tf, mut vel, mut ang_vel) in &mut query {
+        // Hard road floor guard: cars can NEVER sink or get slammed through the asphalt road
+        if pos.y < 0.62 {
+            pos.y = 0.62;
+            if vel.y < 0.0 {
+                vel.y = 0.0;
+            }
+        }
+
         if car.driver_controlled {
             continue;
         }
+
+        // Solid Hero-vs-Car impact guard: prevent traffic cars from phasing through a standing Hero
+        if let Some((ref mut hero_pos, ref mut hero_vel)) = hero_ref {
+            let rel = hero_pos.0 - pos.0;
+            let inv_rot = Quat::from(*rot).inverse();
+            let local_rel = inv_rot * rel;
+            // Car collider half-extents (1.05, 0.55, 2.15) + Hero radius 0.45
+            let hit_x = 1.62_f32;
+            let hit_z = 2.72_f32;
+            if local_rel.x.abs() < hit_x
+                && local_rel.z.abs() < hit_z
+                && hero_pos.y < pos.y + 1.55
+                && hero_pos.y > pos.y - 1.1
+            {
+                let pen_x = hit_x - local_rel.x.abs();
+                let pen_z = hit_z - local_rel.z.abs();
+                let local_push = if pen_x < pen_z {
+                    let sx = if local_rel.x >= 0.0 { 1.0 } else { -1.0 };
+                    Vec3::new(sx * (pen_x + 0.12), 0.0, 0.0)
+                } else {
+                    let sz = if local_rel.z >= 0.0 { 1.0 } else { -1.0 };
+                    Vec3::new(0.0, 0.0, sz * (pen_z + 0.12))
+                };
+                let world_push = Quat::from(*rot) * local_push;
+                hero_pos.0 += Vec3::new(world_push.x, 0.0, world_push.z);
+
+                let car_speed = Vec2::new(vel.x, vel.z).length();
+                if car_speed > 2.5 {
+                    let push_dir = Vec3::new(vel.x, 0.0, vel.z)
+                        .normalize_or(world_push.normalize_or(Vec3::X));
+                    hero_vel.x = push_dir.x * (car_speed * 0.75).max(8.0);
+                    hero_vel.z = push_dir.z * (car_speed * 0.75).max(8.0);
+                    hero_vel.y = hero_vel.y.max(5.5);
+                    vel.x *= 0.35;
+                    vel.z *= 0.35;
+                    car.stun_timer = car.stun_timer.max(0.75);
+                }
+            }
+        }
+
         if car.parked {
             vel.x *= 0.9;
             vel.z *= 0.9;
             ang_vel.0 *= 0.85;
-            tf.translation.y = tf.translation.y.max(0.66);
             continue;
         }
+
         if car.stun_timer > 0.0 {
             car.stun_timer -= dt;
             if car.stun_timer <= 0.0 {
-                tf.translation.y = tf.translation.y.max(0.68);
+                pos.y = pos.y.max(0.68);
                 ang_vel.0 = Vec3::ZERO;
-                if car.axis_z {
-                    tf.translation.x = car.lane_coord;
-                    tf.rotation = if car.dir >= 0.0 {
+                let target_rot = if car.axis_z {
+                    if car.dir >= 0.0 {
                         Quat::IDENTITY
                     } else {
                         Quat::from_rotation_y(std::f32::consts::PI)
-                    };
+                    }
                 } else {
-                    tf.translation.z = car.lane_coord;
-                    tf.rotation = Quat::from_rotation_y(if car.dir >= 0.0 {
+                    Quat::from_rotation_y(if car.dir >= 0.0 {
                         std::f32::consts::FRAC_PI_2
                     } else {
                         -std::f32::consts::FRAC_PI_2
-                    });
-                }
+                    })
+                };
+                *rot = Rotation::from(target_rot);
             }
             continue;
         }
 
         ang_vel.0 = Vec3::ZERO;
-        tf.translation.y = tf.translation.y.max(0.66);
-        if car.axis_z {
-            tf.rotation = if car.dir >= 0.0 {
+        let lane_rot = if car.axis_z {
+            if car.dir >= 0.0 {
                 Quat::IDENTITY
             } else {
                 Quat::from_rotation_y(std::f32::consts::PI)
-            };
-            vel.x = (car.lane_coord - tf.translation.x) * 4.0;
-            vel.z = car.dir * car.speed;
-            if tf.translation.z > MAP_HALF_EXTENT - 10.0 {
-                tf.translation.z = -(MAP_HALF_EXTENT - 10.0);
-            } else if tf.translation.z < -(MAP_HALF_EXTENT - 10.0) {
-                tf.translation.z = MAP_HALF_EXTENT - 10.0;
             }
         } else {
-            tf.rotation = Quat::from_rotation_y(if car.dir >= 0.0 {
+            Quat::from_rotation_y(if car.dir >= 0.0 {
                 std::f32::consts::FRAC_PI_2
             } else {
                 -std::f32::consts::FRAC_PI_2
-            });
-            vel.z = (car.lane_coord - tf.translation.z) * 4.0;
+            })
+        };
+        *rot = Rotation::from(lane_rot);
+
+        if car.axis_z {
+            vel.x = (car.lane_coord - pos.x) * 4.0;
+            vel.z = car.dir * car.speed;
+            if pos.z > MAP_HALF_EXTENT - 10.0 {
+                pos.z = -(MAP_HALF_EXTENT - 10.0);
+                tf.translation = pos.0;
+            } else if pos.z < -(MAP_HALF_EXTENT - 10.0) {
+                pos.z = MAP_HALF_EXTENT - 10.0;
+                tf.translation = pos.0;
+            }
+        } else {
+            vel.z = (car.lane_coord - pos.z) * 4.0;
             vel.x = car.dir * car.speed;
-            if tf.translation.x > MAP_HALF_EXTENT - 10.0 {
-                tf.translation.x = -(MAP_HALF_EXTENT - 10.0);
-            } else if tf.translation.x < -(MAP_HALF_EXTENT - 10.0) {
-                tf.translation.x = MAP_HALF_EXTENT - 10.0;
+            if pos.x > MAP_HALF_EXTENT - 10.0 {
+                pos.x = -(MAP_HALF_EXTENT - 10.0);
+                tf.translation = pos.0;
+            } else if pos.x < -(MAP_HALF_EXTENT - 10.0) {
+                pos.x = MAP_HALF_EXTENT - 10.0;
+                tf.translation = pos.0;
             }
         }
     }
@@ -850,7 +947,7 @@ fn update_energy_cores(
         tf.translation.y = core.base_y + core.phase.sin() * 0.35;
 
         if let Some(hp) = hero_pos {
-            if (tf.translation - (hp + Vec3::Y)).length_squared() < 16.0 {
+            if (tf.translation - hp).length_squared() < 16.0 {
                 score.collected += 1;
                 commands.entity(entity).despawn();
             }

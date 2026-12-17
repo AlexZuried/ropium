@@ -16,7 +16,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
 
 jobs:
   build-wasm:
@@ -43,11 +42,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bevy-wasm-
 
-      - name: Install binaryen (wasm-opt)
-        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - name: Install system deps (binaryen + Linux test libs)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binaryen pkg-config libudev-dev libasound2-dev libx11-dev libxkbcommon-dev
+
+      - name: Run Bevy + Avian3D Physics & Touch Unit Tests
+        working-directory: bevy-rope-hero
+        run: cargo test --lib -- --nocapture
 
       - name: Build Bevy 0.20 + Avian3D 0.8 for WebAssembly
         working-directory: bevy-rope-hero
+        env:
+          RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
         run: cargo build --release --target wasm32-unknown-unknown --bin apex-rope-hero
 
       - name: Install prebuilt wasm-bindgen-cli & package for GitHub Pages
@@ -70,6 +77,13 @@ jobs:
           wasm-opt -O3 --all-features -o dist/pkg/apex_rope_hero_bg.wasm dist/pkg/apex_rope_hero_bg.wasm || true
           cp index.html dist/index.html
           if [ -d assets ]; then cp -r assets dist/assets; fi
+
+      - name: Run Playwright Browser E2E Verification on Built WASM
+        working-directory: bevy-rope-hero
+        run: |
+          npm --prefix /tmp/pw-runner install --no-save playwright
+          NODE_PATH=/tmp/pw-runner/node_modules npx --prefix /tmp/pw-runner playwright install chromium
+          NODE_PATH=/tmp/pw-runner/node_modules node tests/e2e-wasm.cjs
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v6

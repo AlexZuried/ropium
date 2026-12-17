@@ -85,19 +85,19 @@ jobs:
           fi
           ls -lh "$JNI_DIR"
 
-      - name: Setup Gradle 8.11.1
+      - name: Setup Gradle 9.1.0
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.11.1"
+          gradle-version: "9.1.0"
 
-      - name: Build Debug APK
+      - name: Build Shrunk Release APK (debug-signed for direct install)
         working-directory: bevy-rope-hero/android
         run: |
-          gradle assembleDebug --no-daemon
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          gradle assembleRelease --no-daemon
+          ls -lh app/build/outputs/apk/release/app-release.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v7
         with:
           name: apex-rope-hero-android-apk
-          path: bevy-rope-hero/android/app/build/outputs/apk/debug/app-debug.apk
+          path: bevy-rope-hero/android/app/build/outputs/apk/release/app-release.apk

@@ -20,7 +20,6 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_gltf",
     "bevy_animation",
     "png",
-    "jpeg",
 ] }
 avian3d = "0.8"
 
@@ -46,11 +45,11 @@ codegen-units = 1
 
 [profile.android-release]
 inherits = "release"
-opt-level = "s"
-lto = true
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = true
+strip = "symbols"
 debug = false
 debug-assertions = false
 overflow-checks = false

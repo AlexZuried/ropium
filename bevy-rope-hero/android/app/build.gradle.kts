@@ -10,11 +10,25 @@ android {
         applicationId = "com.apexropehero.game"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = 2
+        versionName = "0.3.0"
 
         ndk {
             abiFilters.add("arm64-v8a")
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            // Debug-signed release APK: directly installable on any phone while enabling
+            // R8 shrinking & stripping debug overhead so installed app size stays minimal.
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 
@@ -30,7 +44,8 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            // Memory-map .so directly from base.apk instead of extracting a second 22MB copy on install
+            useLegacyPackaging = false
         }
         resources {
             excludes += listOf(

@@ -74,17 +74,34 @@
       </div>
       <div class="loader-bar"><div class="loader-fill"></div></div>
     </div>
-    <canvas id="bevy-canvas"></canvas>
+    <canvas id="bevy-canvas" tabindex="0"></canvas>
     <script type="module">
       import init from './pkg/apex_rope_hero.js';
       const loader = document.getElementById('loading-screen');
+      const canvas = document.getElementById('bevy-canvas');
+      window.__ROPE_HERO_ERRORS__ = [];
+      window.addEventListener('error', (e) => {
+        window.__ROPE_HERO_ERRORS__.push(String(e.message || e.error || e));
+      });
+      window.addEventListener('unhandledrejection', (e) => {
+        const msg = String(e.reason || e);
+        if (!msg.includes('Using exceptions for control flow')) {
+          window.__ROPE_HERO_ERRORS__.push(msg);
+        }
+      });
+      canvas.addEventListener('pointerdown', () => canvas.focus(), { passive: true });
       init()
         .then(() => {
+          canvas.dataset.ready = 'true';
           loader.classList.add('hidden');
         })
         .catch((err) => {
-          if (!String(err).includes('Using exceptions for control flow')) {
+          const msg = String(err);
+          if (!msg.includes('Using exceptions for control flow')) {
+            window.__ROPE_HERO_ERRORS__.push(msg);
             console.error(err);
+          } else {
+            canvas.dataset.ready = 'true';
           }
           loader.classList.add('hidden');
         });

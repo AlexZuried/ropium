@@ -18,11 +18,23 @@ pub struct TouchInputState {
     pub slam_queued: bool,
     pub vehicle_toggle_queued: bool,
     pub map_open: bool,
-    map_teleport_mode: bool,
+    map_pin_mode: bool,
     joystick_touch_id: Option<u64>,
     joystick_mouse_drag: bool,
     joystick_origin: Vec2,
     look_touch_id: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TouchZoneHit {
+    MapToggle,
+    VehicleToggle,
+    Primary,
+    Top,
+    Mid,
+    Low,
+    Joystick,
+    Look,
 }
 
 #[derive(Component)]
@@ -39,6 +51,9 @@ struct VehicleBtnRoot;
 
 #[derive(Component)]
 struct VehicleBtnLabel;
+
+#[derive(Component)]
+struct MiniMapHeroDot;
 
 #[derive(Component)]
 struct MapOverlayRoot;
@@ -68,44 +83,181 @@ impl Plugin for TouchControlsPlugin {
     }
 }
 
+/// Shared non-overlapping touch hitbox classification used by both runtime input and automated tests.
+pub fn classify_hud_touch(
+    pos: Vec2,
+    w: f32,
+    h: f32,
+    vehicle_btn_visible: bool,
+) -> TouchZoneHit {
+    // Top-right live Mini-Radar Map (92x92 at right: 22, top: 18)
+    if pos.x >= w - 122.0 && pos.x <= w - 14.0 && pos.y >= 10.0 && pos.y <= 118.0 {
+        return TouchZoneHit::MapToggle;
+    }
+
+    // Contextual DRIVE / FLY / EXIT button (118x38 at right: 22, bottom: 186)
+    if vehicle_btn_visible
+        && pos.x >= w - 146.0
+        && pos.x <= w - 16.0
+        && pos.y >= h - 230.0
+        && pos.y <= h - 180.0
+    {
+        return TouchZoneHit::VehicleToggle;
+    }
+
+    let in_circle = |right: f32, bottom: f32, size: f32| -> bool {
+        let cx = w - right - size * 0.5;
+        let cy = h - bottom - size * 0.5;
+        pos.distance(Vec2::new(cx, cy)) <= size * 0.5 + 5.0
+    };
+
+    if in_circle(24.0, 110.0, 58.0) {
+        return TouchZoneHit::Top;
+    }
+    if in_circle(112.0, 18.0, 58.0) {
+        return TouchZoneHit::Low;
+    }
+    if in_circle(18.0, 18.0, 74.0) {
+        return TouchZoneHit::Primary;
+    }
+    if in_circle(112.0, 96.0, 58.0) {
+        return TouchZoneHit::Mid;
+    }
+    if pos.x < w * 0.42 && pos.y > h * 0.40 {
+        return TouchZoneHit::Joystick;
+    }
+    TouchZoneHit::Look
+}
+
 fn spawn_touch_hud(mut commands: Commands) {
-    // Top-left live HUD text
+    // Top-left live HUD text (safely inset from rounded corners / status bar)
     commands.spawn((
         HudText,
-        Text::new("APEX ROPE HERO · 0.0 m/s · Cores 0"),
+        Text::new("HERO · 0 m/s · Alt 0m · Cores 0/0"),
         TextFont::from_font_size(14.0),
         TextColor(Color::srgb(0.95, 0.97, 1.0)),
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(14.0),
-            top: Val::Px(14.0),
+            left: Val::Px(22.0),
+            top: Val::Px(18.0),
             ..default()
         },
     ));
 
-    // Top-right clickable MAP toggle button
+    // Top-right Always-Visible Live Mini-Radar Map (tap anywhere on it to open full City Map)
+    let mini_size = 92.0_f32;
+    let mini_half = mini_size * 0.5;
+    let mini_scale = 40.0_f32;
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(16.0),
-                top: Val::Px(12.0),
-                width: Val::Px(74.0),
-                height: Val::Px(40.0),
+                right: Val::Px(22.0),
+                top: Val::Px(18.0),
+                width: Val::Px(mini_size),
+                height: Val::Px(mini_size),
                 border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(8.0)),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
+                border_radius: BorderRadius::all(Val::Px(12.0)),
+                overflow: Overflow::clip(),
                 ..default()
             },
-            BorderColor::all(Color::srgba(0.98, 0.72, 0.14, 0.85)),
-            BackgroundColor(Color::srgba(0.05, 0.08, 0.16, 0.88)),
+            BorderColor::all(Color::srgba(0.98, 0.72, 0.14, 0.90)),
+            BackgroundColor(Color::srgba(0.05, 0.09, 0.17, 0.90)),
         ))
-        .with_child((
-            Text::new("MAP"),
-            TextFont::from_font_size(13.0),
-            TextColor(Color::srgb(0.98, 0.78, 0.25)),
-        ));
+        .with_children(|radar| {
+            // Subtle avenue grid lines
+            for &frac in &[0.25_f32, 0.5, 0.75] {
+                radar.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(mini_size * frac),
+                        top: Val::Px(0.0),
+                        width: Val::Px(1.0),
+                        height: Val::Px(mini_size),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.5, 0.65, 0.85, 0.22)),
+                ));
+                radar.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(mini_size * frac),
+                        width: Val::Px(mini_size),
+                        height: Val::Px(1.0),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.5, 0.65, 0.85, 0.22)),
+                ));
+            }
+
+            // Helipad emerald marker on minimap (32, -32)
+            let hx = mini_half + (32.0 / MAP_HALF_EXTENT) * mini_scale;
+            let hz = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
+            radar.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(hx - 4.0),
+                    top: Val::Px(hz - 4.0),
+                    width: Val::Px(8.0),
+                    height: Val::Px(8.0),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.10, 0.84, 0.52)),
+            ));
+
+            // Tank Yard amber marker on minimap (-32, -32)
+            let tx = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
+            let tz = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
+            radar.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(tx - 4.0),
+                    top: Val::Px(tz - 4.0),
+                    width: Val::Px(8.0),
+                    height: Val::Px(8.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.98, 0.62, 0.08)),
+            ));
+
+            // Live cyan Hero dot on minimap
+            radar.spawn((
+                MiniMapHeroDot,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(mini_half - 4.0),
+                    top: Val::Px(mini_half - 4.0),
+                    width: Val::Px(8.0),
+                    height: Val::Px(8.0),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.22, 0.92, 1.0)),
+            ));
+
+            // Clear bottom label bar inside minimap so players immediately see it is tappable
+            radar
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        right: Val::Px(0.0),
+                        bottom: Val::Px(0.0),
+                        height: Val::Px(18.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.04, 0.06, 0.12, 0.85)),
+                ))
+                .with_child((
+                    Text::new("MAP"),
+                    TextFont::from_font_size(10.0),
+                    TextColor(Color::srgb(0.98, 0.78, 0.25)),
+                ));
+        });
 
     // Center aim crosshair
     commands.spawn((
@@ -129,48 +281,48 @@ fn spawn_touch_hud(mut commands: Commands) {
         BackgroundColor::DEFAULT,
     ));
 
-    // Bottom-left virtual analog thumbstick
+    // Bottom-left virtual analog thumbstick (128x128 at left: 22, bottom: 18 -> center (86, h-82))
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(20.0),
-                bottom: Val::Px(20.0),
-                width: Val::Px(136.0),
-                height: Val::Px(136.0),
+                left: Val::Px(22.0),
+                bottom: Val::Px(18.0),
+                width: Val::Px(128.0),
+                height: Val::Px(128.0),
                 border: UiRect::all(Val::Px(2.0)),
                 border_radius: BorderRadius::MAX,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.32)),
-            BackgroundColor(Color::srgba(0.05, 0.08, 0.14, 0.55)),
+            BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.34)),
+            BackgroundColor(Color::srgba(0.05, 0.08, 0.14, 0.56)),
         ))
         .with_child((
             JoystickKnob,
             Node {
-                width: Val::Px(52.0),
-                height: Val::Px(52.0),
+                width: Val::Px(48.0),
+                height: Val::Px(48.0),
                 border_radius: BorderRadius::MAX,
                 border: UiRect::all(Val::Px(2.0)),
                 ..default()
             },
             BorderColor::all(Color::srgba(0.98, 0.75, 0.25, 0.95)),
-            BackgroundColor(Color::srgba(0.96, 0.62, 0.05, 0.85)),
+            BackgroundColor(Color::srgba(0.96, 0.62, 0.05, 0.88)),
         ));
 
-    // Contextual DRIVE / FLY / EXIT Vehicle Button above right action cluster
+    // Contextual DRIVE / FLY / EXIT Vehicle Button cleanly between minimap and right action cluster
     commands
         .spawn((
             VehicleBtnRoot,
             Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(20.0),
-                bottom: Val::Px(194.0),
-                width: Val::Px(122.0),
-                height: Val::Px(44.0),
+                right: Val::Px(22.0),
+                bottom: Val::Px(186.0),
+                width: Val::Px(118.0),
+                height: Val::Px(38.0),
                 border: UiRect::all(Val::Px(2.0)),
                 border_radius: BorderRadius::all(Val::Px(10.0)),
                 justify_content: JustifyContent::Center,
@@ -183,43 +335,43 @@ fn spawn_touch_hud(mut commands: Commands) {
         .with_child((
             VehicleBtnLabel,
             Text::new("DRIVE"),
-            TextFont::from_font_size(13.0),
+            TextFont::from_font_size(12.0),
             TextColor(Color::srgb(0.03, 0.06, 0.10)),
         ));
 
-    // Bottom-right ergonomic thumb-zone action buttons (generous touch targets)
+    // Bottom-right non-overlapping ergonomic thumb-zone action buttons
     let buttons = [
         (
             ActionButtonLabel::Primary,
             "ROPE",
-            20.0,
-            20.0,
-            78.0,
-            Color::srgba(0.96, 0.62, 0.05, 0.90),
+            18.0,
+            18.0,
+            74.0,
+            Color::srgba(0.96, 0.62, 0.05, 0.92),
         ),
         (
             ActionButtonLabel::Top,
             "JUMP",
             24.0,
-            116.0,
-            62.0,
-            Color::srgba(0.14, 0.56, 0.92, 0.88),
+            110.0,
+            58.0,
+            Color::srgba(0.14, 0.56, 0.92, 0.90),
         ),
         (
             ActionButtonLabel::Mid,
             "REEL",
-            114.0,
+            112.0,
             96.0,
-            62.0,
-            Color::srgba(0.06, 0.72, 0.84, 0.88),
+            58.0,
+            Color::srgba(0.06, 0.72, 0.84, 0.90),
         ),
         (
             ActionButtonLabel::Low,
             "SLAM",
-            114.0,
-            20.0,
-            62.0,
-            Color::srgba(0.92, 0.35, 0.12, 0.88),
+            112.0,
+            18.0,
+            58.0,
+            Color::srgba(0.94, 0.34, 0.12, 0.92),
         ),
     ];
 
@@ -238,7 +390,7 @@ fn spawn_touch_hud(mut commands: Commands) {
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.45)),
+                BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.48)),
                 BackgroundColor(bg),
             ))
             .with_child((
@@ -249,7 +401,10 @@ fn spawn_touch_hud(mut commands: Commands) {
             ));
     }
 
-    // Clickable Interactive 6x6 City Map Overlay (toggled by top-right MAP button or M key)
+    // Compact Interactive 6x6 City Map Overlay (272x276 so it fits cleanly even on 320px-tall phones!)
+    let box_size = 196.0_f32;
+    let box_half = box_size * 0.5;
+    let box_scale = 88.0_f32;
     commands
         .spawn((
             MapOverlayRoot,
@@ -258,48 +413,101 @@ fn spawn_touch_hud(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(50.0),
                 top: Val::Percent(50.0),
-                width: Val::Px(300.0),
-                height: Val::Px(340.0),
+                width: Val::Px(272.0),
+                height: Val::Px(276.0),
                 margin: UiRect {
-                    left: Val::Px(-150.0),
-                    top: Val::Px(-170.0),
+                    left: Val::Px(-136.0),
+                    top: Val::Px(-138.0),
                     ..default()
                 },
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                padding: UiRect::all(Val::Px(12.0)),
+                padding: UiRect::all(Val::Px(10.0)),
                 border: UiRect::all(Val::Px(2.0)),
                 border_radius: BorderRadius::all(Val::Px(12.0)),
                 ..default()
             },
-            BorderColor::all(Color::srgba(0.98, 0.72, 0.14, 0.8)),
-            BackgroundColor(Color::srgba(0.04, 0.07, 0.14, 0.95)),
+            BorderColor::all(Color::srgba(0.98, 0.72, 0.14, 0.85)),
+            BackgroundColor(Color::srgba(0.04, 0.07, 0.14, 0.96)),
         ))
         .with_children(|panel| {
-            panel.spawn((
-                MapModeLabel,
-                Text::new("CITY MAP — TAP TO FAST TRAVEL (TOP = MODE)"),
-                TextFont::from_font_size(11.0),
-                TextColor(Color::srgb(0.95, 0.97, 1.0)),
-            ));
+            // Header row: Mode toggle + clear Close [X] button
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(28.0),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|hdr| {
+                    hdr.spawn((
+                        MapModeLabel,
+                        Text::new("TAP MAP: TELEPORT (TAP: PIN)"),
+                        TextFont::from_font_size(10.5),
+                        TextColor(Color::srgb(0.95, 0.97, 1.0)),
+                    ));
+                    hdr.spawn((
+                        Node {
+                            width: Val::Px(26.0),
+                            height: Val::Px(24.0),
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.88, 0.24, 0.28)),
+                    ))
+                    .with_child((
+                        Text::new("X"),
+                        TextFont::from_font_size(12.0),
+                        TextColor(Color::WHITE),
+                    ));
+                });
 
-            // 260x260 interactive map canvas box
+            // 196x196 interactive map canvas box
             panel
                 .spawn((
                     Node {
-                        margin: UiRect::top(Val::Px(10.0)),
-                        width: Val::Px(260.0),
-                        height: Val::Px(260.0),
+                        margin: UiRect::top(Val::Px(8.0)),
+                        width: Val::Px(box_size),
+                        height: Val::Px(box_size),
                         border: UiRect::all(Val::Px(1.5)),
                         ..default()
                     },
-                    BorderColor::all(Color::srgba(0.5, 0.6, 0.75, 0.55)),
+                    BorderColor::all(Color::srgba(0.5, 0.65, 0.82, 0.55)),
                     BackgroundColor(Color::srgb(0.07, 0.11, 0.20)),
                 ))
                 .with_children(|map_box| {
-                    // Helipad Marker at (32, -32) -> relative to 260x260
-                    let hx = 130.0 + (32.0 / MAP_HALF_EXTENT) * 120.0;
-                    let hz = 130.0 + (-32.0 / MAP_HALF_EXTENT) * 120.0;
+                    // Avenue grid lines inside full map
+                    for &frac in &[0.167_f32, 0.333, 0.5, 0.667, 0.833] {
+                        map_box.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(box_size * frac),
+                                top: Val::Px(0.0),
+                                width: Val::Px(1.0),
+                                height: Val::Px(box_size),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.5, 0.65, 0.85, 0.22)),
+                        ));
+                        map_box.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(box_size * frac),
+                                width: Val::Px(box_size),
+                                height: Val::Px(1.0),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.5, 0.65, 0.85, 0.22)),
+                        ));
+                    }
+
+                    // Helipad Marker (32, -32)
+                    let hx = box_half + (32.0 / MAP_HALF_EXTENT) * box_scale;
+                    let hz = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
                     map_box
                         .spawn((
                             Node {
@@ -313,7 +521,7 @@ fn spawn_touch_hud(mut commands: Commands) {
                                 align_items: AlignItems::Center,
                                 ..default()
                             },
-                            BackgroundColor(Color::srgb(0.08, 0.76, 0.48)),
+                            BackgroundColor(Color::srgb(0.08, 0.78, 0.50)),
                         ))
                         .with_child((
                             Text::new("H"),
@@ -321,9 +529,9 @@ fn spawn_touch_hud(mut commands: Commands) {
                             TextColor(Color::srgb(0.02, 0.05, 0.08)),
                         ));
 
-                    // Tank Yard Marker at (-32, -32)
-                    let tx = 130.0 + (-32.0 / MAP_HALF_EXTENT) * 120.0;
-                    let tz = 130.0 + (-32.0 / MAP_HALF_EXTENT) * 120.0;
+                    // Tank Yard Marker (-32, -32)
+                    let tx = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
+                    let tz = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
                     map_box
                         .spawn((
                             Node {
@@ -344,62 +552,77 @@ fn spawn_touch_hud(mut commands: Commands) {
                             TextColor(Color::srgb(0.02, 0.05, 0.08)),
                         ));
 
-                    // Live Hero dot on map
+                    // Live Hero dot on full map
                     map_box.spawn((
                         MapHeroDot,
                         Node {
                             position_type: PositionType::Absolute,
-                            left: Val::Px(125.0),
-                            top: Val::Px(125.0),
+                            left: Val::Px(box_half - 5.0),
+                            top: Val::Px(box_half - 5.0),
                             width: Val::Px(10.0),
                             height: Val::Px(10.0),
                             border_radius: BorderRadius::MAX,
                             ..default()
                         },
-                        BackgroundColor(Color::srgb(0.22, 0.88, 0.98)),
+                        BackgroundColor(Color::srgb(0.22, 0.90, 1.0)),
                     ));
                 });
 
             panel.spawn((
-                Text::new("H = Helipad   T = Tank Yard   Tap MAP to close"),
+                Text::new("H = Helipad   T = Tank Yard"),
                 TextFont::from_font_size(10.0),
-                TextColor(Color::srgb(0.65, 0.74, 0.86)),
+                TextColor(Color::srgb(0.68, 0.78, 0.90)),
                 Node {
-                    margin: UiRect::top(Val::Px(8.0)),
+                    margin: UiRect::top(Val::Px(6.0)),
                     ..default()
                 },
             ));
         });
 }
 
-fn handle_map_tap(
+pub fn handle_map_tap(
     pos: Vec2,
     w: f32,
     h: f32,
     state: &mut TouchInputState,
     waypoint: &mut WaypointState,
 ) {
-    let map_left = w * 0.5 - 130.0;
-    let map_top = h * 0.5 - 136.0;
-    // Tap header of map modal to toggle Fast Travel vs Waypoint pin mode
-    if pos.x >= w * 0.5 - 150.0
-        && pos.x <= w * 0.5 + 150.0
-        && pos.y >= h * 0.5 - 170.0
-        && pos.y < map_top
-    {
-        state.map_teleport_mode = !state.map_teleport_mode;
+    let modal_left = w * 0.5 - 136.0;
+    let modal_right = w * 0.5 + 136.0;
+    let modal_top = h * 0.5 - 138.0;
+    let modal_bottom = h * 0.5 + 138.0;
+
+    // Tap outside modal closes it immediately
+    if pos.x < modal_left || pos.x > modal_right || pos.y < modal_top || pos.y > modal_bottom {
+        state.map_open = false;
         return;
     }
-    // Tap inside 260x260 map box
+
+    let map_left = w * 0.5 - 98.0;
+    let map_top = modal_top + 46.0;
+
+    // Top-right red [X] close button inside modal header
+    if pos.x >= modal_right - 44.0 && pos.y <= modal_top + 44.0 {
+        state.map_open = false;
+        return;
+    }
+
+    // Rest of modal header toggles Fast Travel vs Waypoint pin mode
+    if pos.y < map_top {
+        state.map_pin_mode = !state.map_pin_mode;
+        return;
+    }
+
+    // Tap inside 196x196 map box
     if pos.x >= map_left
-        && pos.x <= map_left + 260.0
+        && pos.x <= map_left + 196.0
         && pos.y >= map_top
-        && pos.y <= map_top + 260.0
+        && pos.y <= map_top + 196.0
     {
-        let nx = ((pos.x - (map_left + 130.0)) / 120.0).clamp(-1.0, 1.0);
-        let nz = ((pos.y - (map_top + 130.0)) / 120.0).clamp(-1.0, 1.0);
+        let nx = ((pos.x - (map_left + 98.0)) / 88.0).clamp(-1.0, 1.0);
+        let nz = ((pos.y - (map_top + 98.0)) / 88.0).clamp(-1.0, 1.0);
         let world_pt = Vec2::new(nx * MAP_HALF_EXTENT, nz * MAP_HALF_EXTENT);
-        if state.map_teleport_mode {
+        if state.map_pin_mode {
             waypoint.target = Some(world_pt);
         } else {
             waypoint.pending_teleport = Some(world_pt);
@@ -424,8 +647,9 @@ fn gather_mobile_touch_and_keyboard_input(
     };
     let w = window.width().max(1.0);
     let h = window.height().max(1.0);
+    let veh_btn_visible = active_vehicle.entity.is_some() || active_vehicle.nearby_entity.is_some();
 
-    // Clear stale touch IDs automatically (prevents stuck touches on Android TouchPhase::Canceled!)
+    // Clear stale touch IDs automatically (prevents stuck touches on Android TouchPhase::Canceled)
     if let Some(id) = state.joystick_touch_id {
         if touches.get_pressed(id).is_none() {
             state.joystick_touch_id = None;
@@ -449,27 +673,13 @@ fn gather_mobile_touch_and_keyboard_input(
     if keys.just_pressed(KeyCode::KeyV) {
         state.vehicle_toggle_queued = true;
     }
-    if keys.just_pressed(KeyCode::KeyM) {
-        state.map_open = !state.map_open;
+    if keys.just_pressed(KeyCode::KeyM) || keys.just_pressed(KeyCode::Escape) {
+        if keys.just_pressed(KeyCode::Escape) {
+            state.map_open = false;
+        } else {
+            state.map_open = !state.map_open;
+        }
     }
-
-    let in_circle_btn = |pos: Vec2, right: f32, bottom: f32, size: f32| -> bool {
-        let cx = w - right - size * 0.5;
-        let cy = h - bottom - size * 0.5;
-        pos.distance(Vec2::new(cx, cy)) <= size * 0.72
-    };
-
-    let in_map_toggle = |pos: Vec2| -> bool {
-        pos.x >= w - 102.0 && pos.x <= w - 6.0 && pos.y >= 4.0 && pos.y <= 64.0
-    };
-
-    let in_vehicle_btn = |pos: Vec2| -> bool {
-        (active_vehicle.entity.is_some() || active_vehicle.nearby_entity.is_some())
-            && pos.x >= w - 150.0
-            && pos.x <= w - 12.0
-            && pos.y >= h - 246.0
-            && pos.y <= h - 186.0
-    };
 
     let mut touch_primary = false;
     let mut touch_mid = false;
@@ -478,7 +688,8 @@ fn gather_mobile_touch_and_keyboard_input(
 
     for touch in touches.iter_just_pressed() {
         let pos = touch.position();
-        if in_map_toggle(pos) {
+        let zone = classify_hud_touch(pos, w, h, veh_btn_visible);
+        if zone == TouchZoneHit::MapToggle {
             state.map_open = !state.map_open;
             continue;
         }
@@ -486,26 +697,39 @@ fn gather_mobile_touch_and_keyboard_input(
             handle_map_tap(pos, w, h, &mut state, &mut waypoint);
             continue;
         }
-        if in_vehicle_btn(pos) {
-            state.vehicle_toggle_queued = true;
-        } else if in_circle_btn(pos, 24.0, 116.0, 62.0) {
-            state.jump_queued = true;
-            touch_top = true;
-        } else if in_circle_btn(pos, 114.0, 20.0, 62.0) {
-            state.slam_queued = true;
-            touch_low = true;
-        } else if in_circle_btn(pos, 20.0, 20.0, 78.0) {
-            if active_vehicle.kind == Some(VehicleKind::Tank) {
-                state.slam_queued = true;
+        match zone {
+            TouchZoneHit::VehicleToggle => {
+                state.vehicle_toggle_queued = true;
             }
-            touch_primary = true;
-        } else if in_circle_btn(pos, 114.0, 96.0, 62.0) {
-            touch_mid = true;
-        } else if pos.x < w * 0.44 && pos.y > h * 0.42 && state.joystick_touch_id.is_none() {
-            state.joystick_touch_id = Some(touch.id());
-            state.joystick_origin = Vec2::new(88.0, h - 88.0);
-        } else if state.look_touch_id.is_none() {
-            state.look_touch_id = Some(touch.id());
+            TouchZoneHit::Top => {
+                state.jump_queued = true;
+                touch_top = true;
+            }
+            TouchZoneHit::Low => {
+                state.slam_queued = true;
+                touch_low = true;
+            }
+            TouchZoneHit::Primary => {
+                if active_vehicle.kind == Some(VehicleKind::Tank) {
+                    state.slam_queued = true;
+                }
+                touch_primary = true;
+            }
+            TouchZoneHit::Mid => {
+                touch_mid = true;
+            }
+            TouchZoneHit::Joystick => {
+                if state.joystick_touch_id.is_none() {
+                    state.joystick_touch_id = Some(touch.id());
+                    state.joystick_origin = Vec2::new(86.0, h - 82.0);
+                }
+            }
+            TouchZoneHit::Look => {
+                if state.look_touch_id.is_none() {
+                    state.look_touch_id = Some(touch.id());
+                }
+            }
+            TouchZoneHit::MapToggle => {}
         }
     }
 
@@ -515,61 +739,69 @@ fn gather_mobile_touch_and_keyboard_input(
             let pos = touch.position();
             if Some(touch.id()) == state.joystick_touch_id {
                 let delta = pos - state.joystick_origin;
-                joy_vec = (delta / 48.0).clamp_length_max(1.0);
+                joy_vec = (delta / 44.0).clamp_length_max(1.0);
                 joy_vec.y = -joy_vec.y;
             } else if Some(touch.id()) == state.look_touch_id {
                 state.look_delta += touch.delta();
-            } else if in_circle_btn(pos, 20.0, 20.0, 78.0) {
-                touch_primary = true;
-            } else if in_circle_btn(pos, 114.0, 96.0, 62.0) {
-                touch_mid = true;
-            } else if in_circle_btn(pos, 24.0, 116.0, 62.0) {
-                touch_top = true;
-            } else if in_circle_btn(pos, 114.0, 20.0, 62.0) {
-                touch_low = true;
+            } else {
+                match classify_hud_touch(pos, w, h, veh_btn_visible) {
+                    TouchZoneHit::Primary => touch_primary = true,
+                    TouchZoneHit::Mid => touch_mid = true,
+                    TouchZoneHit::Top => touch_top = true,
+                    TouchZoneHit::Low => touch_low = true,
+                    _ => {}
+                }
             }
         }
     }
 
-    // Desktop / Web mouse support for HUD buttons & Map
+    // Desktop / Web mouse support for HUD buttons, Joystick drag & Map
     if let Some(cursor) = window.cursor_position() {
+        let zone = classify_hud_touch(cursor, w, h, veh_btn_visible);
         if mouse_buttons.just_pressed(MouseButton::Left) {
-            if in_map_toggle(cursor) {
+            if zone == TouchZoneHit::MapToggle {
                 state.map_open = !state.map_open;
             } else if state.map_open {
                 handle_map_tap(cursor, w, h, &mut state, &mut waypoint);
-            } else if in_vehicle_btn(cursor) {
-                state.vehicle_toggle_queued = true;
-            } else if in_circle_btn(cursor, 24.0, 116.0, 62.0) {
-                state.jump_queued = true;
-            } else if in_circle_btn(cursor, 114.0, 20.0, 62.0) {
-                state.slam_queued = true;
-            } else if in_circle_btn(cursor, 20.0, 20.0, 78.0)
-                && active_vehicle.kind == Some(VehicleKind::Tank)
-            {
-                state.slam_queued = true;
-            } else if cursor.distance(Vec2::new(88.0, h - 88.0)) <= 78.0 {
-                state.joystick_mouse_drag = true;
-                state.joystick_origin = Vec2::new(88.0, h - 88.0);
+            } else {
+                match zone {
+                    TouchZoneHit::VehicleToggle => state.vehicle_toggle_queued = true,
+                    TouchZoneHit::Top => state.jump_queued = true,
+                    TouchZoneHit::Low => state.slam_queued = true,
+                    TouchZoneHit::Primary => {
+                        if active_vehicle.kind == Some(VehicleKind::Tank) {
+                            state.slam_queued = true;
+                        }
+                    }
+                    TouchZoneHit::Joystick => {
+                        if cursor.distance(Vec2::new(86.0, h - 82.0)) <= 76.0 {
+                            state.joystick_mouse_drag = true;
+                            state.joystick_origin = Vec2::new(86.0, h - 82.0);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         if !state.map_open && mouse_buttons.pressed(MouseButton::Left) {
             if state.joystick_mouse_drag {
                 let delta = cursor - state.joystick_origin;
-                joy_vec = (delta / 48.0).clamp_length_max(1.0);
+                joy_vec = (delta / 44.0).clamp_length_max(1.0);
                 joy_vec.y = -joy_vec.y;
-            } else if in_circle_btn(cursor, 20.0, 20.0, 78.0) {
-                touch_primary = true;
-            } else if in_circle_btn(cursor, 114.0, 96.0, 62.0) {
-                touch_mid = true;
-            } else if in_circle_btn(cursor, 24.0, 116.0, 62.0) {
-                touch_top = true;
-            } else if in_circle_btn(cursor, 114.0, 20.0, 62.0) {
-                touch_low = true;
+            } else {
+                match zone {
+                    TouchZoneHit::Primary => touch_primary = true,
+                    TouchZoneHit::Mid => touch_mid = true,
+                    TouchZoneHit::Top => touch_top = true,
+                    TouchZoneHit::Low => touch_low = true,
+                    _ => {}
+                }
             }
         } else {
             state.joystick_mouse_drag = false;
         }
+    } else {
+        state.joystick_mouse_drag = false;
     }
 
     // Desktop keyboard movement fallback
@@ -595,12 +827,12 @@ fn gather_mobile_touch_and_keyboard_input(
         kb_axis.normalize_or_zero()
     };
 
+    // Always drain mouse_motion even when dragging joystick so browser event queue never backs up
+    let allow_mouse_look = !state.map_open
+        && !state.joystick_mouse_drag
+        && (mouse_buttons.pressed(MouseButton::Right) || mouse_buttons.pressed(MouseButton::Left));
     for motion in mouse_motion.read() {
-        if !state.map_open
-            && !state.joystick_mouse_drag
-            && (mouse_buttons.pressed(MouseButton::Right)
-                || mouse_buttons.pressed(MouseButton::Left))
-        {
+        if allow_mouse_look {
             state.look_delta += motion.delta;
         }
     }
@@ -608,33 +840,83 @@ fn gather_mobile_touch_and_keyboard_input(
     state.rope_held = touch_primary || keys.pressed(KeyCode::KeyE);
     state.reel_held = touch_mid || keys.pressed(KeyCode::ShiftLeft);
     state.ascend_held = touch_top || keys.pressed(KeyCode::Space);
-    state.descend_held = touch_low || touch_primary || keys.pressed(KeyCode::KeyF);
+    state.descend_held = touch_low
+        || (active_vehicle.kind == Some(VehicleKind::Helicopter) && touch_primary)
+        || keys.pressed(KeyCode::KeyF);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_touch_hud_visuals(
     time: Res<Time>,
     mut hud_timer: Local<f32>,
+    mut map_dot_timer: Local<f32>,
+    mut last_knob_px: Local<Vec2>,
+    mut last_mini_px: Local<Vec2>,
+    mut last_crosshair_mode: Local<u8>,
     state: Res<TouchInputState>,
     rope: Res<RopeState>,
     score: Res<CoreScore>,
     vehicle: Res<ActiveVehicle>,
     hero_q: Query<(&Transform, &LinearVelocity), With<Hero>>,
-    mut knob_q: Query<&mut Node, (With<JoystickKnob>, Without<MapHeroDot>)>,
-    mut hud_q: Query<&mut Text, (With<HudText>, Without<VehicleBtnLabel>, Without<MapModeLabel>, Without<ActionButtonLabel>)>,
+    mut knob_q: Query<&mut Node, (With<JoystickKnob>, Without<MapHeroDot>, Without<MiniMapHeroDot>)>,
+    mut mini_dot_q: Query<&mut Node, (With<MiniMapHeroDot>, Without<JoystickKnob>, Without<MapHeroDot>)>,
+    mut hud_q: Query<
+        &mut Text,
+        (
+            With<HudText>,
+            Without<VehicleBtnLabel>,
+            Without<MapModeLabel>,
+            Without<ActionButtonLabel>,
+        ),
+    >,
     mut crosshair_q: Query<&mut BorderColor, With<CrosshairDot>>,
-    mut veh_root_q: Query<(&mut Visibility, &mut BackgroundColor), (With<VehicleBtnRoot>, Without<MapOverlayRoot>)>,
-    mut veh_label_q: Query<&mut Text, (With<VehicleBtnLabel>, Without<HudText>, Without<MapModeLabel>, Without<ActionButtonLabel>)>,
+    mut veh_root_q: Query<
+        (&mut Visibility, &mut BackgroundColor),
+        (With<VehicleBtnRoot>, Without<MapOverlayRoot>),
+    >,
+    mut veh_label_q: Query<
+        &mut Text,
+        (
+            With<VehicleBtnLabel>,
+            Without<HudText>,
+            Without<MapModeLabel>,
+            Without<ActionButtonLabel>,
+        ),
+    >,
     mut map_root_q: Query<&mut Visibility, (With<MapOverlayRoot>, Without<VehicleBtnRoot>)>,
-    mut map_dot_q: Query<&mut Node, (With<MapHeroDot>, Without<JoystickKnob>)>,
-    mut map_mode_q: Query<&mut Text, (With<MapModeLabel>, Without<HudText>, Without<VehicleBtnLabel>, Without<ActionButtonLabel>)>,
-    mut action_labels_q: Query<(&ActionButtonLabel, &mut Text), (Without<HudText>, Without<VehicleBtnLabel>, Without<MapModeLabel>)>,
+    mut map_dot_q: Query<&mut Node, (With<MapHeroDot>, Without<JoystickKnob>, Without<MiniMapHeroDot>)>,
+    mut map_mode_q: Query<
+        &mut Text,
+        (
+            With<MapModeLabel>,
+            Without<HudText>,
+            Without<VehicleBtnLabel>,
+            Without<ActionButtonLabel>,
+        ),
+    >,
+    mut action_labels_q: Query<
+        (&ActionButtonLabel, &mut Text),
+        (Without<HudText>, Without<VehicleBtnLabel>, Without<MapModeLabel>),
+    >,
 ) {
-    if let Ok(mut knob) = knob_q.single_mut() {
-        knob.left = Val::Px(state.move_axis.x * 40.0);
-        knob.top = Val::Px(-state.move_axis.y * 40.0);
+    // Quantize joystick knob updates so we only trigger Taffy UI layout when knob moves >= 2px!
+    // This eliminates drag-button frame lag in WebGL2 and Android.
+    let target_knob = Vec2::new(
+        (state.move_axis.x * 36.0).round(),
+        (-state.move_axis.y * 36.0).round(),
+    );
+    if (target_knob - *last_knob_px).length_squared() >= 4.0 {
+        if let Ok(mut knob) = knob_q.single_mut() {
+            knob.left = Val::Px(target_knob.x);
+            knob.top = Val::Px(target_knob.y);
+            *last_knob_px = target_knob;
+        }
     }
 
-    *hud_timer += time.delta_secs();
+    let dt = time.delta_secs();
+    *hud_timer += dt;
+    *map_dot_timer += dt;
+
     if let Ok((tf, vel)) = hero_q.single() {
         if *hud_timer >= 0.2 {
             *hud_timer = 0.0;
@@ -644,7 +926,7 @@ fn update_touch_hud_visuals(
                     "{} · {:.0} m/s · Alt {:.0}m · Cores {}/{}",
                     mode_str,
                     vel.length(),
-                    tf.translation.y.max(0.0),
+                    (tf.translation.y - 1.0).max(0.0),
                     score.collected,
                     score.total
                 );
@@ -653,12 +935,36 @@ fn update_touch_hud_visuals(
                 }
             }
         }
-        if state.map_open {
-            if let Ok(mut dot) = map_dot_q.single_mut() {
-                let mx = 130.0 + (tf.translation.x / MAP_HALF_EXTENT) * 120.0;
-                let mz = 130.0 + (tf.translation.z / MAP_HALF_EXTENT) * 120.0;
-                dot.left = Val::Px((mx - 5.0).clamp(4.0, 246.0));
-                dot.top = Val::Px((mz - 5.0).clamp(4.0, 246.0));
+
+        // Throttled live minimap + full map hero dot updates (8 Hz, delta-guarded)
+        if *map_dot_timer >= 0.12 {
+            *map_dot_timer = 0.0;
+            let mini_x = (46.0 + (tf.translation.x / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                .clamp(4.0, 80.0)
+                .round();
+            let mini_z = (46.0 + (tf.translation.z / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                .clamp(4.0, 68.0)
+                .round();
+            let next_mini = Vec2::new(mini_x, mini_z);
+            if (next_mini - *last_mini_px).length_squared() >= 1.5 {
+                if let Ok(mut dot) = mini_dot_q.single_mut() {
+                    dot.left = Val::Px(mini_x);
+                    dot.top = Val::Px(mini_z);
+                    *last_mini_px = next_mini;
+                }
+            }
+
+            if state.map_open {
+                if let Ok(mut dot) = map_dot_q.single_mut() {
+                    let mx = (98.0 + (tf.translation.x / MAP_HALF_EXTENT) * 88.0 - 5.0)
+                        .clamp(4.0, 182.0)
+                        .round();
+                    let mz = (98.0 + (tf.translation.z / MAP_HALF_EXTENT) * 88.0 - 5.0)
+                        .clamp(4.0, 182.0)
+                        .round();
+                    dot.left = Val::Px(mx);
+                    dot.top = Val::Px(mz);
+                }
             }
         }
     }
@@ -715,10 +1021,10 @@ fn update_touch_hud_visuals(
 
     if state.map_open {
         if let Ok(mut mode_txt) = map_mode_q.single_mut() {
-            let next_mode = if state.map_teleport_mode {
-                "CITY MAP — TAP TO SET PIN (TAP HERE: TELEPORT)"
+            let next_mode = if state.map_pin_mode {
+                "TAP MAP: SET PIN (TAP: TELEPORT)"
             } else {
-                "CITY MAP — TAP TO TELEPORT (TAP HERE: PIN)"
+                "TAP MAP: TELEPORT (TAP: PIN)"
             };
             if **mode_txt != next_mode {
                 **mode_txt = next_mode.into();
@@ -750,15 +1056,24 @@ fn update_touch_hud_visuals(
         }
     }
 
-    if let Ok(mut border) = crosshair_q.single_mut() {
-        *border = if vehicle.kind == Some(VehicleKind::Tank) {
-            BorderColor::all(Color::srgb(1.0, 0.45, 0.12))
-        } else if rope.active {
-            BorderColor::all(Color::srgb(0.98, 0.68, 0.14))
-        } else if rope.candidate_hit.is_some() {
-            BorderColor::all(Color::srgb(0.14, 0.88, 0.96))
-        } else {
-            BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.7))
-        };
+    let next_mode: u8 = if vehicle.kind == Some(VehicleKind::Tank) {
+        1
+    } else if rope.active {
+        2
+    } else if rope.candidate_hit.is_some() {
+        3
+    } else {
+        0
+    };
+    if next_mode != *last_crosshair_mode {
+        if let Ok(mut border) = crosshair_q.single_mut() {
+            *border = match next_mode {
+                1 => BorderColor::all(Color::srgb(1.0, 0.45, 0.12)),
+                2 => BorderColor::all(Color::srgb(0.98, 0.68, 0.14)),
+                3 => BorderColor::all(Color::srgb(0.14, 0.88, 0.96)),
+                _ => BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.7)),
+            };
+            *last_crosshair_mode = next_mode;
+        }
     }
 }

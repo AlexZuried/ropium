@@ -9,6 +9,12 @@ use crate::touch_controls::TouchInputState;
 #[derive(Component)]
 pub struct Hero;
 
+/// Child visual rig shifted down by -1.0m so boots stand directly on the ground
+/// at the bottom of `Collider::capsule(0.45, 1.1)` and yaw rotation never fights
+/// Avian3D's `TransformInterpolation` on the `RigidBody` root.
+#[derive(Component)]
+pub struct HeroVisualRoot;
+
 #[derive(Component)]
 pub struct HeroCamera {
     pub yaw: f32,
@@ -50,176 +56,195 @@ fn spawn_hero_and_camera(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let unit_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let head_mesh = meshes.add(Sphere::new(0.21));
+
     let armor_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.14, 0.36, 0.84),
-        metallic: 0.55,
-        perceptual_roughness: 0.32,
+        metallic: 0.45,
+        perceptual_roughness: 0.35,
         ..default()
     });
     let suit_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.08, 0.11, 0.20),
-        perceptual_roughness: 0.72,
+        perceptual_roughness: 0.78,
         ..default()
     });
     let gold_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.98, 0.65, 0.08),
-        emissive: LinearRgba::rgb(0.55, 0.28, 0.02),
-        metallic: 0.75,
-        perceptual_roughness: 0.26,
+        unlit: true,
         ..default()
     });
     let visor_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.18, 0.88, 0.99),
-        emissive: LinearRgba::rgb(0.45, 1.8, 2.2),
+        base_color: Color::srgb(0.22, 0.92, 1.0),
+        unlit: true,
         ..default()
     });
     let cape_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.80, 0.11, 0.13),
-        perceptual_roughness: 0.82,
+        perceptual_roughness: 0.85,
         ..default()
     });
 
     commands
         .spawn((
             Hero,
-            Transform::from_xyz(0.0, 2.5, 0.0),
+            Transform::from_xyz(0.0, 2.2, 0.0),
             Visibility::Visible,
             RigidBody::Dynamic,
             TransformInterpolation,
+            SweptCcd::default(),
             Collider::capsule(0.45, 1.1),
             LockedAxes::ROTATION_LOCKED,
             Mass(75.0),
             LinearDamping(0.22),
             Friction::new(0.4),
         ))
-        .with_children(|parent| {
-            // Pelvis & Gold Belt
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.48, 0.22, 0.30))),
-                MeshMaterial3d(suit_mat.clone()),
-                Transform::from_xyz(0.0, 0.86, 0.0),
-            ));
-            parent.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.51, 0.09, 0.32))),
-                MeshMaterial3d(gold_mat.clone()),
-                Transform::from_xyz(0.0, 0.97, 0.0),
-            ));
+        .with_children(|root| {
+            // Visual rig shifted down -1.0m to match capsule bottom (half_len 0.55 + radius 0.45 = 1.0m)
+            root.spawn((
+                HeroVisualRoot,
+                Transform::from_xyz(0.0, -1.0, 0.0),
+                Visibility::Inherited,
+            ))
+            .with_children(|parent| {
+                // Pelvis & Gold Belt
+                parent.spawn((
+                    Mesh3d(unit_cube.clone()),
+                    MeshMaterial3d(suit_mat.clone()),
+                    Transform::from_xyz(0.0, 0.86, 0.0).with_scale(Vec3::new(0.48, 0.22, 0.30)),
+                ));
+                parent.spawn((
+                    Mesh3d(unit_cube.clone()),
+                    MeshMaterial3d(gold_mat.clone()),
+                    Transform::from_xyz(0.0, 0.97, 0.0).with_scale(Vec3::new(0.51, 0.09, 0.32)),
+                ));
 
-            // Articulated Legs + Armored Boots
-            for (is_left, x_off) in [(true, -0.15_f32), (false, 0.15_f32)] {
+                // Articulated Legs + Armored Boots (bottom at y = 0.0 in visual rig)
+                for (is_left, x_off) in [(true, -0.15_f32), (false, 0.15_f32)] {
+                    parent
+                        .spawn((
+                            HeroLimb {
+                                kind: if is_left {
+                                    LimbKind::LeftLeg
+                                } else {
+                                    LimbKind::RightLeg
+                                },
+                            },
+                            Transform::from_xyz(x_off, 0.82, 0.0),
+                            Visibility::Inherited,
+                        ))
+                        .with_children(|leg| {
+                            leg.spawn((
+                                Mesh3d(unit_cube.clone()),
+                                MeshMaterial3d(suit_mat.clone()),
+                                Transform::from_xyz(0.0, -0.32, 0.0)
+                                    .with_scale(Vec3::new(0.20, 0.62, 0.22)),
+                            ));
+                            leg.spawn((
+                                Mesh3d(unit_cube.clone()),
+                                MeshMaterial3d(armor_mat.clone()),
+                                Transform::from_xyz(0.0, -0.70, -0.04)
+                                    .with_scale(Vec3::new(0.22, 0.24, 0.32)),
+                            ));
+                        });
+                }
+
+                // Articulated Upper Body
                 parent
                     .spawn((
                         HeroLimb {
-                            kind: if is_left {
-                                LimbKind::LeftLeg
-                            } else {
-                                LimbKind::RightLeg
-                            },
+                            kind: LimbKind::Torso,
                         },
-                        Transform::from_xyz(x_off, 0.82, 0.0),
+                        Transform::from_xyz(0.0, 1.0, 0.0),
                         Visibility::Inherited,
                     ))
-                    .with_children(|leg| {
-                        leg.spawn((
-                            Mesh3d(meshes.add(Cuboid::new(0.20, 0.62, 0.22))),
-                            MeshMaterial3d(suit_mat.clone()),
-                            Transform::from_xyz(0.0, -0.32, 0.0),
-                        ));
-                        leg.spawn((
-                            Mesh3d(meshes.add(Cuboid::new(0.22, 0.24, 0.32))),
-                            MeshMaterial3d(armor_mat.clone()),
-                            Transform::from_xyz(0.0, -0.70, -0.04),
-                        ));
-                    });
-            }
-
-            // Articulated Upper Body
-            parent
-                .spawn((
-                    HeroLimb {
-                        kind: LimbKind::Torso,
-                    },
-                    Transform::from_xyz(0.0, 1.0, 0.0),
-                    Visibility::Inherited,
-                ))
-                .with_children(|torso| {
-                    torso.spawn((
-                        Mesh3d(meshes.add(Cuboid::new(0.58, 0.64, 0.35))),
-                        MeshMaterial3d(armor_mat.clone()),
-                        Transform::from_xyz(0.0, 0.32, 0.0),
-                    ));
-                    torso.spawn((
-                        Mesh3d(meshes.add(Cuboid::new(0.18, 0.18, 0.08))),
-                        MeshMaterial3d(visor_mat.clone()),
-                        Transform::from_xyz(0.0, 0.36, -0.18),
-                    ));
-                    for px in [-0.36_f32, 0.36_f32] {
+                    .with_children(|torso| {
                         torso.spawn((
-                            Mesh3d(meshes.add(Cuboid::new(0.22, 0.18, 0.32))),
-                            MeshMaterial3d(gold_mat.clone()),
-                            Transform::from_xyz(px, 0.56, 0.0),
+                            Mesh3d(unit_cube.clone()),
+                            MeshMaterial3d(armor_mat.clone()),
+                            Transform::from_xyz(0.0, 0.32, 0.0)
+                                .with_scale(Vec3::new(0.58, 0.64, 0.35)),
                         ));
-                    }
-                    torso.spawn((
-                        Mesh3d(meshes.add(Sphere::new(0.21))),
-                        MeshMaterial3d(armor_mat.clone()),
-                        Transform::from_xyz(0.0, 0.82, 0.0),
-                    ));
-                    torso.spawn((
-                        Mesh3d(meshes.add(Cuboid::new(0.30, 0.09, 0.16))),
-                        MeshMaterial3d(visor_mat),
-                        Transform::from_xyz(0.0, 0.84, -0.15),
-                    ));
+                        torso.spawn((
+                            Mesh3d(unit_cube.clone()),
+                            MeshMaterial3d(visor_mat.clone()),
+                            Transform::from_xyz(0.0, 0.36, -0.18)
+                                .with_scale(Vec3::new(0.18, 0.18, 0.08)),
+                        ));
+                        for px in [-0.36_f32, 0.36_f32] {
+                            torso.spawn((
+                                Mesh3d(unit_cube.clone()),
+                                MeshMaterial3d(gold_mat.clone()),
+                                Transform::from_xyz(px, 0.56, 0.0)
+                                    .with_scale(Vec3::new(0.22, 0.18, 0.32)),
+                            ));
+                        }
+                        torso.spawn((
+                            Mesh3d(head_mesh.clone()),
+                            MeshMaterial3d(armor_mat.clone()),
+                            Transform::from_xyz(0.0, 0.82, 0.0),
+                        ));
+                        torso.spawn((
+                            Mesh3d(unit_cube.clone()),
+                            MeshMaterial3d(visor_mat.clone()),
+                            Transform::from_xyz(0.0, 0.84, -0.15)
+                                .with_scale(Vec3::new(0.30, 0.09, 0.16)),
+                        ));
 
-                    for (is_left, ax) in [(true, -0.38_f32), (false, 0.38_f32)] {
+                        for (is_left, ax) in [(true, -0.38_f32), (false, 0.38_f32)] {
+                            torso
+                                .spawn((
+                                    HeroLimb {
+                                        kind: if is_left {
+                                            LimbKind::LeftArm
+                                        } else {
+                                            LimbKind::RightArm
+                                        },
+                                    },
+                                    Transform::from_xyz(ax, 0.54, 0.0),
+                                    Visibility::Inherited,
+                                ))
+                                .with_children(|arm| {
+                                    arm.spawn((
+                                        Mesh3d(unit_cube.clone()),
+                                        MeshMaterial3d(suit_mat.clone()),
+                                        Transform::from_xyz(0.0, -0.26, 0.0)
+                                            .with_scale(Vec3::new(0.17, 0.54, 0.17)),
+                                    ));
+                                    if !is_left {
+                                        arm.spawn((
+                                            Mesh3d(unit_cube.clone()),
+                                            MeshMaterial3d(gold_mat.clone()),
+                                            Transform::from_xyz(0.0, -0.46, -0.04)
+                                                .with_scale(Vec3::new(0.22, 0.22, 0.22)),
+                                        ));
+                                    }
+                                });
+                        }
+
                         torso
                             .spawn((
                                 HeroLimb {
-                                    kind: if is_left {
-                                        LimbKind::LeftArm
-                                    } else {
-                                        LimbKind::RightArm
-                                    },
+                                    kind: LimbKind::Cape,
                                 },
-                                Transform::from_xyz(ax, 0.54, 0.0),
+                                Transform::from_xyz(0.0, 0.58, 0.19),
                                 Visibility::Inherited,
                             ))
-                            .with_children(|arm| {
-                                arm.spawn((
-                                    Mesh3d(meshes.add(Cuboid::new(0.17, 0.54, 0.17))),
-                                    MeshMaterial3d(suit_mat.clone()),
-                                    Transform::from_xyz(0.0, -0.26, 0.0),
+                            .with_children(|cape| {
+                                cape.spawn((
+                                    Mesh3d(unit_cube.clone()),
+                                    MeshMaterial3d(cape_mat.clone()),
+                                    Transform::from_xyz(0.0, -0.52, 0.0)
+                                        .with_scale(Vec3::new(0.56, 1.05, 0.04)),
                                 ));
-                                if !is_left {
-                                    arm.spawn((
-                                        Mesh3d(meshes.add(Cuboid::new(0.22, 0.22, 0.22))),
-                                        MeshMaterial3d(gold_mat.clone()),
-                                        Transform::from_xyz(0.0, -0.46, -0.04),
-                                    ));
-                                }
                             });
-                    }
-
-                    torso
-                        .spawn((
-                            HeroLimb {
-                                kind: LimbKind::Cape,
-                            },
-                            Transform::from_xyz(0.0, 0.58, 0.19),
-                            Visibility::Inherited,
-                        ))
-                        .with_children(|cape| {
-                            cape.spawn((
-                                Mesh3d(meshes.add(Cuboid::new(0.56, 1.05, 0.04))),
-                                MeshMaterial3d(cape_mat),
-                                Transform::from_xyz(0.0, -0.52, 0.0),
-                            ));
-                        });
-                });
+                    });
+            });
         });
 
-    // Mobile-optimized Camera3d: Msaa::Off + Tonemapping::Reinhard + ClusterConfig::Single
-    // Eliminates 4x MSAA fill cost, tonemapping LUTs, and CPU 4096-froxel clustering on PowerVR GE8320
+    // Mobile-optimized Camera3d: Msaa::Off + Tonemapping::Reinhard + ClusterConfig::Single + tight far clip
+    // No DistanceFog shader cost on PowerVR GE8320 / WebGL2
     commands.spawn((
         HeroCamera {
             yaw: 0.0,
@@ -230,42 +255,44 @@ fn spawn_hero_and_camera(
         Tonemapping::Reinhard,
         ClusterConfig::Single,
         Projection::Perspective(PerspectiveProjection {
-            fov: 68.0_f32.to_radians(),
-            far: 260.0,
+            fov: 66.0_f32.to_radians(),
+            far: 195.0,
             ..default()
         }),
-        DistanceFog {
-            color: Color::srgb(0.11, 0.19, 0.34),
-            falloff: FogFalloff::Exponential { density: 0.0052 },
-            ..default()
-        },
-        Transform::from_xyz(0.0, 5.5, 10.5).looking_at(Vec3::Y * 1.8, Vec3::Y),
+        Transform::from_xyz(0.0, 5.5, 10.5).looking_at(Vec3::Y * 1.6, Vec3::Y),
     ));
 }
 
 fn update_hero_visibility_and_orientation(
     time: Res<Time>,
     vehicle: Res<ActiveVehicle>,
-    mut hero_q: Query<(&mut Transform, &LinearVelocity, &mut Visibility), With<Hero>>,
+    mut hero_q: Query<(&LinearVelocity, &mut Visibility), With<Hero>>,
+    mut rig_q: Query<&mut Transform, With<HeroVisualRoot>>,
 ) {
-    let Ok((mut tf, vel, mut vis)) = hero_q.single_mut() else {
+    let Ok((vel, mut vis)) = hero_q.single_mut() else {
         return;
     };
 
     if vehicle.entity.is_some() {
-        *vis = Visibility::Hidden;
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
         return;
     }
-    *vis = Visibility::Visible;
+    if *vis != Visibility::Visible {
+        *vis = Visibility::Visible;
+    }
 
     let planar = Vec3::new(vel.x, 0.0, vel.z);
     if planar.length_squared() > 0.8 {
-        let target_rot = Transform::IDENTITY
-            .looking_to(planar.normalize(), Vec3::Y)
-            .rotation;
-        tf.rotation = tf
-            .rotation
-            .slerp(target_rot, (time.delta_secs() * 12.0).min(1.0));
+        if let Ok(mut rig_tf) = rig_q.single_mut() {
+            let target_rot = Transform::IDENTITY
+                .looking_to(planar.normalize(), Vec3::Y)
+                .rotation;
+            rig_tf.rotation = rig_tf
+                .rotation
+                .slerp(target_rot, (time.delta_secs() * 12.0).min(1.0));
+        }
     }
 }
 
@@ -379,7 +406,7 @@ fn update_third_person_camera(
         Some(VehicleKind::Helicopter) => (18.5, 3.6, 2.2),
         Some(VehicleKind::Tank) => (14.5, 2.2, 2.4),
         Some(VehicleKind::Car | VehicleKind::Police) => (12.0, 1.8, 1.7),
-        None => (10.0, 0.85, 1.85),
+        None => (10.0, 0.85, 0.95),
     };
 
     let focus_pos = vehicle
@@ -399,7 +426,7 @@ fn update_third_person_camera(
 
     if let Projection::Perspective(ref mut perspective) = *proj {
         let speed = hero_vel.length();
-        let target_fov = (66.0 + (speed * 0.45).min(20.0)).to_radians();
+        let target_fov = (66.0 + (speed * 0.42).min(18.0)).to_radians();
         perspective.fov = perspective.fov.lerp(target_fov, alpha);
     }
 }
