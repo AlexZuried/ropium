@@ -161,6 +161,8 @@ mod tests {
             Transform::from_xyz(0.0, 5.5, 10.5),
             Projection::Perspective(PerspectiveProjection::default()),
         ));
+        app.finish();
+        app.cleanup();
         app
     }
 
