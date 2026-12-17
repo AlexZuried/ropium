@@ -93,7 +93,7 @@ jobs:
       - name: Build Debug APK
         working-directory: bevy-rope-hero/android
         run: |
-          gradle assembleDebug --no-daemon --refresh-dependencies
+          gradle assembleDebug --no-daemon
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK Artifact
