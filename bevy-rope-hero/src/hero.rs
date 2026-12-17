@@ -313,16 +313,16 @@ fn sync_character_appearance(
         let profile = selected.id.profile();
         vitals.sync_for_character(profile);
         if let (Some(hm), Some(mats)) = (hero_mats, materials.as_mut()) {
-            if let Some(m) = mats.get_mut(&hm.armor) {
+            if let Some(mut m) = mats.get_mut(&hm.armor) {
                 m.base_color = profile.armor_color;
             }
-            if let Some(m) = mats.get_mut(&hm.suit) {
+            if let Some(mut m) = mats.get_mut(&hm.suit) {
                 m.base_color = profile.suit_color;
             }
-            if let Some(m) = mats.get_mut(&hm.accent) {
+            if let Some(mut m) = mats.get_mut(&hm.accent) {
                 m.base_color = profile.accent_color;
             }
-            if let Some(m) = mats.get_mut(&hm.cape) {
+            if let Some(mut m) = mats.get_mut(&hm.cape) {
                 m.base_color = profile.cape_color;
             }
         }

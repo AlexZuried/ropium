@@ -306,7 +306,7 @@ pub(crate) fn detect_and_toggle_vehicles(
             h_vel.0 *= 0.25;
             veh_pos = pos.0;
             exit_dist = 4.0;
-        } else if let Ok((_, pos)) = tanks_q.get_mut(ent) {
+        } else if let Ok((_, pos)) = tanks_q.get(ent) {
             veh_pos = pos.0;
             exit_dist = 4.2;
         }
@@ -591,7 +591,7 @@ pub(crate) fn control_active_car(
 
     // True GTA driving steering: dedicated Left/Right steering paddles take priority when pressed,
     // with automatic fallback to joystick/WASD axis.
-    let paddle_steer =
+    let paddle_steer: f32 =
         (if input.steer_left_held { 1.0 } else { 0.0 })
             - (if input.steer_right_held { 1.0 } else { 0.0 });
     let steer = if paddle_steer.abs() > 0.01 {
@@ -766,7 +766,7 @@ pub(crate) fn control_active_tank(
     let dt = time.delta_secs();
     tank.fire_cooldown = (tank.fire_cooldown - dt).max(0.0);
 
-    let paddle_steer =
+    let paddle_steer: f32 =
         (if input.steer_left_held { 1.0 } else { 0.0 })
             - (if input.steer_right_held { 1.0 } else { 0.0 });
     let steer = if paddle_steer.abs() > 0.01 {
