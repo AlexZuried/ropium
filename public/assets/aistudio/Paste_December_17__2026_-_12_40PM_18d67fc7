@@ -1,0 +1,196 @@
+└─$ adb logcat -c                                      
+                                                                             
+┌──(alex㉿kali)-[~/ropium]
+└─$ adb logcat -s RustStdoutStderr AndroidRuntime DEBUG
+
+--------- beginning of main
+--------- beginning of system
+12-17 12:39:02.795  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:02.794873Z  INFO bevy_diagnostic::system_information_diagnostics_plugin::internal: SystemInfo { os: "Android 11 on Infinix X688B", kernel: "4.19.127-g8a0741fcbb1a-dirty", cpu: "not available", core_count: "8", memory: "3.7 GiB" }
+12-17 12:39:02.842  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:02.842019Z  INFO bevy_render::renderer: AdapterInfo { name: "PowerVR Rogue GE8320", vendor: 4112, device: 571490328, device_type: IntegratedGpu, device_pci_bus_id: "", driver: "PowerVR Rogue Vulkan Driver", driver_info: "1.13@5776728", backend: Vulkan, subgroup_min_size: 4, subgroup_max_size: 128, transient_saves_memory: Some(false), limit_bucket: None }
+12-17 12:39:03.423  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:03.423236Z  INFO bevy_pbr::cluster: GPU clustering isn't supported on this device; falling back to CPU clustering.
+12-17 12:39:03.424  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:03.424468Z  INFO bevy_render::batching::gpu_preprocessing: Some GPU preprocessing are limited on this device.
+12-17 12:39:03.854  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:03.854513Z  WARN winit::platform_impl::android: TODO: forward onStart notification to application
+12-17 12:39:03.889  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:03.889093Z  WARN winit::platform_impl::android: TODO: handle Android InsetsChanged notification
+12-17 12:39:03.908  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:03.907920Z  WARN winit::platform_impl::android: TODO: handle Android InsetsChanged notification
+12-17 12:39:03.909  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:03.909009Z  WARN winit::platform_impl::android: TODO: find a way to notify application of content rect change
+12-17 12:39:03.914  5148  5174 I RustStdoutStderr: 2026-12-17T07:09:03.914062Z  INFO bevy_winit::system: Creating new window Apex Rope Hero — Bevy Mobile (70v0)
+12-17 12:39:03.923  5148  5174 I RustStdoutStderr: 
+12-17 12:39:03.923  5148  5174 I RustStdoutStderr: thread '<unnamed>' (5175) panicked at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bevy_ecs-0.20.1/src/query/state.rs:216:13:
+12-17 12:39:03.924  5148  5174 I RustStdoutStderr: error[B0001]: <Enable the debug feature to see the name> in system <Enable the debug feature to see the name> accesses component(s) <Enable the debug feature to see the name> in a way that conflicts with a previous system parameter. Consider using `Without<T>` to create disjoint Queries or merging conflicting Queries into a `ParamSet`. See: https://bevy.org/learn/errors/b0001
+12-17 12:39:03.924  5148  5174 I RustStdoutStderr: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+--------- beginning of crash
+12-17 12:39:04.049  5199  5199 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 12:39:04.050  5199  5199 F DEBUG   : Build fingerprint: 'Infinix/X688B-GL/Infinix-X688B:11/RP1A.200720.011/230324V865:user/release-keys'
+12-17 12:39:04.050  5199  5199 F DEBUG   : Revision: '0'
+12-17 12:39:04.050  5199  5199 F DEBUG   : ABI: 'arm64'
+12-17 12:39:04.051  5199  5199 F DEBUG   : Timestamp: 2026-12-17 12:39:04+0530
+12-17 12:39:04.051  5199  5199 F DEBUG   : pid: 5148, tid: 5175, name: android_main  >>> com.apexropehero.game <<<
+12-17 12:39:04.051  5199  5199 F DEBUG   : uid: 10330
+12-17 12:39:04.051  5199  5199 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 12:39:04.051  5199  5199 F DEBUG   : Abort message: 'error[B0001]: <Enable the debug feature to see the name> in system <Enable the debug feature to see the name> accesses component(s) <Enable the debug feature to see the name> in a way that conflicts with a previous system parameter. Consider using `Without<T>` to create disjoint Queries or merging conflicting Queries into a `ParamSet`. See: https://bevy.org/learn/errors/b0001'
+12-17 12:39:04.051  5199  5199 F DEBUG   :     x0  0000000000000000  x1  0000000000001437  x2  0000000000000006  x3  0000006d9c3c7170
+12-17 12:39:04.052  5199  5199 F DEBUG   :     x4  0000808080808080  x5  0000808080808080  x6  0000808080808080  x7  0000000000000018
+12-17 12:39:04.052  5199  5199 F DEBUG   :     x8  00000000000000f0  x9  000000709d36b840  x10 ffffff80fffffbdf  x11 0000000000000001
+12-17 12:39:04.052  5199  5199 F DEBUG   :     x12 0000000000000010  x13 607465536d617261  x14 0037088c49e48c9d  x15 00004a10a313c431
+12-17 12:39:04.052  5199  5199 F DEBUG   :     x16 000000709d404c80  x17 000000709d3e6000  x18 0000006d9bdd4000  x19 00000000000000ac
+12-17 12:39:04.052  5199  5199 F DEBUG   :     x20 000000000000141c  x21 00000000000000b2  x22 0000000000001437  x23 00000000ffffffff
+12-17 12:39:04.052  5199  5199 F DEBUG   :     x24 0000000000000234  x25 0000006d9c3c7548  x26 b400006e78681188  x27 0000000000000001
+12-17 12:39:04.052  5199  5199 F DEBUG   :     x28 0000000000000000  x29 0000006d9c3c71f0
+12-17 12:39:04.052  5199  5199 F DEBUG   :     lr  000000709d399544  sp  0000006d9c3c7150  pc  000000709d399574  pst 0000000000000000
+12-17 12:39:04.056  5199  5199 F DEBUG   : backtrace:
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #00 pc 000000000004e574  /apex/com.android.runtime/lib64/bionic/libc.so (abort+180) (BuildId: 893d93f26d1e6348c06b7dc415eeab6f)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #01 pc 00000000029b5d3c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #02 pc 00000000029b2338  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #03 pc 00000000029a0b40  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #04 pc 0000000001674130  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #05 pc 00000000029a0ab0  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #06 pc 00000000029b2834  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #07 pc 000000000299fe58  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #08 pc 000000000299a248  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #09 pc 00000000029a0bfc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #10 pc 00000000029d23dc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #11 pc 0000000001649974  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #12 pc 0000000001663eec  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.056  5199  5199 F DEBUG   :       #13 pc 000000000166bc34  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #14 pc 0000000002865458  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #15 pc 000000000285aadc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #16 pc 0000000002857ec8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #17 pc 0000000002858788  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #18 pc 0000000002821650  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #19 pc 0000000002823c24  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #20 pc 0000000002823264  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #21 pc 000000000282e7b8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #22 pc 000000000286773c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #23 pc 0000000002869e44  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #24 pc 00000000028587dc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #25 pc 000000000275c9fc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #26 pc 0000000002766da8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #27 pc 0000000002770e20  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #28 pc 000000000286773c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #29 pc 0000000002869e44  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #30 pc 00000000028587dc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #31 pc 0000000002821650  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #32 pc 0000000002823b00  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #33 pc 0000000002823244  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #34 pc 000000000282ea84  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #35 pc 000000000286773c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #36 pc 0000000002869e44  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #37 pc 00000000028587dc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #38 pc 0000000002821650  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #39 pc 00000000028215a8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #40 pc 00000000028286b4  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #41 pc 00000000018838cc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #42 pc 000000000187dfd0  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #43 pc 00000000018665a0  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #44 pc 00000000018681b8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #45 pc 0000000001866b18  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #46 pc 0000000001866a8c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #47 pc 0000000001865bac  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.057  5199  5199 F DEBUG   :       #48 pc 0000000001865c18  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #49 pc 0000000001866ab8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #50 pc 000000000186f288  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #51 pc 000000000282f15c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #52 pc 00000000028280fc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #53 pc 00000000016484e4  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #54 pc 000000000166e3e4  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000) (android_main+80)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #55 pc 00000000027fcd1c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #56 pc 00000000027f9460  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #57 pc 00000000027f7d04  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #58 pc 0000000002800b44  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000) (_rust_glue_entry+88)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #59 pc 00000000028070f8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #60 pc 00000000000b0838  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*)+64) (BuildId: 893d93f26d1e6348c06b7dc415eeab6f)
+12-17 12:39:04.058  5199  5199 F DEBUG   :       #61 pc 00000000000505d0  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+64) (BuildId: 893d93f26d1e6348c06b7dc415eeab6f)
+12-17 12:39:16.267  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:16.266813Z  INFO bevy_diagnostic::system_information_diagnostics_plugin::internal: SystemInfo { os: "Android 11 on Infinix X688B", kernel: "4.19.127-g8a0741fcbb1a-dirty", cpu: "not available", core_count: "8", memory: "3.7 GiB" }
+12-17 12:39:16.304  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:16.304732Z  INFO bevy_render::renderer: AdapterInfo { name: "PowerVR Rogue GE8320", vendor: 4112, device: 571490328, device_type: IntegratedGpu, device_pci_bus_id: "", driver: "PowerVR Rogue Vulkan Driver", driver_info: "1.13@5776728", backend: Vulkan, subgroup_min_size: 4, subgroup_max_size: 128, transient_saves_memory: Some(false), limit_bucket: None }
+12-17 12:39:16.857  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:16.857274Z  INFO bevy_pbr::cluster: GPU clustering isn't supported on this device; falling back to CPU clustering.
+12-17 12:39:16.857  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:16.857864Z  INFO bevy_render::batching::gpu_preprocessing: Some GPU preprocessing are limited on this device.
+12-17 12:39:17.294  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:17.294701Z  WARN winit::platform_impl::android: TODO: forward onStart notification to application
+12-17 12:39:17.327  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:17.327214Z  WARN winit::platform_impl::android: TODO: handle Android InsetsChanged notification
+12-17 12:39:17.343  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:17.343278Z  WARN winit::platform_impl::android: TODO: handle Android InsetsChanged notification
+12-17 12:39:17.344  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:17.344403Z  WARN winit::platform_impl::android: TODO: find a way to notify application of content rect change
+12-17 12:39:17.350  5233  5259 I RustStdoutStderr: 2026-12-17T07:09:17.350000Z  INFO bevy_winit::system: Creating new window Apex Rope Hero — Bevy Mobile (70v0)
+12-17 12:39:17.358  5233  5259 I RustStdoutStderr: 
+12-17 12:39:17.358  5233  5259 I RustStdoutStderr: thread '<unnamed>' (5260) panicked at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bevy_ecs-0.20.1/src/query/state.rs:216:13:
+12-17 12:39:17.358  5233  5259 I RustStdoutStderr: error[B0001]: <Enable the debug feature to see the name> in system <Enable the debug feature to see the name> accesses component(s) <Enable the debug feature to see the name> in a way that conflicts with a previous system parameter. Consider using `Without<T>` to create disjoint Queries or merging conflicting Queries into a `ParamSet`. See: https://bevy.org/learn/errors/b0001
+12-17 12:39:17.358  5233  5259 I RustStdoutStderr: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+12-17 12:39:17.487  5286  5286 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 12:39:17.487  5286  5286 F DEBUG   : Build fingerprint: 'Infinix/X688B-GL/Infinix-X688B:11/RP1A.200720.011/230324V865:user/release-keys'
+12-17 12:39:17.487  5286  5286 F DEBUG   : Revision: '0'
+12-17 12:39:17.487  5286  5286 F DEBUG   : ABI: 'arm64'
+12-17 12:39:17.488  5286  5286 F DEBUG   : Timestamp: 2026-12-17 12:39:17+0530
+12-17 12:39:17.488  5286  5286 F DEBUG   : pid: 5233, tid: 5260, name: android_main  >>> com.apexropehero.game <<<
+12-17 12:39:17.489  5286  5286 F DEBUG   : uid: 10330
+12-17 12:39:17.489  5286  5286 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 12:39:17.489  5286  5286 F DEBUG   : Abort message: 'error[B0001]: <Enable the debug feature to see the name> in system <Enable the debug feature to see the name> accesses component(s) <Enable the debug feature to see the name> in a way that conflicts with a previous system parameter. Consider using `Without<T>` to create disjoint Queries or merging conflicting Queries into a `ParamSet`. See: https://bevy.org/learn/errors/b0001'
+12-17 12:39:17.489  5286  5286 F DEBUG   :     x0  0000000000000000  x1  000000000000148c  x2  0000000000000006  x3  0000006d9d4bd170
+12-17 12:39:17.489  5286  5286 F DEBUG   :     x4  0000808080808080  x5  0000808080808080  x6  0000808080808080  x7  0000000000000018
+12-17 12:39:17.489  5286  5286 F DEBUG   :     x8  00000000000000f0  x9  000000709d36b840  x10 ffffff80fffffbdf  x11 0000000000000001
+12-17 12:39:17.489  5286  5286 F DEBUG   :     x12 0000000000000010  x13 607465536d617261  x14 000000000000147b  x15 0000006d9d4bce2f
+12-17 12:39:17.489  5286  5286 F DEBUG   :     x16 000000709d404c80  x17 000000709d3e6000  x18 0000006d9cd26000  x19 00000000000000ac
+12-17 12:39:17.490  5286  5286 F DEBUG   :     x20 0000000000001471  x21 00000000000000b2  x22 000000000000148c  x23 00000000ffffffff
+12-17 12:39:17.490  5286  5286 F DEBUG   :     x24 0000000000000234  x25 0000006d9d4bd548  x26 b400006e786e0168  x27 0000000000000001
+12-17 12:39:17.490  5286  5286 F DEBUG   :     x28 0000000000000000  x29 0000006d9d4bd1f0
+12-17 12:39:17.490  5286  5286 F DEBUG   :     lr  000000709d399544  sp  0000006d9d4bd150  pc  000000709d399574  pst 0000000000000000
+12-17 12:39:17.493  5286  5286 F DEBUG   : backtrace:
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #00 pc 000000000004e574  /apex/com.android.runtime/lib64/bionic/libc.so (abort+180) (BuildId: 893d93f26d1e6348c06b7dc415eeab6f)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #01 pc 00000000029b5d3c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #02 pc 00000000029b2338  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #03 pc 00000000029a0b40  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #04 pc 0000000001674130  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #05 pc 00000000029a0ab0  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #06 pc 00000000029b2834  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #07 pc 000000000299fe58  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #08 pc 000000000299a248  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #09 pc 00000000029a0bfc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.494  5286  5286 F DEBUG   :       #10 pc 00000000029d23dc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #11 pc 0000000001649974  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #12 pc 0000000001663eec  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #13 pc 000000000166bc34  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #14 pc 0000000002865458  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #15 pc 000000000285aadc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #16 pc 0000000002857ec8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #17 pc 0000000002858788  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #18 pc 0000000002821650  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #19 pc 0000000002823c24  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #20 pc 0000000002823264  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #21 pc 000000000282e7b8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #22 pc 000000000286773c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #23 pc 0000000002869e44  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #24 pc 00000000028587dc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #25 pc 000000000275c9fc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #26 pc 0000000002766da8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #27 pc 0000000002770e20  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #28 pc 000000000286773c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #29 pc 0000000002869e44  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #30 pc 00000000028587dc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #31 pc 0000000002821650  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #32 pc 0000000002823b00  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #33 pc 0000000002823244  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #34 pc 000000000282ea84  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #35 pc 000000000286773c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.495  5286  5286 F DEBUG   :       #36 pc 0000000002869e44  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #37 pc 00000000028587dc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #38 pc 0000000002821650  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #39 pc 00000000028215a8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #40 pc 00000000028286b4  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #41 pc 00000000018838cc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #42 pc 000000000187dfd0  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #43 pc 00000000018665a0  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #44 pc 00000000018681b8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #45 pc 0000000001866b18  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #46 pc 0000000001866a8c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #47 pc 0000000001865bac  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #48 pc 0000000001865c18  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #49 pc 0000000001866ab8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #50 pc 000000000186f288  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #51 pc 000000000282f15c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #52 pc 00000000028280fc  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #53 pc 00000000016484e4  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #54 pc 000000000166e3e4  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000) (android_main+80)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #55 pc 00000000027fcd1c  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #56 pc 00000000027f9460  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #57 pc 00000000027f7d04  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #58 pc 0000000002800b44  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000) (_rust_glue_entry+88)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #59 pc 00000000028070f8  /data/app/~~s05eWH0lDzC4LHm2IDvRog==/com.apexropehero.game-XhS1ZmbHb3xoTpaK-u6C6g==/base.apk (offset 0x4c000)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #60 pc 00000000000b0838  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*)+64) (BuildId: 893d93f26d1e6348c06b7dc415eeab6f)
+12-17 12:39:17.496  5286  5286 F DEBUG   :       #61 pc 00000000000505d0  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+64) (BuildId: 893d93f26d1e6348c06b7dc415eeab6f)

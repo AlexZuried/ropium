@@ -859,7 +859,7 @@ struct HudVisualCache {
     last_mini_px: Vec2,
 }
 
-fn update_joystick_and_minimap_hud(
+pub(crate) fn update_joystick_and_minimap_hud(
     time: Res<Time>,
     mut cache: Local<HudVisualCache>,
     state: Res<TouchInputState>,
@@ -942,7 +942,7 @@ fn update_joystick_and_minimap_hud(
     }
 }
 
-fn update_buttons_and_map_hud(
+pub(crate) fn update_buttons_and_map_hud(
     mut last_crosshair_mode: Local<u8>,
     state: Res<TouchInputState>,
     rope: Res<RopeState>,

@@ -58,7 +58,7 @@ pub struct SlamWaveFlash {
 }
 
 #[derive(Resource, Default)]
-struct CannonFlash {
+pub(crate) struct CannonFlash {
     start: Vec3,
     end: Vec3,
     timer: f32,
@@ -83,6 +83,7 @@ impl Plugin for RopePhysicsPlugin {
                     control_active_car,
                     control_active_helicopter,
                     control_active_tank,
+                    fire_tank_cannon,
                     apply_shockwave_slam,
                 )
                     .chain(),
@@ -160,7 +161,7 @@ pub(crate) fn detect_and_toggle_vehicles(
     mut active_vehicle: ResMut<ActiveVehicle>,
     mut rope: ResMut<RopeState>,
     spatial_query: SpatialQuery,
-    mut hero_q: Query<(Entity, &mut Position, &mut Transform, &mut LinearVelocity), With<Hero>>,
+    mut hero_q: Query<(Entity, &Position, &mut LinearVelocity), With<Hero>>,
     mut cars_q: Query<(Entity, &Position, &mut TrafficCar), Without<Hero>>,
     mut helis_q: Query<
         (
@@ -182,7 +183,7 @@ pub(crate) fn detect_and_toggle_vehicles(
         ),
     >,
 ) {
-    let Ok((hero_entity, mut hero_pos, mut hero_tf, mut hero_vel)) = hero_q.single_mut() else {
+    let Ok((hero_entity, hero_pos, mut hero_vel)) = hero_q.single_mut() else {
         return;
     };
 
@@ -268,9 +269,8 @@ pub(crate) fn detect_and_toggle_vehicles(
         active_vehicle.kind = None;
         commands
             .entity(hero_entity)
-            .remove::<(RigidBodyDisabled, ColliderDisabled)>();
-        hero_pos.0 = exit_pos;
-        hero_tf.translation = exit_pos;
+            .remove::<(RigidBodyDisabled, ColliderDisabled)>()
+            .insert((Position(exit_pos), Transform::from_translation(exit_pos)));
         hero_vel.0 = Vec3::new(0.0, 2.5, 0.0);
         return;
     }
@@ -335,7 +335,7 @@ fn find_cone_grapple_hit(
     None
 }
 
-fn handle_rope_grapple(
+pub(crate) fn handle_rope_grapple(
     mut rope: ResMut<RopeState>,
     active_vehicle: Res<ActiveVehicle>,
     input: Res<TouchInputState>,
@@ -466,7 +466,7 @@ pub(crate) fn apply_hero_movement_and_pendulum(
     vel.0 += drag;
 }
 
-fn control_active_car(
+pub(crate) fn control_active_car(
     time: Res<Time>,
     active_vehicle: Res<ActiveVehicle>,
     input: Res<TouchInputState>,
@@ -530,7 +530,7 @@ fn control_active_car(
     }
 }
 
-fn control_active_helicopter(
+pub(crate) fn control_active_helicopter(
     time: Res<Time>,
     active_vehicle: Res<ActiveVehicle>,
     input: Res<TouchInputState>,
@@ -600,17 +600,14 @@ fn control_active_helicopter(
     }
 }
 
-fn control_active_tank(
+pub(crate) fn control_active_tank(
     time: Res<Time>,
     active_vehicle: Res<ActiveVehicle>,
-    mut input: ResMut<TouchInputState>,
-    mut flash: ResMut<CannonFlash>,
+    input: Res<TouchInputState>,
     cam_q: Query<&HeroCamera>,
-    spatial_query: SpatialQuery,
     mut hero_q: Query<(&mut Position, &mut Transform, &mut LinearVelocity), With<Hero>>,
     mut tanks_q: Query<
         (
-            Entity,
             &mut Tank,
             &mut Position,
             &mut Rotation,
@@ -619,24 +616,6 @@ fn control_active_tank(
         ),
         Without<Hero>,
     >,
-    mut cars_q: Query<
-        (
-            &mut TrafficCar,
-            &mut Position,
-            &mut LinearVelocity,
-            &mut AngularVelocity,
-        ),
-        (Without<Hero>, Without<Tank>),
-    >,
-    mut props_q: Query<
-        (&Position, &mut LinearVelocity),
-        (
-            With<DynamicProp>,
-            Without<Hero>,
-            Without<Tank>,
-            Without<TrafficCar>,
-        ),
-    >,
 ) {
     let Some(ent) = active_vehicle.entity else {
         return;
@@ -644,8 +623,7 @@ fn control_active_tank(
     if active_vehicle.kind != Some(VehicleKind::Tank) {
         return;
     }
-    let Ok((tank_entity, mut tank, mut pos, mut rot, mut vel, mut ang)) = tanks_q.get_mut(ent)
-    else {
+    let Ok((mut tank, mut pos, mut rot, mut vel, mut ang)) = tanks_q.get_mut(ent) else {
         return;
     };
     let Ok(cam) = cam_q.single() else {
@@ -675,50 +653,92 @@ fn control_active_tank(
         hero_tf.translation = seated;
         hero_vel.0 = vel.0;
     }
+}
 
-    if input.slam_queued && tank.fire_cooldown <= 0.0 {
-        input.slam_queued = false;
-        tank.fire_cooldown = 0.75;
+/// Separate system for tank cannon raycast + blast impulses so `SpatialQuery` never conflicts
+/// with `&mut Position` / `&mut Rotation` (avoids Bevy ECS error[B0001]).
+pub(crate) fn fire_tank_cannon(
+    active_vehicle: Res<ActiveVehicle>,
+    mut input: ResMut<TouchInputState>,
+    mut flash: ResMut<CannonFlash>,
+    cam_q: Query<&HeroCamera>,
+    spatial_query: SpatialQuery,
+    mut tanks_q: Query<(Entity, &mut Tank, &Position), Without<Hero>>,
+    mut cars_q: Query<
+        (
+            &mut TrafficCar,
+            &Position,
+            &mut LinearVelocity,
+            &mut AngularVelocity,
+        ),
+        (Without<Hero>, Without<Tank>),
+    >,
+    mut props_q: Query<
+        (&Position, &mut LinearVelocity),
+        (
+            With<DynamicProp>,
+            Without<Hero>,
+            Without<Tank>,
+            Without<TrafficCar>,
+        ),
+    >,
+) {
+    let Some(ent) = active_vehicle.entity else {
+        return;
+    };
+    if active_vehicle.kind != Some(VehicleKind::Tank) || !input.slam_queued {
+        return;
+    }
+    let Ok((tank_entity, mut tank, pos)) = tanks_q.get_mut(ent) else {
+        return;
+    };
+    let Ok(cam) = cam_q.single() else {
+        return;
+    };
+    if tank.fire_cooldown > 0.0 {
+        return;
+    }
 
-        let (sy, cy) = cam.yaw.sin_cos();
-        let aim_dir = Vec3::new(-sy, 0.04, -cy).normalize();
-        let muzzle = pos.0 + Vec3::Y * 1.5 + aim_dir * 4.5;
-        let filter = SpatialQueryFilter::default().with_excluded_entities([tank_entity]);
-        let hit_dist = if let Ok(dir) = Dir3::new(aim_dir) {
-            spatial_query
-                .cast_ray(muzzle, dir, 140.0, true, &filter)
-                .map(|h| h.distance)
-                .unwrap_or(120.0)
-        } else {
-            120.0
-        };
-        let impact = muzzle + aim_dir * hit_dist;
-        flash.start = muzzle;
-        flash.end = impact;
-        flash.timer = 0.35;
+    input.slam_queued = false;
+    tank.fire_cooldown = 0.75;
 
-        for (mut car, mut c_pos, mut c_vel, mut c_ang) in &mut cars_q {
-            let offset = c_pos.0 - impact;
-            let dist = offset.length();
-            if dist < 24.0 {
-                let falloff = (1.0 - dist / 24.0).max(0.25);
-                let dir = Vec3::new(offset.x, 0.0, offset.z).normalize_or(Vec3::X);
-                c_pos.y = c_pos.y.max(0.78);
-                c_vel.0 += dir * (28.0 * falloff);
-                c_vel.y = c_vel.y.max(15.0 * falloff);
-                c_ang.0 = Vec3::new(2.6, 3.2, -2.0);
-                car.stun_timer = 3.5;
-            }
+    let (sy, cy) = cam.yaw.sin_cos();
+    let aim_dir = Vec3::new(-sy, 0.04, -cy).normalize();
+    let muzzle = pos.0 + Vec3::Y * 1.5 + aim_dir * 4.5;
+    let filter = SpatialQueryFilter::default().with_excluded_entities([tank_entity]);
+    let hit_dist = if let Ok(dir) = Dir3::new(aim_dir) {
+        spatial_query
+            .cast_ray(muzzle, dir, 140.0, true, &filter)
+            .map(|h| h.distance)
+            .unwrap_or(120.0)
+    } else {
+        120.0
+    };
+    let impact = muzzle + aim_dir * hit_dist;
+    flash.start = muzzle;
+    flash.end = impact;
+    flash.timer = 0.35;
+
+    for (mut car, c_pos, mut c_vel, mut c_ang) in &mut cars_q {
+        let offset = c_pos.0 - impact;
+        let dist = offset.length();
+        if dist < 24.0 {
+            let falloff = (1.0 - dist / 24.0).max(0.25);
+            let dir = Vec3::new(offset.x, 0.0, offset.z).normalize_or(Vec3::X);
+            c_vel.0 += dir * (28.0 * falloff);
+            c_vel.y = c_vel.y.max(15.0 * falloff);
+            c_ang.0 = Vec3::new(2.6, 3.2, -2.0);
+            car.stun_timer = 3.5;
         }
-        for (p_pos, mut p_vel) in &mut props_q {
-            let offset = p_pos.0 - impact;
-            let dist = offset.length();
-            if dist < 24.0 {
-                let falloff = (1.0 - dist / 24.0).max(0.25);
-                let dir = Vec3::new(offset.x, 0.0, offset.z).normalize_or(Vec3::X);
-                p_vel.0 += dir * (30.0 * falloff);
-                p_vel.y = p_vel.y.max(16.0 * falloff);
-            }
+    }
+    for (p_pos, mut p_vel) in &mut props_q {
+        let offset = p_pos.0 - impact;
+        let dist = offset.length();
+        if dist < 24.0 {
+            let falloff = (1.0 - dist / 24.0).max(0.25);
+            let dir = Vec3::new(offset.x, 0.0, offset.z).normalize_or(Vec3::X);
+            p_vel.0 += dir * (30.0 * falloff);
+            p_vel.y = p_vel.y.max(16.0 * falloff);
         }
     }
 }
@@ -737,7 +757,7 @@ pub(crate) fn apply_shockwave_slam(
     mut cars_q: Query<
         (
             &mut TrafficCar,
-            &mut Position,
+            &Position,
             &mut LinearVelocity,
             &mut AngularVelocity,
         ),
@@ -793,24 +813,22 @@ pub(crate) fn apply_shockwave_slam(
         }
     }
 
-    for (mut car, mut car_pos, mut car_vel, mut car_ang) in &mut cars_q {
+    for (mut car, car_pos, mut car_vel, mut car_ang) in &mut cars_q {
         let offset = car_pos.0 - hero_pos.0;
         let horiz = Vec3::new(offset.x, 0.0, offset.z);
         let dist = offset.length();
         if dist < 21.0 {
             let falloff = (1.0 - dist / 21.0).max(0.28);
             let dir = horiz.normalize_or(Vec3::X);
-            // Lift car slightly above asphalt before applying upward impulse so it never clips through road
-            car_pos.y = car_pos.y.max(0.80);
             car_vel.0 += dir * (22.0 * falloff);
-            car_vel.y = car_vel.y.max(12.0 * falloff);
+            car_vel.y = car_vel.y.max(12.5 * falloff);
             car_ang.0 = Vec3::new(2.2, 3.0, -1.8);
             car.stun_timer = 3.2;
         }
     }
 }
 
-fn animate_rotors_and_turrets(
+pub(crate) fn animate_rotors_and_turrets(
     time: Res<Time>,
     mut helis_q: Query<&mut Helicopter>,
     mut main_rotors: Query<&mut Transform, (With<MainRotor>, Without<TailRotor>, Without<TankTurret>)>,

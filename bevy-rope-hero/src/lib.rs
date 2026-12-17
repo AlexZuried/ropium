@@ -74,15 +74,23 @@ mod tests {
     use bevy::prelude::*;
     use bevy::time::TimeUpdateStrategy;
 
-    use crate::city::{DynamicProp, Helicopter, TrafficCar, update_traffic_cars};
-    use crate::hero::{Hero, HeroCamera};
+    use crate::city::{
+        CoreScore, DynamicProp, Helicopter, TrafficCar, update_energy_cores, update_traffic_cars,
+    };
+    use crate::hero::{
+        Hero, HeroCamera, animate_hero_limbs, update_hero_visibility_and_orientation,
+        update_third_person_camera,
+    };
     use crate::physics::{
-        ActiveVehicle, RopeState, SlamWaveFlash, VehicleKind, WaypointState,
-        apply_hero_movement_and_pendulum, apply_shockwave_slam, detect_and_toggle_vehicles,
-        is_hero_grounded,
+        ActiveVehicle, CannonFlash, RopeState, SlamWaveFlash, VehicleKind, WaypointState,
+        animate_rotors_and_turrets, apply_hero_movement_and_pendulum, apply_shockwave_slam,
+        control_active_car, control_active_helicopter, control_active_tank,
+        detect_and_toggle_vehicles, fire_tank_cannon, handle_rope_grapple, is_hero_grounded,
+        process_map_teleport,
     };
     use crate::touch_controls::{
         TouchInputState, TouchZoneHit, classify_hud_touch, handle_map_tap,
+        update_buttons_and_map_hud, update_joystick_and_minimap_hud,
     };
 
     fn build_headless_physics_app() -> App {
@@ -106,15 +114,35 @@ mod tests {
             .init_resource::<ActiveVehicle>()
             .init_resource::<WaypointState>()
             .init_resource::<SlamWaveFlash>()
+            .init_resource::<CannonFlash>()
+            .init_resource::<CoreScore>()
             .add_systems(
                 FixedUpdate,
                 (
                     update_traffic_cars,
+                    process_map_teleport,
                     detect_and_toggle_vehicles,
+                    handle_rope_grapple,
                     apply_hero_movement_and_pendulum,
+                    control_active_car,
+                    control_active_helicopter,
+                    control_active_tank,
+                    fire_tank_cannon,
                     apply_shockwave_slam,
                 )
                     .chain(),
+            )
+            .add_systems(
+                Update,
+                (
+                    update_energy_cores,
+                    update_hero_visibility_and_orientation,
+                    animate_hero_limbs,
+                    update_third_person_camera,
+                    animate_rotors_and_turrets,
+                    update_joystick_and_minimap_hud,
+                    update_buttons_and_map_hud,
+                ),
             );
 
         // Static asphalt ground plane matching city.rs (top surface at y = 0.0)
@@ -123,10 +151,14 @@ mod tests {
             RigidBody::Static,
             Collider::cuboid(1.0, 1.0, 1.0),
         ));
-        app.world_mut().spawn(HeroCamera {
-            yaw: 0.0,
-            pitch: -0.18,
-        });
+        app.world_mut().spawn((
+            HeroCamera {
+                yaw: 0.0,
+                pitch: -0.18,
+            },
+            Transform::from_xyz(0.0, 5.5, 10.5),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
         app
     }
 

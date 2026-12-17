@@ -263,7 +263,7 @@ fn spawn_hero_and_camera(
     ));
 }
 
-fn update_hero_visibility_and_orientation(
+pub(crate) fn update_hero_visibility_and_orientation(
     time: Res<Time>,
     vehicle: Res<ActiveVehicle>,
     mut hero_q: Query<(&LinearVelocity, &mut Visibility), With<Hero>>,
@@ -296,7 +296,7 @@ fn update_hero_visibility_and_orientation(
     }
 }
 
-fn animate_hero_limbs(
+pub(crate) fn animate_hero_limbs(
     time: Res<Time>,
     rope: Res<RopeState>,
     vehicle: Res<ActiveVehicle>,
@@ -382,7 +382,7 @@ fn animate_hero_limbs(
     }
 }
 
-fn update_third_person_camera(
+pub(crate) fn update_third_person_camera(
     time: Res<Time>,
     input: Res<TouchInputState>,
     vehicle: Res<ActiveVehicle>,

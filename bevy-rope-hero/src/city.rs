@@ -931,7 +931,7 @@ pub(crate) fn update_traffic_cars(
     }
 }
 
-fn update_energy_cores(
+pub(crate) fn update_energy_cores(
     mut commands: Commands,
     time: Res<Time>,
     mut score: ResMut<CoreScore>,
