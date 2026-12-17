@@ -79,7 +79,13 @@ impl Plugin for TouchControlsPlugin {
         app.init_resource::<TouchInputState>()
             .add_systems(Startup, spawn_touch_hud)
             .add_systems(PreUpdate, gather_mobile_touch_and_keyboard_input)
-            .add_systems(Update, update_touch_hud_visuals);
+            .add_systems(
+                Update,
+                (
+                    update_joystick_and_minimap_hud,
+                    update_buttons_and_map_hud,
+                ),
+            );
     }
 }
 
@@ -845,81 +851,47 @@ fn gather_mobile_touch_and_keyboard_input(
         || keys.pressed(KeyCode::KeyF);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn update_touch_hud_visuals(
+#[derive(Default)]
+struct HudVisualCache {
+    hud_timer: f32,
+    map_dot_timer: f32,
+    last_knob_px: Vec2,
+    last_mini_px: Vec2,
+}
+
+fn update_joystick_and_minimap_hud(
     time: Res<Time>,
-    mut hud_timer: Local<f32>,
-    mut map_dot_timer: Local<f32>,
-    mut last_knob_px: Local<Vec2>,
-    mut last_mini_px: Local<Vec2>,
-    mut last_crosshair_mode: Local<u8>,
+    mut cache: Local<HudVisualCache>,
     state: Res<TouchInputState>,
-    rope: Res<RopeState>,
     score: Res<CoreScore>,
     vehicle: Res<ActiveVehicle>,
     hero_q: Query<(&Transform, &LinearVelocity), With<Hero>>,
     mut knob_q: Query<&mut Node, (With<JoystickKnob>, Without<MapHeroDot>, Without<MiniMapHeroDot>)>,
     mut mini_dot_q: Query<&mut Node, (With<MiniMapHeroDot>, Without<JoystickKnob>, Without<MapHeroDot>)>,
-    mut hud_q: Query<
-        &mut Text,
-        (
-            With<HudText>,
-            Without<VehicleBtnLabel>,
-            Without<MapModeLabel>,
-            Without<ActionButtonLabel>,
-        ),
-    >,
-    mut crosshair_q: Query<&mut BorderColor, With<CrosshairDot>>,
-    mut veh_root_q: Query<
-        (&mut Visibility, &mut BackgroundColor),
-        (With<VehicleBtnRoot>, Without<MapOverlayRoot>),
-    >,
-    mut veh_label_q: Query<
-        &mut Text,
-        (
-            With<VehicleBtnLabel>,
-            Without<HudText>,
-            Without<MapModeLabel>,
-            Without<ActionButtonLabel>,
-        ),
-    >,
-    mut map_root_q: Query<&mut Visibility, (With<MapOverlayRoot>, Without<VehicleBtnRoot>)>,
     mut map_dot_q: Query<&mut Node, (With<MapHeroDot>, Without<JoystickKnob>, Without<MiniMapHeroDot>)>,
-    mut map_mode_q: Query<
-        &mut Text,
-        (
-            With<MapModeLabel>,
-            Without<HudText>,
-            Without<VehicleBtnLabel>,
-            Without<ActionButtonLabel>,
-        ),
-    >,
-    mut action_labels_q: Query<
-        (&ActionButtonLabel, &mut Text),
-        (Without<HudText>, Without<VehicleBtnLabel>, Without<MapModeLabel>),
-    >,
+    mut hud_q: Query<&mut Text, With<HudText>>,
 ) {
-    // Quantize joystick knob updates so we only trigger Taffy UI layout when knob moves >= 2px!
+    // Quantize joystick knob updates so we only trigger Taffy UI layout when knob moves >= 2px.
     // This eliminates drag-button frame lag in WebGL2 and Android.
     let target_knob = Vec2::new(
         (state.move_axis.x * 36.0).round(),
         (-state.move_axis.y * 36.0).round(),
     );
-    if (target_knob - *last_knob_px).length_squared() >= 4.0 {
+    if (target_knob - cache.last_knob_px).length_squared() >= 4.0 {
         if let Ok(mut knob) = knob_q.single_mut() {
             knob.left = Val::Px(target_knob.x);
             knob.top = Val::Px(target_knob.y);
-            *last_knob_px = target_knob;
+            cache.last_knob_px = target_knob;
         }
     }
 
     let dt = time.delta_secs();
-    *hud_timer += dt;
-    *map_dot_timer += dt;
+    cache.hud_timer += dt;
+    cache.map_dot_timer += dt;
 
     if let Ok((tf, vel)) = hero_q.single() {
-        if *hud_timer >= 0.2 {
-            *hud_timer = 0.0;
+        if cache.hud_timer >= 0.2 {
+            cache.hud_timer = 0.0;
             if let Ok(mut text) = hud_q.single_mut() {
                 let mode_str = vehicle.kind.map(|k| k.label()).unwrap_or("HERO");
                 let next_hud = format!(
@@ -937,8 +909,8 @@ fn update_touch_hud_visuals(
         }
 
         // Throttled live minimap + full map hero dot updates (8 Hz, delta-guarded)
-        if *map_dot_timer >= 0.12 {
-            *map_dot_timer = 0.0;
+        if cache.map_dot_timer >= 0.12 {
+            cache.map_dot_timer = 0.0;
             let mini_x = (46.0 + (tf.translation.x / MAP_HALF_EXTENT) * 40.0 - 4.0)
                 .clamp(4.0, 80.0)
                 .round();
@@ -946,11 +918,11 @@ fn update_touch_hud_visuals(
                 .clamp(4.0, 68.0)
                 .round();
             let next_mini = Vec2::new(mini_x, mini_z);
-            if (next_mini - *last_mini_px).length_squared() >= 1.5 {
+            if (next_mini - cache.last_mini_px).length_squared() >= 1.5 {
                 if let Ok(mut dot) = mini_dot_q.single_mut() {
                     dot.left = Val::Px(mini_x);
                     dot.top = Val::Px(mini_z);
-                    *last_mini_px = next_mini;
+                    cache.last_mini_px = next_mini;
                 }
             }
 
@@ -968,7 +940,40 @@ fn update_touch_hud_visuals(
             }
         }
     }
+}
 
+fn update_buttons_and_map_hud(
+    mut last_crosshair_mode: Local<u8>,
+    state: Res<TouchInputState>,
+    rope: Res<RopeState>,
+    vehicle: Res<ActiveVehicle>,
+    mut crosshair_q: Query<&mut BorderColor, With<CrosshairDot>>,
+    mut veh_root_q: Query<
+        (&mut Visibility, &mut BackgroundColor),
+        (With<VehicleBtnRoot>, Without<MapOverlayRoot>),
+    >,
+    mut veh_label_q: Query<
+        &mut Text,
+        (
+            With<VehicleBtnLabel>,
+            Without<MapModeLabel>,
+            Without<ActionButtonLabel>,
+        ),
+    >,
+    mut map_root_q: Query<&mut Visibility, (With<MapOverlayRoot>, Without<VehicleBtnRoot>)>,
+    mut map_mode_q: Query<
+        &mut Text,
+        (
+            With<MapModeLabel>,
+            Without<VehicleBtnLabel>,
+            Without<ActionButtonLabel>,
+        ),
+    >,
+    mut action_labels_q: Query<
+        (&ActionButtonLabel, &mut Text),
+        (Without<VehicleBtnLabel>, Without<MapModeLabel>),
+    >,
+) {
     if let Ok((mut vis, mut bg)) = veh_root_q.single_mut() {
         if let Some(kind) = vehicle.kind {
             if *vis != Visibility::Visible {

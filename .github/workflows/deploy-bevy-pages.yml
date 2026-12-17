@@ -45,7 +45,7 @@ jobs:
       - name: Install system deps (binaryen + Linux test libs)
         run: |
           sudo apt-get update
-          sudo apt-get install -y binaryen pkg-config libudev-dev libasound2-dev libx11-dev libxkbcommon-dev
+          sudo apt-get install -y binaryen pkg-config libudev-dev libasound2-dev libwayland-dev libx11-dev libxkbcommon-dev libxcursor-dev libxrandr-dev libxi-dev
 
       - name: Run Bevy + Avian3D Physics & Touch Unit Tests
         working-directory: bevy-rope-hero
