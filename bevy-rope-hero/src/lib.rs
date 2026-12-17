@@ -100,15 +100,17 @@ mod tests {
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
                 1.0 / 60.0,
             )))
+            .init_resource::<AppTypeRegistry>()
             .add_plugins((
                 MinimalPlugins,
                 TransformPlugin,
+                bevy::diagnostic::DiagnosticsPlugin,
+                bevy::input::InputPlugin,
                 bevy::asset::AssetPlugin::default(),
                 bevy::scene::ScenePlugin,
-                PhysicsPlugins::default(),
             ))
-            .init_resource::<Assets<Mesh>>()
-            .add_message::<AssetEvent<Mesh>>()
+            .init_asset::<Mesh>()
+            .add_plugins(PhysicsPlugins::default())
             .init_resource::<TouchInputState>()
             .init_resource::<RopeState>()
             .init_resource::<ActiveVehicle>()

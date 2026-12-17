@@ -49,7 +49,7 @@ jobs:
 
       - name: Run Bevy + Avian3D Physics & Touch Unit Tests
         working-directory: bevy-rope-hero
-        run: cargo test --lib -- --nocapture
+        run: cargo test --lib --features bevy/debug -- --nocapture
 
       - name: Build Bevy 0.20 + Avian3D 0.8 for WebAssembly
         working-directory: bevy-rope-hero

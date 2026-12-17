@@ -33,10 +33,16 @@ web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "T
 bevy = { version = "0.20", default-features = false, features = ["android-game-activity"] }
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
+debug = 0
 
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 1
+debug = 0
+
+[profile.test]
+opt-level = 0
+debug = 0
 
 [profile.release]
 opt-level = 3
