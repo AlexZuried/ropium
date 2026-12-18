@@ -7,6 +7,7 @@ use bevy::window::WindowResolution;
 mod assets_loader;
 mod audio;
 mod city;
+mod explosions;
 mod game_state;
 mod hero;
 mod physics;
@@ -15,6 +16,7 @@ mod touch_controls;
 use assets_loader::GlbAssetsPlugin;
 use audio::RopiumAudioPlugin;
 use city::CityPlugin;
+use explosions::ExplosionPlugin;
 use game_state::GameStatePlugin;
 use hero::HeroPlugin;
 use physics::RopePhysicsPlugin;
@@ -70,10 +72,10 @@ pub fn run_app() {
     }
 
     App::new()
-        .insert_resource(ClearColor(Color::srgb(0.11, 0.19, 0.34)))
+        .insert_resource(ClearColor(Color::srgb(0.28, 0.44, 0.68)))
         .insert_resource(GlobalAmbientLight {
-            color: Color::srgb(0.88, 0.93, 1.0),
-            brightness: 900.0,
+            color: Color::srgb(0.95, 0.92, 0.88),
+            brightness: 1080.0,
             affects_lightmapped_meshes: true,
         })
         .insert_resource(Gravity(Vec3::NEG_Y * 24.0))
@@ -93,6 +95,7 @@ pub fn run_app() {
             GameStatePlugin,
             RopiumAudioPlugin,
             GlbAssetsPlugin,
+            ExplosionPlugin,
             TouchControlsPlugin,
             CityPlugin,
             HeroPlugin,
@@ -121,6 +124,7 @@ mod tests {
         CoreScore, DynamicProp, Helicopter, NpcCitizen, TrafficCar, VehicleStyle,
         update_energy_cores, update_traffic_cars,
     };
+    use crate::explosions::{CameraShake, ExplosionQueue};
     use crate::game_state::{
         GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter, StoryMissionState,
         StorylineId, WeaponKind, WeaponLoadout, tick_loading_and_vitals,
@@ -133,8 +137,8 @@ mod tests {
         ActiveVehicle, CannonFlash, RopeState, SlamWaveFlash, VehicleKind, WaypointState,
         animate_rotors_and_turrets, apply_hero_movement_and_pendulum, apply_shockwave_slam,
         control_active_car, control_active_helicopter, control_active_tank,
-        detect_and_toggle_vehicles, fire_hero_weapon, fire_tank_cannon, handle_rope_grapple,
-        is_hero_grounded, process_map_teleport, update_story_missions,
+        detect_and_toggle_vehicles, fire_hero_weapon, fire_tank_cannon, handle_hero_respawn,
+        handle_rope_grapple, is_hero_grounded, process_map_teleport, update_story_missions,
     };
     use crate::touch_controls::{
         TouchInputState, TouchZoneHit, classify_hud_touch, handle_map_tap,
@@ -162,7 +166,7 @@ mod tests {
             .insert_resource(GameSession {
                 phase: GamePhase::Playing,
                 load_progress: 1.0,
-                return_to_playing: false,
+                ..default()
             })
             .init_resource::<GameSettings>()
             .init_resource::<SelectedCharacter>()
@@ -170,6 +174,8 @@ mod tests {
             .init_resource::<PlayerVitals>()
             .init_resource::<StoryMissionState>()
             .init_resource::<SfxQueue>()
+            .init_resource::<ExplosionQueue>()
+            .init_resource::<CameraShake>()
             .init_resource::<TouchInputState>()
             .init_resource::<RopeState>()
             .init_resource::<ActiveVehicle>()
@@ -180,6 +186,7 @@ mod tests {
             .add_systems(
                 FixedUpdate,
                 (
+                    handle_hero_respawn,
                     update_traffic_cars,
                     process_map_teleport,
                     detect_and_toggle_vehicles,
@@ -220,6 +227,7 @@ mod tests {
             HeroCamera {
                 yaw: 0.0,
                 pitch: -0.18,
+                manual_look_timer: 0.0,
             },
             Transform::from_xyz(0.0, 5.5, 10.5),
             Projection::Perspective(PerspectiveProjection::default()),
@@ -338,6 +346,7 @@ mod tests {
                     is_police: false,
                     style: VehicleStyle::Sedan,
                     driver_controlled: false,
+                    health: 100.0,
                 },
                 Transform::from_xyz(5.0, 0.68, 0.0),
                 RigidBody::Dynamic,
@@ -436,6 +445,7 @@ mod tests {
                     is_police: true,
                     style: VehicleStyle::Police,
                     driver_controlled: false,
+                    health: 100.0,
                 },
                 Transform::from_xyz(4.8, 0.68, -6.5),
                 RigidBody::Dynamic,
@@ -528,6 +538,7 @@ mod tests {
                     is_police: false,
                     style: VehicleStyle::Supercar,
                     driver_controlled: true,
+                    health: 100.0,
                 },
                 Transform::from_xyz(0.0, 0.68, 0.0),
                 RigidBody::Dynamic,

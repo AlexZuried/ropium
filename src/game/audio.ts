@@ -321,19 +321,182 @@ export class GameAudio {
   }
 
   public playShockwave() {
+    this.playExplosion(0.95);
+  }
+
+  /**
+   * Authentic multi-layer GTA explosion: sub-bass chest-thump drop +
+   * roaring low-pass fireball + metallic shrapnel crackle + distant city rumble tail.
+   */
+  public playExplosion(intensity = 1.0) {
+    if (!this.canPlay() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const scale = Math.max(0.45, Math.min(1.35, intensity)) * this.masterVolume;
+
+    // 1. Sub-bass chest thump (118Hz -> 22Hz)
+    const subOsc = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(118, now);
+    subOsc.frequency.exponentialRampToValueAtTime(22, now + 0.68);
+    subGain.gain.setValueAtTime(0.42 * scale, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+    subOsc.connect(subGain);
+    subGain.connect(this.ctx.destination);
+    subOsc.start(now);
+    subOsc.stop(now + 0.88);
+
+    // 2. Fiery roaring mid-low fireball burst
+    if (this.noiseBuffer) {
+      const roarSrc = this.ctx.createBufferSource();
+      roarSrc.buffer = this.noiseBuffer;
+      const roarFilter = this.ctx.createBiquadFilter();
+      roarFilter.type = 'lowpass';
+      roarFilter.frequency.setValueAtTime(620, now);
+      roarFilter.frequency.exponentialRampToValueAtTime(95, now + 0.95);
+      const roarGain = this.ctx.createGain();
+      roarGain.gain.setValueAtTime(0.44 * scale, now);
+      roarGain.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
+      roarSrc.connect(roarFilter);
+      roarFilter.connect(roarGain);
+      roarGain.connect(this.ctx.destination);
+      roarSrc.start(now, Math.random() * 0.7, 1.1);
+
+      // 3. Sharp debris / shrapnel crackle snap
+      const crackSrc = this.ctx.createBufferSource();
+      crackSrc.buffer = this.noiseBuffer;
+      const crackFilter = this.ctx.createBiquadFilter();
+      crackFilter.type = 'bandpass';
+      crackFilter.frequency.setValueAtTime(1900, now);
+      crackFilter.Q.value = 1.1;
+      const crackGain = this.ctx.createGain();
+      crackGain.gain.setValueAtTime(0.32 * scale, now);
+      crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      crackSrc.connect(crackFilter);
+      crackFilter.connect(crackGain);
+      crackGain.connect(this.ctx.destination);
+      crackSrc.start(now, Math.random() * 0.9, 0.3);
+
+      // 4. Distant urban canyon rumble tail
+      const echoSrc = this.ctx.createBufferSource();
+      echoSrc.buffer = this.noiseBuffer;
+      const echoFilter = this.ctx.createBiquadFilter();
+      echoFilter.type = 'lowpass';
+      echoFilter.frequency.setValueAtTime(210, now + 0.18);
+      const echoGain = this.ctx.createGain();
+      echoGain.gain.setValueAtTime(0.001, now + 0.16);
+      echoGain.gain.linearRampToValueAtTime(0.18 * scale, now + 0.28);
+      echoGain.gain.exponentialRampToValueAtTime(0.001, now + 1.35);
+      echoSrc.connect(echoFilter);
+      echoFilter.connect(echoGain);
+      echoGain.connect(this.ctx.destination);
+      echoSrc.start(now + 0.16, Math.random() * 0.5, 1.25);
+    }
+  }
+
+  public playTireScreech() {
     if (!this.canPlay() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(135, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.34);
-    gain.gain.setValueAtTime(0.24 * this.masterVolume, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    osc.frequency.setValueAtTime(1240 + Math.random() * 140, now);
+    osc.frequency.linearRampToValueAtTime(1060, now + 0.22);
+    filter.type = 'bandpass';
+    filter.frequency.value = 1350;
+    filter.Q.value = 4.2;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.08 * this.masterVolume, now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+    this.playNoiseBurst(0.2, 1650, 0.06, 3.2);
+  }
+
+  public playCarCrash(severity = 1.0) {
+    if (!this.canPlay() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const s = Math.max(0.4, Math.min(1.2, severity)) * this.masterVolume;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.22);
+    gain.gain.setValueAtTime(0.28 * s, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.36);
+    osc.stop(now + 0.26);
+    // Sheet metal crunch + glass shatter shimmer
+    this.playNoiseBurst(0.24, 980, 0.24 * s, 1.3);
+    this.playNoiseBurst(0.16, 3200, 0.14 * s, 2.2);
+  }
+
+  public playSirenPulse() {
+    if (!this.canPlay() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.linearRampToValueAtTime(920, now + 0.28);
+    osc.frequency.linearRampToValueAtTime(640, now + 0.58);
+    filter.type = 'bandpass';
+    filter.frequency.value = 820;
+    filter.Q.value = 2.0;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.065 * this.masterVolume, now + 0.05);
+    gain.gain.setValueAtTime(0.065 * this.masterVolume, now + 0.50);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.64);
+  }
+
+  public playWasted() {
+    if (!this.canPlay() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Iconic GTA WASTED deep low-boom + descending eerie minor drone
+    const boom = this.ctx.createOscillator();
+    const boomGain = this.ctx.createGain();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(92, now);
+    boom.frequency.exponentialRampToValueAtTime(26, now + 0.95);
+    boomGain.gain.setValueAtTime(0.38 * this.masterVolume, now);
+    boomGain.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+    boom.connect(boomGain);
+    boomGain.connect(this.ctx.destination);
+    boom.start(now);
+    boom.stop(now + 1.2);
+
+    [220, 261.63, 329.63].forEach((freq) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(520, now);
+      lp.frequency.exponentialRampToValueAtTime(140, now + 1.4);
+      osc.frequency.setValueAtTime(freq, now + 0.08);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.72, now + 1.5);
+      g.gain.setValueAtTime(0.001, now + 0.08);
+      g.gain.linearRampToValueAtTime(0.06 * this.masterVolume, now + 0.25);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.55);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now + 0.08);
+      osc.stop(now + 1.6);
+    });
   }
 
   public playCorePickup() {

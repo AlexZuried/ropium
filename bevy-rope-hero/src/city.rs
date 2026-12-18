@@ -42,6 +42,7 @@ pub struct TrafficCar {
     pub is_police: bool,
     pub style: VehicleStyle,
     pub driver_controlled: bool,
+    pub health: f32,
 }
 
 #[derive(Component)]
@@ -177,14 +178,24 @@ fn build_metropolis_world(
     let unit_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let helipad_cyl = meshes.add(Cylinder::new(12.0, 0.12));
 
-    // Directional sunlight with shadow maps disabled for smooth mobile PowerVR/Mali FPS
+    // Warm golden-hour sunlight + cool opposite sky-fill light (shadowless for crisp mobile PowerVR/Mali FPS)
     commands.spawn((
         DirectionalLight {
-            illuminance: 24_000.0,
+            color: Color::srgb(1.0, 0.90, 0.74),
+            illuminance: 29_000.0,
             shadow_maps_enabled: false,
             ..default()
         },
-        Transform::from_xyz(110.0, 180.0, 85.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(125.0, 165.0, 90.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        DirectionalLight {
+            color: Color::srgb(0.45, 0.74, 1.0),
+            illuminance: 7_200.0,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(-110.0, 95.0, -105.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     // Expanded 720m x 720m ground asphalt base for 8x8 grand metropolis (64 blocks)
@@ -229,7 +240,7 @@ fn build_metropolis_world(
         ));
     }
 
-    // Central Spawn Roundabout Plaza at (0, 0)
+    // Central Starting Point Roundabout Plaza at (0, 0)
     commands.spawn((
         Mesh3d(meshes.add(Cylinder::new(8.5, 0.28))),
         MeshMaterial3d(materials.add(StandardMaterial {
@@ -240,6 +251,16 @@ fn build_metropolis_world(
         Transform::from_xyz(0.0, 0.14, 0.0),
         RigidBody::Static,
         Collider::cylinder(8.5, 0.28),
+    ));
+    // Glowing Starting Point Respawn Ring Marker
+    commands.spawn((
+        Mesh3d(meshes.add(Torus::new(0.10, 2.35))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.72, 0.16),
+            unlit: true,
+            ..default()
+        })),
+        Transform::from_xyz(0.0, 0.30, 0.0),
     ));
 
     // Central GTA Plaza Fountain (CC0 GLB) right in front of Spawn Plaza
@@ -777,6 +798,7 @@ fn spawn_city_cars(
                     is_police,
                     style,
                     driver_controlled: false,
+                    health: 100.0,
                 },
                 Transform::from_translation(pos).with_rotation(rot),
                 Visibility::Visible,
@@ -953,6 +975,7 @@ pub(crate) fn update_traffic_cars(
     time: Res<Time>,
     active_vehicle: Res<ActiveVehicle>,
     mut vitals: ResMut<PlayerVitals>,
+    mut sfx: ResMut<SfxQueue>,
     mut hero_q: Query<(&mut Position, &mut LinearVelocity), (With<Hero>, Without<TrafficCar>)>,
     mut query: Query<
         (
@@ -1030,6 +1053,7 @@ pub(crate) fn update_traffic_cars(
                     vel.x *= 0.35;
                     vel.z *= 0.35;
                     car.stun_timer = car.stun_timer.max(0.75);
+                    sfx.push(SfxEvent::CarCrash);
                     if car_speed > 7.5 {
                         vitals.apply_damage(12.0);
                     }

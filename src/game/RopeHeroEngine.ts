@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GameAudio } from './audio';
 import { buildCityWorld, MAP_HALF_EXTENT, type CityWorld } from './city';
+import { ExplosionManager } from './explosions';
 import type { AssetLoadProgress } from './glbLoader';
 import {
   DEFAULT_SETTINGS,
@@ -90,6 +91,8 @@ export class RopeHeroEngine {
   private city: CityWorld;
   private heroRig: HeroRig;
   private audio: GameAudio;
+  private explosions: ExplosionManager;
+  private skyDome: THREE.Mesh;
 
   private ropeMesh: THREE.Mesh;
   private anchorMarker: THREE.Mesh;
@@ -111,6 +114,10 @@ export class RopeHeroEngine {
   private menuMode = true;
   private camYaw = 0;
   private camPitch = -0.14;
+  private manualLookTimer = 0;
+  private screechCooldown = 0;
+  private crashCooldown = 0;
+  private sirenTimer = 0;
   private camPos = new THREE.Vector3(0, 4, 8);
   private camTarget = new THREE.Vector3(0, 1.6, 0);
 
@@ -167,7 +174,7 @@ export class RopeHeroEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.2;
+    this.renderer.toneMappingExposure = 1.28;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
@@ -181,15 +188,56 @@ export class RopeHeroEngine {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.scene = new THREE.Scene();
-    const skyColor = 0x101d35;
-    this.scene.background = new THREE.Color(skyColor);
-    this.scene.fog = new THREE.FogExp2(skyColor, 0.0024);
+    const horizonFogColor = 0x1b2d4b;
+    this.scene.background = new THREE.Color(horizonFogColor);
+    this.scene.fog = new THREE.FogExp2(horizonFogColor, 0.0019);
+
+    // Procedural GTA Golden-Hour / Twilight Atmospheric Sky Dome with glowing sun disc
+    const skyGeo = new THREE.SphereGeometry(760, 24, 16);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uTopColor: { value: new THREE.Color(0x0b1730) },
+        uMidColor: { value: new THREE.Color(0x1e3a66) },
+        uHorizonColor: { value: new THREE.Color(0xd97a54) },
+        uSunDir: { value: new THREE.Vector3(0.42, 0.56, 0.34).normalize() },
+      },
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTopColor;
+        uniform vec3 uMidColor;
+        uniform vec3 uHorizonColor;
+        uniform vec3 uSunDir;
+        varying vec3 vWorldDir;
+        void main() {
+          vec3 dir = normalize(vWorldDir);
+          float h = clamp(dir.y, 0.0, 1.0);
+          vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
+          col = mix(col, uTopColor, smoothstep(0.24, 0.85, h));
+          float sunDot = max(dot(dir, uSunDir), 0.0);
+          col += vec3(1.0, 0.72, 0.38) * pow(sunDot, 12.0) * 0.42;
+          col += vec3(1.0, 0.96, 0.84) * smoothstep(0.9965, 0.9992, sunDot) * 1.4;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.skyDome.frustumCulled = false;
+    this.scene.add(this.skyDome);
 
     this.camera = new THREE.PerspectiveCamera(
       68,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.2,
-      850
+      900
     );
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -197,28 +245,31 @@ export class RopeHeroEngine {
     this.scene.environment = this.envRT.texture;
     pmrem.dispose();
 
-    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.95);
+    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x263248, 1.15);
     this.scene.add(hemi);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff4de, 2.2);
+    this.keyLight = new THREE.DirectionalLight(0xffe3b8, 2.65);
     this.keyLight.position.copy(this._keyLightOffset);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(1024, 1024);
-    const d = 65;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.radius = 3;
+    const d = 75;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
     this.keyLight.shadow.camera.near = 10;
-    this.keyLight.shadow.camera.far = 230;
-    this.keyLight.shadow.bias = -0.0005;
-    this.keyLight.shadow.normalBias = 0.02;
+    this.keyLight.shadow.camera.far = 250;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.025;
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.85);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.98);
     rimLight.position.set(-55, 45, -60);
     this.scene.add(rimLight);
+
+    this.explosions = new ExplosionManager(this.scene);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.city = buildCityWorld(maxAniso, this.isSoftwareGl, onAssetProgress);
@@ -347,6 +398,7 @@ export class RopeHeroEngine {
       totalCores: this.city.cores.length,
       slamPendingImpact: false,
       shockwaveJustTriggered: null,
+      explosions: [],
       justLatched: false,
       justJumped: false,
       justSwingReleased: false,
@@ -357,6 +409,11 @@ export class RopeHeroEngine {
       justReloaded: false,
       justHonked: false,
       justCompletedMission: false,
+      justEnteredVehicle: false,
+      justWasted: false,
+      justRespawned: false,
+      justCrashed: false,
+      justScreeched: false,
       activeVehicle: null,
       nearbyVehicle: null,
       shells: [],
@@ -675,6 +732,14 @@ export class RopeHeroEngine {
       this.camera.lookAt(this.camTarget);
     } else if (!this.paused) {
       const lookScale = this.settings.sensitivity * (this.physics.aimActive ? 0.56 : 1.0);
+      const userLooked =
+        Math.abs(this.input.lookDeltaX) > 0.01 || Math.abs(this.input.lookDeltaY) > 0.01;
+      if (userLooked) {
+        this.manualLookTimer = 1.45;
+      } else if (this.manualLookTimer > 0) {
+        this.manualLookTimer = Math.max(0, this.manualLookTimer - dt);
+      }
+
       this.camYaw -= this.input.lookDeltaX * 0.0052 * lookScale;
       this.camPitch = THREE.MathUtils.clamp(
         this.camPitch - this.input.lookDeltaY * 0.0042 * lookScale,
@@ -701,24 +766,91 @@ export class RopeHeroEngine {
         dt
       );
 
+      // Snap camera behind vehicle immediately upon entering, or reset behind Starting Point on respawn
+      if (this.physics.justEnteredVehicle) {
+        this.manualLookTimer = 0;
+      }
+      if (this.physics.justRespawned) {
+        this.camYaw = 0;
+        this.camPitch = -0.14;
+        this.manualLookTimer = 0;
+      }
+
+      // GTA Auto-Follow Driving Camera for Cars, Bikes, and Tanks
+      const avRef = this.physics.activeVehicle;
+      if (avRef && (avRef.type === 'car' || avRef.type === 'tank') && this.manualLookTimer <= 0) {
+        const vehYaw =
+          avRef.type === 'car'
+            ? this.city.cars[avRef.index].yaw
+            : this.city.tanks[avRef.index].yaw;
+        const vehFwdSpd =
+          avRef.type === 'car'
+            ? this.city.cars[avRef.index].forwardSpeed
+            : this.city.tanks[avRef.index].forwardSpeed;
+        const targetYaw = vehYaw + Math.PI;
+        let diff = targetYaw - this.camYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const alignSpeed =
+          vehFwdSpd > 1.0
+            ? Math.min(7.5, 3.6 + vehFwdSpd * 0.14)
+            : avRef.type === 'car'
+              ? 3.0
+              : 1.8;
+        this.camYaw += diff * (1 - Math.exp(-alignSpeed * dt));
+        this.camPitch = THREE.MathUtils.lerp(this.camPitch, -0.18, 1 - Math.exp(-3.2 * dt));
+      }
+
+      // Trigger GTA audio & multi-stage 3D explosions
       if (this.physics.justLatched) this.audio.playGrappleLatch();
       if (this.physics.justJumped) this.audio.playJump(false);
       if (this.physics.justSwingReleased) this.audio.playJump(true);
       if (this.physics.justPickedCore) this.audio.playCorePickup();
-      if (this.physics.justFiredCannon) this.audio.playShockwave();
+      if (this.physics.justFiredCannon) this.audio.playExplosion(0.82);
       if (this.physics.justFiredGun) this.audio.playGunshot(this.physics.justFiredGun);
       if (this.physics.justHitTarget) this.audio.playHitMarker();
       if (this.physics.justReloaded) this.audio.playReload();
       if (this.physics.justHonked) this.audio.playHorn();
       if (this.physics.justCompletedMission) this.audio.playMissionComplete();
+      if (this.physics.justWasted) this.audio.playWasted();
+
+      if (this.screechCooldown > 0) this.screechCooldown = Math.max(0, this.screechCooldown - dt);
+      if (this.physics.justScreeched && this.screechCooldown <= 0) {
+        this.audio.playTireScreech();
+        this.screechCooldown = 0.28;
+      }
+
+      if (this.crashCooldown > 0) this.crashCooldown = Math.max(0, this.crashCooldown - dt);
+      if (this.physics.justCrashed && this.crashCooldown <= 0) {
+        this.audio.playCarCrash(1.0);
+        this.crashCooldown = 0.35;
+      }
+
+      if (this.physics.wantedStars >= 1 && this.physics.wastedTimer <= 0) {
+        this.sirenTimer -= dt;
+        if (this.sirenTimer <= 0) {
+          this.audio.playSirenPulse();
+          this.sirenTimer = this.physics.wantedStars >= 3 ? 0.85 : 1.35;
+        }
+      } else {
+        this.sirenTimer = 0.3;
+      }
+
+      for (let ei = 0; ei < this.physics.explosions.length; ei++) {
+        const exp = this.physics.explosions[ei];
+        this.explosions.spawn(exp.pos, exp.scale, exp.kind, this.camera.position);
+        this.audio.playExplosion(exp.scale);
+      }
+
       if (this.physics.shockwaveJustTriggered) {
-        this.audio.playShockwave();
         this.shockwaveTimer = 0.45;
         this.shockwaveRing.position.copy(this.physics.shockwaveJustTriggered);
         this.shockwaveRing.position.y += 0.15;
         this.shockwaveRing.scale.set(1, 1, 1);
         this.shockwaveRing.visible = true;
       }
+
+      this.explosions.update(dt);
 
       const speed = this.physics.velocity.length();
       const horizSpeed = Math.hypot(this.physics.velocity.x, this.physics.velocity.z);
@@ -924,8 +1056,10 @@ export class RopeHeroEngine {
       const camAlpha = 1 - Math.exp(-(adsOn ? 20 : 14) * dt);
       this.camTarget.lerp(this._camDesiredTarget, camAlpha);
       this.camPos.lerp(this._camDesiredPos, camAlpha);
-      this.camera.position.copy(this.camPos);
+      const shake = this.explosions.getShakeOffset();
+      this.camera.position.copy(this.camPos).add(shake);
       this.camera.lookAt(this.camTarget);
+      this.skyDome.position.copy(this.camera.position);
 
       const targetFov = adsOn
         ? this.physics.activeWeapon === 'railgun'
@@ -1034,6 +1168,9 @@ export class RopeHeroEngine {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.audio.dispose();
+    this.explosions.dispose();
+    this.skyDome.geometry.dispose();
+    (this.skyDome.material as THREE.Material).dispose();
     this.envRT.dispose();
     this.city.cancelAsyncLoads();
     this.city.disposables.forEach((d) => d.dispose());

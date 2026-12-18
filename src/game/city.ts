@@ -52,6 +52,7 @@ export interface TrafficCar {
   playerDriven: boolean;
   yaw: number;
   forwardSpeed: number;
+  health: number;
 }
 
 export interface NpcCitizen {
@@ -937,6 +938,7 @@ export function buildCityWorld(
       playerDriven: false,
       yaw: initialYaw,
       forwardSpeed: 0,
+      health: 100,
     });
   });
 

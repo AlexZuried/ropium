@@ -86,6 +86,7 @@ export interface HeroPhysicsState {
   totalCores: number;
   slamPendingImpact: boolean;
   shockwaveJustTriggered: THREE.Vector3 | null;
+  explosions: Array<{ pos: THREE.Vector3; scale: number; kind: 'fire' | 'plasma' | 'slam' }>;
   justLatched: boolean;
   justJumped: boolean;
   justSwingReleased: boolean;
@@ -96,6 +97,11 @@ export interface HeroPhysicsState {
   justReloaded: boolean;
   justHonked: boolean;
   justCompletedMission: boolean;
+  justEnteredVehicle: boolean;
+  justWasted: boolean;
+  justRespawned: boolean;
+  justCrashed: boolean;
+  justScreeched: boolean;
   activeVehicle: ActiveVehicleRef | null;
   nearbyVehicle: ActiveVehicleRef | null;
   shells: TankShell[];
@@ -412,6 +418,7 @@ function applyPlayerDamage(state: HeroPhysicsState, amount: number) {
   state.health = Math.max(0, state.health - (amount - absorb));
   if (state.health <= 0) {
     state.wastedTimer = 2.6;
+    state.justWasted = true;
   }
 }
 
@@ -457,7 +464,13 @@ export function stepSimulation(
   state.justReloaded = false;
   state.justHonked = false;
   state.justCompletedMission = false;
+  state.justEnteredVehicle = false;
+  state.justWasted = false;
+  state.justRespawned = false;
+  state.justCrashed = false;
+  state.justScreeched = false;
   state.shockwaveJustTriggered = null;
+  state.explosions.length = 0;
 
   if (state.damageFlash > 0) state.damageFlash = Math.max(0, state.damageFlash - dt);
   if (state.hitMarkerTimer > 0) state.hitMarkerTimer = Math.max(0, state.hitMarkerTimer - dt);
@@ -475,7 +488,7 @@ export function stepSimulation(
     addWantedHeat(state, 0);
   }
 
-  // WASTED recovery respawn
+  // WASTED recovery respawn back to Starting Point Plaza (0, 0.28, 0)
   if (state.wastedTimer > 0) {
     state.wastedTimer = Math.max(0, state.wastedTimer - dt);
     if (state.activeVehicle) {
@@ -498,11 +511,19 @@ export function stepSimulation(
       state.wantedStars = 0;
       state.position.set(0, 0.28, 0);
       state.velocity.set(0, 0, 0);
+      state.yaw = Math.PI;
+      state.grounded = true;
+      state.groundY = 0.28;
       state.ropeActive = false;
+      state.ropeTension = 0;
+      state.slamPendingImpact = false;
       state.ammo.pistol = WEAPONS.pistol.magSize;
       state.ammo.smg = WEAPONS.smg.magSize;
       state.ammo.shotgun = WEAPONS.shotgun.magSize;
       state.ammo.railgun = WEAPONS.railgun.magSize;
+      state.justRespawned = true;
+      state.bannerText = 'RESPAWNED AT STARTING POINT';
+      state.bannerTimer = 2.8;
     }
     return;
   }
@@ -583,6 +604,7 @@ export function stepSimulation(
       state.ropeActive = false;
       state.ropeTension = 0;
       state.slamPendingImpact = false;
+      state.justEnteredVehicle = true;
       if (nv.type === 'car') {
         const car = cars[nv.index];
         car.playerDriven = true;
@@ -693,7 +715,16 @@ export function stepSimulation(
       );
       car.position.y = 0.04;
 
+      if (braking && Math.abs(car.forwardSpeed) > 10.5) {
+        state.justScreeched = true;
+      } else if (Math.abs(steerInput) > 0.6 && Math.abs(car.forwardSpeed) > 19.0) {
+        state.justScreeched = true;
+      }
+
       if (resolveAABBEntityCollision(car.position, car.velocity, 2.2, colliders, 0.25)) {
+        if (Math.abs(car.forwardSpeed) > 12.0) {
+          state.justCrashed = true;
+        }
         car.forwardSpeed *= -0.25;
       }
       // Solid pushback against tanks and grounded helicopters
@@ -1052,13 +1083,29 @@ export function stepSimulation(
             c.velocity.addScaledVector(rayDir, imp);
             c.velocity.y = Math.max(c.velocity.y, imp * 0.25);
             c.stunTimer = Math.max(c.stunTimer, 1.8);
+            c.health -= spec.damage * 0.72;
             addWantedHeat(state, 4);
+            if (state.activeWeapon === 'railgun') {
+              state.explosions.push({ pos: endPt.clone(), scale: 0.95, kind: 'plasma' });
+            }
+            if (c.health <= 0) {
+              c.health = 100;
+              state.explosions.push({ pos: c.position.clone(), scale: 1.45, kind: 'fire' });
+              triggerShockwave(state, c.position, props, cars, -1, 'fire');
+              addWantedHeat(state, 18);
+              state.cash += 120;
+            }
           } else if (hitPropIdx >= 0) {
             const pr = props[hitPropIdx];
             hitSomething = true;
             const imp = state.activeWeapon === 'railgun' ? 28 : 11;
             pr.velocity.addScaledVector(rayDir, imp);
             pr.velocity.y = Math.max(pr.velocity.y, 4.5);
+            if (state.activeWeapon === 'railgun') {
+              state.explosions.push({ pos: endPt.clone(), scale: 0.85, kind: 'plasma' });
+            }
+          } else if (state.activeWeapon === 'railgun') {
+            state.explosions.push({ pos: endPt.clone(), scale: 0.75, kind: 'plasma' });
           }
         }
 
@@ -1427,7 +1474,7 @@ export function stepSimulation(
     }
 
     if (exploded) {
-      triggerShockwave(state, shell.position, props, cars, -1);
+      triggerShockwave(state, shell.position, props, cars, -1, 'fire');
       state.shells.splice(i, 1);
     }
   }
@@ -1894,9 +1941,15 @@ function triggerShockwave(
   origin: THREE.Vector3,
   props: DynamicPropBody[],
   cars: TrafficCar[],
-  excludeCarIndex: number
+  excludeCarIndex: number,
+  explosionKind: 'fire' | 'plasma' | 'slam' = 'slam'
 ) {
   state.shockwaveJustTriggered = origin.clone();
+  state.explosions.push({
+    pos: origin.clone(),
+    scale: explosionKind === 'fire' ? 1.55 : 1.15,
+    kind: explosionKind,
+  });
   const radius = 21.0;
 
   for (let i = 0; i < props.length; i++) {

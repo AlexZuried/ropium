@@ -959,7 +959,7 @@ fn spawn_touch_hud(mut commands: Commands) {
                     BackgroundColor(Color::srgb(0.08, 0.84, 0.54)),
                 ))
                 .with_child((
-                    Text::new("> LAUNCH SANDBOX"),
+                    Text::new("> START GAME"),
                     TextFont::from_font_size(15.0),
                     TextColor(Color::srgb(0.02, 0.06, 0.08)),
                 ));

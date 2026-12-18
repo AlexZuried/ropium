@@ -2,6 +2,7 @@ use bevy::asset::LoadState;
 use bevy::prelude::*;
 
 use crate::assets_loader::TrackedGlbAssets;
+use crate::audio::{SfxEvent, SfxQueue};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum GamePhase {
@@ -33,6 +34,7 @@ pub struct GameSession {
     pub load_progress: f32,
     pub load_status: String,
     pub return_to_playing: bool,
+    pub respawn_pending: bool,
 }
 
 impl Default for GameSession {
@@ -42,6 +44,7 @@ impl Default for GameSession {
             load_progress: 0.0,
             load_status: "LOADING METROPOLIS, VEHICLES & CHARACTERS...".into(),
             return_to_playing: false,
+            respawn_pending: false,
         }
     }
 }
@@ -568,6 +571,7 @@ pub(crate) fn tick_loading_and_vitals(
     mut mission: ResMut<StoryMissionState>,
     mut weapons: ResMut<WeaponLoadout>,
     selected_char: Res<SelectedCharacter>,
+    mut sfx: Option<ResMut<SfxQueue>>,
     asset_server: Option<Res<AssetServer>>,
     tracked: Option<ResMut<TrackedGlbAssets>>,
 ) {
@@ -655,12 +659,18 @@ pub(crate) fn tick_loading_and_vitals(
         if vitals.health <= 0.0 {
             session.phase = GamePhase::Wasted;
             vitals.wasted_timer = 2.6;
+            if let Some(ref mut sfx_q) = sfx {
+                sfx_q.push(SfxEvent::Wasted);
+            }
         }
     } else if session.phase == GamePhase::Wasted {
         vitals.wasted_timer = (vitals.wasted_timer - dt).max(0.0);
         if vitals.wasted_timer <= 0.0 {
             vitals.respawn(selected_char.id.profile());
             weapons.refill_all();
+            session.respawn_pending = true;
+            mission.banner_text = "RESPAWNED AT STARTING POINT".into();
+            mission.banner_timer = 2.8;
             session.phase = GamePhase::Playing;
         }
     }

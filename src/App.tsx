@@ -623,7 +623,7 @@ export default function App() {
                 className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 font-mono text-sm font-black tracking-widest text-slate-950 transition-colors hover:bg-emerald-400"
               >
                 <Play className="h-4 w-4 fill-current" />
-                <span>LAUNCH SANDBOX</span>
+                <span>START GAME</span>
               </button>
 
               <div className="grid grid-cols-2 gap-2">

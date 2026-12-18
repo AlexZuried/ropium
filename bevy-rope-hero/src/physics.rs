@@ -6,6 +6,7 @@ use crate::city::{
     CoreScore, DynamicProp, Helicopter, MAP_HALF_EXTENT, MainRotor, NpcCitizen, TailRotor, Tank,
     TankTurret, TrafficCar, VehicleStyle,
 };
+use crate::explosions::{CameraShake, ExplosionKind, ExplosionQueue};
 use crate::game_state::{
     BulletTracer, DrivingControlMode, GamePhase, GameSession, GameSettings, PlayerVitals,
     SelectedCharacter, StoryMissionState, StorylineId, WeaponKind, WeaponLoadout,
@@ -97,6 +98,7 @@ impl Plugin for RopePhysicsPlugin {
             .add_systems(
                 FixedUpdate,
                 (
+                    handle_hero_respawn,
                     process_map_teleport,
                     detect_and_toggle_vehicles,
                     handle_rope_grapple,
@@ -135,6 +137,52 @@ pub fn is_hero_grounded(
         return true;
     }
     hero_pos.y <= 1.32 && hero_vel.y.abs() < 1.2
+}
+
+pub(crate) fn handle_hero_respawn(
+    mut commands: Commands,
+    mut session: ResMut<GameSession>,
+    mut active_vehicle: ResMut<ActiveVehicle>,
+    mut rope: ResMut<RopeState>,
+    mut hero_q: Query<(Entity, &mut Position, &mut Transform, &mut LinearVelocity), With<Hero>>,
+    mut cars_q: Query<&mut TrafficCar>,
+    mut helis_q: Query<(&mut Helicopter, &mut GravityScale)>,
+    mut cam_q: Query<&mut HeroCamera, Without<Hero>>,
+) {
+    if !session.respawn_pending {
+        return;
+    }
+    session.respawn_pending = false;
+
+    if let Some(ent) = active_vehicle.entity.take() {
+        if let Ok(mut car) = cars_q.get_mut(ent) {
+            car.driver_controlled = false;
+            car.parked = true;
+        }
+        if let Ok((mut heli, mut grav)) = helis_q.get_mut(ent) {
+            heli.pilot_controlled = false;
+            grav.0 = 0.45;
+        }
+    }
+    active_vehicle.kind = None;
+    rope.active = false;
+    rope.slam_pending_impact = false;
+
+    // Return hero to Central Plaza Starting Point
+    let start_pos = Vec3::new(0.0, 2.2, 0.0);
+    if let Ok((hero_entity, mut pos, mut tf, mut vel)) = hero_q.single_mut() {
+        commands
+            .entity(hero_entity)
+            .remove::<(RigidBodyDisabled, ColliderDisabled)>();
+        pos.0 = start_pos;
+        tf.translation = start_pos;
+        vel.0 = Vec3::ZERO;
+    }
+    if let Ok(mut cam) = cam_q.single_mut() {
+        cam.yaw = 0.0;
+        cam.pitch = -0.18;
+        cam.manual_look_timer = 0.0;
+    }
 }
 
 pub(crate) fn process_map_teleport(
@@ -552,6 +600,10 @@ pub(crate) fn control_active_car(
     active_vehicle: Res<ActiveVehicle>,
     mut input: ResMut<TouchInputState>,
     mut sfx: ResMut<SfxQueue>,
+    mut shake: Option<ResMut<CameraShake>>,
+    mut screech_cd: Local<f32>,
+    mut crash_cd: Local<f32>,
+    mut prev_speed: Local<f32>,
     mut hero_q: Query<(&mut Position, &mut Transform, &mut LinearVelocity), With<Hero>>,
     mut cars_q: Query<
         (
@@ -651,6 +703,28 @@ pub(crate) fn control_active_car(
     let blended = forward_speed + (target_speed - forward_speed) * (dt * accel_rate).min(1.0);
     car_vel.x = new_fwd.x * blended;
     car_vel.z = new_fwd.z * blended;
+
+    // GTA tire screech SFX on hard braking or high-speed drift turns
+    *screech_cd = (*screech_cd - dt).max(0.0);
+    if *screech_cd <= 0.0
+        && ((handbrake && forward_speed.abs() > 10.5)
+            || (steer.abs() > 0.65 && forward_speed.abs() > 19.5))
+    {
+        *screech_cd = 0.65;
+        sfx.push(SfxEvent::TireScreech);
+    }
+
+    // GTA car crash impact SFX + camera rattle when slamming into buildings or traffic
+    *crash_cd = (*crash_cd - dt).max(0.0);
+    let current_spd = Vec2::new(car_vel.x, car_vel.z).length();
+    if *prev_speed > 13.5 && (*prev_speed - forward_speed.abs()) > 9.0 && !handbrake && *crash_cd <= 0.0 {
+        *crash_cd = 0.55;
+        sfx.push(SfxEvent::CarCrash);
+        if let Some(ref mut s) = shake {
+            s.add(0.28);
+        }
+    }
+    *prev_speed = current_spd;
 
     if let Ok((mut hero_pos, mut hero_tf, mut hero_vel)) = hero_q.single_mut() {
         let seated = car_pos.0 + Vec3::Y * 0.5;
@@ -821,6 +895,7 @@ pub(crate) fn fire_tank_cannon(
     active_vehicle: Res<ActiveVehicle>,
     mut input: ResMut<TouchInputState>,
     mut flash: ResMut<CannonFlash>,
+    mut explosions: ResMut<ExplosionQueue>,
     mut sfx: ResMut<SfxQueue>,
     mut vitals: ResMut<PlayerVitals>,
     cam_q: Query<&HeroCamera>,
@@ -866,7 +941,7 @@ pub(crate) fn fire_tank_cannon(
 
     input.slam_queued = false;
     tank.fire_cooldown = 0.75;
-    sfx.push(SfxEvent::Slam);
+    sfx.push(SfxEvent::Explosion);
     vitals.add_wanted_heat(10.0);
 
     let (sy, cy) = cam.yaw.sin_cos();
@@ -885,6 +960,7 @@ pub(crate) fn fire_tank_cannon(
     flash.start = muzzle;
     flash.end = impact;
     flash.timer = 0.35;
+    explosions.push(impact, 1.55, ExplosionKind::Fire);
 
     for (mut car, c_pos, mut c_vel, mut c_ang) in &mut cars_q {
         let offset = c_pos.0 - impact;
@@ -919,6 +995,7 @@ pub(crate) fn fire_hero_weapon(
     mut input: ResMut<TouchInputState>,
     mut weapons: ResMut<WeaponLoadout>,
     mut vitals: ResMut<PlayerVitals>,
+    mut explosions: ResMut<ExplosionQueue>,
     mut sfx: ResMut<SfxQueue>,
     spatial_query: SpatialQuery,
     hero_q: Query<(Entity, &Position), With<Hero>>,
@@ -1083,14 +1160,33 @@ pub(crate) fn fire_hero_weapon(
                 WeaponKind::Smg => 2.5,
                 WeaponKind::Rope => 0.0,
             };
-            if let Ok((_, mut car, _, mut vel)) = cars_q.get_mut(hit.entity) {
+            if let Ok((_, mut car, car_pos, mut vel)) = cars_q.get_mut(hit.entity) {
                 any_hit = true;
                 vel.0 += aim_vec * impulse + Vec3::Y * (impulse * 0.18);
                 car.stun_timer = car.stun_timer.max(1.4);
+                car.health -= active.damage() * 0.72;
                 vitals.add_wanted_heat(4.0);
+                if active == WeaponKind::Railgun {
+                    explosions.push(end_pt, 0.85, ExplosionKind::Plasma);
+                    sfx.push(SfxEvent::Explosion);
+                }
+                if car.health <= 0.0 {
+                    car.health = 100.0;
+                    car.stun_timer = 4.2;
+                    vel.0 += Vec3::new(aim_vec.x * 14.0, 14.5, aim_vec.z * 14.0);
+                    explosions.push(car_pos.0 + Vec3::Y * 0.8, 1.45, ExplosionKind::Fire);
+                    sfx.push(SfxEvent::Explosion);
+                    vitals.add_wanted_heat(18.0);
+                    vitals.cash += 120;
+                }
             } else if let Ok((_, _, mut vel)) = props_q.get_mut(hit.entity) {
                 any_hit = true;
                 vel.0 += aim_vec * (impulse * 1.4) + Vec3::Y * (impulse * 0.35);
+                if active == WeaponKind::Railgun {
+                    explosions.push(end_pt, 0.75, ExplosionKind::Plasma);
+                }
+            } else if active == WeaponKind::Railgun {
+                explosions.push(end_pt, 0.8, ExplosionKind::Plasma);
             }
         }
     }
@@ -1116,6 +1212,7 @@ pub(crate) fn apply_shockwave_slam(
     active_vehicle: Res<ActiveVehicle>,
     mut rope: ResMut<RopeState>,
     mut slam_flash: ResMut<SlamWaveFlash>,
+    mut explosions: ResMut<ExplosionQueue>,
     mut sfx: ResMut<SfxQueue>,
     spatial_query: SpatialQuery,
     mut hero_q: Query<(Entity, &Position, &mut LinearVelocity), With<Hero>>,
@@ -1165,9 +1262,11 @@ pub(crate) fn apply_shockwave_slam(
     }
 
     sfx.push(SfxEvent::Slam);
+    sfx.push(SfxEvent::Explosion);
     slam_flash.center = Vec3::new(hero_pos.x, (hero_pos.y - 0.95).max(0.15), hero_pos.z);
     slam_flash.max_time = 0.55;
     slam_flash.timer = 0.55;
+    explosions.push(slam_flash.center, 1.15, ExplosionKind::Slam);
     hero_vel.y = hero_vel.y.max(2.6);
 
     for (prop_pos, mut prop_vel) in &mut props_q {

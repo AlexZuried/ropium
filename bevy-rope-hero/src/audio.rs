@@ -5,7 +5,7 @@ use avian3d::prelude::LinearVelocity;
 use bevy::audio::{AudioPlayer, AudioSource, PlaybackMode, PlaybackSettings, Volume};
 use bevy::prelude::*;
 
-use crate::game_state::{GamePhase, GameSession, GameSettings, WeaponKind};
+use crate::game_state::{GamePhase, GameSession, GameSettings, PlayerVitals, WeaponKind};
 use crate::hero::Hero;
 use crate::physics::{ActiveVehicle, VehicleKind};
 
@@ -17,6 +17,11 @@ pub enum SfxEvent {
     Reload,
     Grapple,
     Slam,
+    Explosion,
+    CarCrash,
+    TireScreech,
+    Siren,
+    Wasted,
     Horn,
     HitMarker,
     MissionComplete,
@@ -48,6 +53,11 @@ pub(crate) struct SoundBank {
     reload: Handle<AudioSource>,
     grapple: Handle<AudioSource>,
     slam: Handle<AudioSource>,
+    explosion: Handle<AudioSource>,
+    car_crash: Handle<AudioSource>,
+    tire_screech: Handle<AudioSource>,
+    siren: Handle<AudioSource>,
+    wasted: Handle<AudioSource>,
     horn: Handle<AudioSource>,
     hit: Handle<AudioSource>,
     chime: Handle<AudioSource>,
@@ -272,6 +282,73 @@ fn build_procedural_sound_bank(
         })
         .collect();
 
+    // 15. GTA Multi-Stage Explosion (sub-bass chest drop + roaring fireball + shrapnel crackle + rumble tail)
+    let mut lp_roar = 0.0_f32;
+    let explosion_samples: Vec<f32> = (0..((sr as f32 * 1.15) as u32))
+        .map(|i| {
+            let t = i as f32 / sr_f;
+            let n = noise_lcg(&mut seed);
+            let alpha = (0.28 * (-t * 2.4).exp() + 0.04).clamp(0.03, 0.35);
+            lp_roar += (n - lp_roar) * alpha;
+            let sub_freq = 115.0 * (-t * 4.2).exp() + 24.0;
+            let sub = (TAU * sub_freq * t).sin() * (-t * 3.1).exp() * 0.85;
+            let roar = lp_roar * (-t * 2.3).exp() * 1.15;
+            let crack = n * (-t * 15.0).exp() * 0.55;
+            let rumble = lp_roar * ((t - 0.18).max(0.0) * 6.0).min(1.0) * (-t * 1.8).exp() * 0.45;
+            (sub + roar + crack + rumble).clamp(-1.0, 1.0) * 0.96
+        })
+        .collect();
+
+    // 16. Vehicle Crash / Sheet Metal Crunch
+    let car_crash_samples: Vec<f32> = (0..(sr / 3))
+        .map(|i| {
+            let t = i as f32 / sr_f;
+            let thud = (TAU * (140.0 * (-t * 10.0).exp() + 38.0) * t).sin() * (-t * 10.0).exp() * 0.72;
+            let crunch = noise_lcg(&mut seed) * (-t * 13.0).exp() * 0.68;
+            let glass = (TAU * 2850.0 * t).sin() * noise_lcg(&mut seed) * (-t * 20.0).exp() * 0.32;
+            (thud + crunch + glass).clamp(-1.0, 1.0) * 0.88
+        })
+        .collect();
+
+    // 17. Tire Screech / Drift Squeal
+    let tire_screech_samples: Vec<f32> = (0..(sr / 4))
+        .map(|i| {
+            let t = i as f32 / sr_f;
+            let env = (t / 0.025).min(1.0) * ((0.25 - t) / 0.05).clamp(0.0, 1.0);
+            let f = 1260.0 - t * 620.0;
+            let squeal = (TAU * f * t).sin() * 0.42 + (TAU * (f * 1.02) * t).sin() * 0.25;
+            let grit = noise_lcg(&mut seed) * 0.28;
+            (squeal + grit) * env * 0.45
+        })
+        .collect();
+
+    // 18. Police Siren Wail (GTA wanted pursuit)
+    let siren_samples: Vec<f32> = (0..((sr as f32 * 0.64) as u32))
+        .map(|i| {
+            let t = i as f32 / sr_f;
+            let env = (t / 0.04).min(1.0) * ((0.64 - t) / 0.06).clamp(0.0, 1.0);
+            let sweep = 0.5 - 0.5 * (TAU * (t / 0.64)).cos();
+            let freq = 640.0 + sweep * 280.0;
+            (TAU * freq * t).sin() * env * 0.36
+        })
+        .collect();
+
+    // 19. GTA WASTED Dramatic Boom + Descending Eerie Chord
+    let wasted_samples: Vec<f32> = (0..((sr as f32 * 1.45) as u32))
+        .map(|i| {
+            let t = i as f32 / sr_f;
+            let boom_f = 92.0 * (-t * 2.5).exp() + 26.0;
+            let boom = (TAU * boom_f * t).sin() * (-t * 2.2).exp() * 0.78;
+            let drop = 1.0 - (t * 0.22).min(0.32);
+            let chord = ((TAU * 220.0 * drop * t).sin()
+                + (TAU * 261.63 * drop * t).sin()
+                + (TAU * 329.63 * drop * t).sin())
+                * 0.16
+                * ((t / 0.15).min(1.0) * (-t * 1.4).exp());
+            (boom + chord).clamp(-1.0, 1.0) * 0.92
+        })
+        .collect();
+
     commands.insert_resource(SoundBank {
         footstep: make_source(&mut sources, &footstep_samples, sr),
         engine_car: make_source(&mut sources, &engine_car_samples, sr),
@@ -283,6 +360,11 @@ fn build_procedural_sound_bank(
         reload: make_source(&mut sources, &reload_samples, sr),
         grapple: make_source(&mut sources, &grapple_samples, sr),
         slam: make_source(&mut sources, &slam_samples, sr),
+        explosion: make_source(&mut sources, &explosion_samples, sr),
+        car_crash: make_source(&mut sources, &car_crash_samples, sr),
+        tire_screech: make_source(&mut sources, &tire_screech_samples, sr),
+        siren: make_source(&mut sources, &siren_samples, sr),
+        wasted: make_source(&mut sources, &wasted_samples, sr),
         horn: make_source(&mut sources, &horn_samples, sr),
         hit: make_source(&mut sources, &hit_samples, sr),
         chime: make_source(&mut sources, &chime_samples, sr),
@@ -294,12 +376,14 @@ fn build_procedural_sound_bank(
 struct MovementAudioTimers {
     step_timer: f32,
     engine_timer: f32,
+    siren_timer: f32,
 }
 
 fn update_movement_and_engine_audio(
     time: Res<Time>,
     mut timers: Local<MovementAudioTimers>,
     session: Res<GameSession>,
+    vitals: Res<PlayerVitals>,
     vehicle: Res<ActiveVehicle>,
     hero_q: Query<(&Transform, &LinearVelocity), With<Hero>>,
     mut queue: ResMut<SfxQueue>,
@@ -312,6 +396,17 @@ fn update_movement_and_engine_audio(
     };
     let dt = time.delta_secs();
     let speed = Vec2::new(vel.x, vel.z).length();
+
+    // GTA Police Siren wail when Wanted Stars >= 1
+    if vitals.wanted_stars >= 1 {
+        timers.siren_timer -= dt;
+        if timers.siren_timer <= 0.0 {
+            timers.siren_timer = if vitals.wanted_stars >= 3 { 0.85 } else { 1.35 };
+            queue.push(SfxEvent::Siren);
+        }
+    } else {
+        timers.siren_timer = 0.25;
+    }
 
     if let Some(kind) = vehicle.kind {
         timers.engine_timer -= dt;
@@ -387,6 +482,11 @@ fn play_queued_sfx(
             SfxEvent::Reload => (&bank.reload, 0.45, 1.0),
             SfxEvent::Grapple => (&bank.grapple, 0.48, 1.0),
             SfxEvent::Slam => (&bank.slam, 0.72, 1.0),
+            SfxEvent::Explosion => (&bank.explosion, 0.88, 1.0),
+            SfxEvent::CarCrash => (&bank.car_crash, 0.62, 1.0),
+            SfxEvent::TireScreech => (&bank.tire_screech, 0.34, 1.0),
+            SfxEvent::Siren => (&bank.siren, 0.28, 1.0),
+            SfxEvent::Wasted => (&bank.wasted, 0.78, 1.0),
             SfxEvent::Horn => (&bank.horn, 0.52, 1.0),
             SfxEvent::HitMarker => (&bank.hit, 0.44, 1.0),
             SfxEvent::MissionComplete => (&bank.chime, 0.60, 1.0),

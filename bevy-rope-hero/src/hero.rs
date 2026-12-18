@@ -3,6 +3,7 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::cluster::ClusterConfig;
 use bevy::prelude::*;
 
+use crate::explosions::CameraShake;
 use crate::game_state::{
     GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter, WeaponKind,
     WeaponLoadout,
@@ -19,10 +20,11 @@ pub struct Hero;
 #[derive(Component)]
 pub struct HeroVisualRoot;
 
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct HeroCamera {
     pub yaw: f32,
     pub pitch: f32,
+    pub manual_look_timer: f32,
 }
 
 #[derive(Component)]
@@ -286,14 +288,24 @@ fn spawn_hero_and_camera(
         HeroCamera {
             yaw: 0.0,
             pitch: -0.18,
+            manual_look_timer: 0.0,
         },
         Camera3d::default(),
         Msaa::Off,
-        Tonemapping::Reinhard,
+        Tonemapping::AcesFitted,
         ClusterConfig::Single,
+        DistanceFog {
+            color: Color::srgba(0.42, 0.56, 0.76, 1.0),
+            directional_light_color: Color::srgba(1.0, 0.78, 0.45, 0.65),
+            directional_light_exponent: 24.0,
+            falloff: FogFalloff::Linear {
+                start: 145.0,
+                end: 338.0,
+            },
+        },
         Projection::Perspective(PerspectiveProjection {
             fov: 66.0_f32.to_radians(),
-            far: 195.0,
+            far: 345.0,
             ..default()
         }),
         Transform::from_xyz(0.0, 5.5, 10.5).looking_at(Vec3::Y * 1.6, Vec3::Y),
@@ -501,8 +513,10 @@ pub(crate) fn update_third_person_camera(
     input: Res<TouchInputState>,
     vehicle: Res<ActiveVehicle>,
     weapons: Res<WeaponLoadout>,
+    shake: Option<Res<CameraShake>>,
+    mut prev_vehicle: Local<Option<Entity>>,
     hero_q: Query<(&Transform, &LinearVelocity), (With<Hero>, Without<HeroCamera>)>,
-    veh_tf_q: Query<&Transform, (Without<Hero>, Without<HeroCamera>)>,
+    veh_tf_q: Query<(&Transform, Option<&LinearVelocity>), (Without<Hero>, Without<HeroCamera>)>,
     mut cam_q: Query<(&mut HeroCamera, &mut Transform, &mut Projection)>,
 ) {
     let Ok((hero_tf, hero_vel)) = hero_q.single() else {
@@ -514,15 +528,55 @@ pub(crate) fn update_third_person_camera(
 
     let dt = time.delta_secs().min(0.05);
 
+    // Immediately align camera behind newly entered vehicle
+    if *prev_vehicle != vehicle.entity {
+        *prev_vehicle = vehicle.entity;
+        cam.manual_look_timer = 0.0;
+    }
+
     if session.phase != GamePhase::Playing {
-        // Cinematic slow orbit around the hero on the ROPIUM hacker title/loading screen
+        // Cinematic slow orbit around the hero on the ROPIUM title/loading/wasted screen
         cam.yaw += dt * 0.28;
         cam.pitch = -0.16;
     } else if !input.map_open {
-        let sens = settings.look_sensitivity.clamp(0.4, 2.2)
-            * if weapons.aim_held { 0.58 } else { 1.0 };
-        cam.yaw -= input.look_delta.x * 0.0055 * sens;
-        cam.pitch = (cam.pitch - input.look_delta.y * 0.0042 * sens).clamp(-1.05, 0.58);
+        if input.look_delta.length_squared() > 0.0001 {
+            let sens = settings.look_sensitivity.clamp(0.4, 2.2)
+                * if weapons.aim_held { 0.58 } else { 1.0 };
+            cam.yaw -= input.look_delta.x * 0.0055 * sens;
+            cam.pitch = (cam.pitch - input.look_delta.y * 0.0042 * sens).clamp(-1.05, 0.58);
+            cam.manual_look_timer = 1.45;
+        } else if cam.manual_look_timer > 0.0 {
+            cam.manual_look_timer = (cam.manual_look_timer - dt).max(0.0);
+        }
+
+        // GTA Auto-Follow Driving Camera: smoothly swings behind cars, bikes, police cruisers, and tanks
+        if cam.manual_look_timer <= 0.0 {
+            if let (Some(ent), Some(kind)) = (vehicle.entity, vehicle.kind) {
+                if kind.uses_driving_pedals() {
+                    if let Ok((veh_tf, veh_vel)) = veh_tf_q.get(ent) {
+                        let (veh_yaw, _, _) = veh_tf.rotation.to_euler(EulerRot::YXZ);
+                        // Ground cars move along +Z (camera behind = veh_yaw + PI); Tank moves along -Z (camera behind = veh_yaw)
+                        let target_yaw = if kind == VehicleKind::Tank {
+                            veh_yaw
+                        } else {
+                            veh_yaw + std::f32::consts::PI
+                        };
+                        let diff = (target_yaw - cam.yaw + std::f32::consts::PI)
+                            .rem_euclid(std::f32::consts::TAU)
+                            - std::f32::consts::PI;
+                        let veh_speed = veh_vel.map(|v| Vec2::new(v.x, v.z).length()).unwrap_or(0.0);
+                        let align_rate = if veh_speed > 1.5 {
+                            (3.8 + veh_speed * 0.14).min(7.8)
+                        } else {
+                            3.2
+                        };
+                        let align_alpha = 1.0 - (-align_rate * dt).exp();
+                        cam.yaw += diff * align_alpha;
+                        cam.pitch += (-0.18 - cam.pitch) * (1.0 - (-3.5 * dt).exp());
+                    }
+                }
+            }
+        }
     }
 
     let aiming = session.phase == GamePhase::Playing
@@ -546,7 +600,7 @@ pub(crate) fn update_third_person_camera(
     let focus_pos = vehicle
         .entity
         .and_then(|ent| veh_tf_q.get(ent).ok())
-        .map(|tf| tf.translation)
+        .map(|(tf, _)| tf.translation)
         .unwrap_or(hero_tf.translation);
 
     let rot = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
@@ -554,8 +608,9 @@ pub(crate) fn update_third_person_camera(
     let desired_pos = target_pivot + rot * Vec3::new(0.0, lift, dist);
 
     let alpha = 1.0 - (-16.0 * dt).exp();
-    cam_tf.translation = cam_tf.translation.lerp(desired_pos, alpha);
-    cam_tf.look_at(target_pivot, Vec3::Y);
+    let shake_off = shake.map(|s| s.offset()).unwrap_or(Vec3::ZERO);
+    cam_tf.translation = cam_tf.translation.lerp(desired_pos, alpha) + shake_off;
+    cam_tf.look_at(target_pivot + shake_off * 0.35, Vec3::Y);
 
     if let Projection::Perspective(ref mut perspective) = *proj {
         let speed = hero_vel.length();
