@@ -445,49 +445,49 @@ impl StorylineId {
     pub fn stage_info(self, stage: u8) -> (&'static str, Vec2, u32) {
         match (self, stage) {
             (StorylineId::ShadowProtocol, 0) => (
-                "M1: Hack the Plaza Relay Beacon",
-                Vec2::new(0.0, -34.0),
-                400,
+                "M1: Raid the Central City Bank",
+                Vec2::new(32.0, -96.0),
+                600,
             ),
             (StorylineId::ShadowProtocol, 1) => (
-                "M2: Eliminate 2 Syndicate Guards",
+                "M2: Eliminate 2 Armed SWAT Guards",
                 Vec2::new(36.0, 28.0),
-                750,
+                900,
             ),
             (StorylineId::ShadowProtocol, _) => (
-                "M3: Seize the Rooftop Helicopter",
+                "M3: Seize the Police Maverick Heli",
                 Vec2::new(32.0, -32.0),
-                1200,
+                1400,
             ),
             (StorylineId::StreetKing, 0) => (
-                "M1: Hijack a Street Vehicle",
+                "M1: Hijack a Street Supercar",
                 Vec2::new(16.0, 12.0),
-                450,
+                500,
             ),
             (StorylineId::StreetKing, 1) => (
-                "M2: Drive to South Highway Checkpoint",
-                Vec2::new(0.0, 96.0),
-                800,
+                "M2: Hit the Gas Station Pay 'n' Spray",
+                Vec2::new(-32.0, 96.0),
+                850,
             ),
             (StorylineId::StreetKing, _) => (
-                "M3: Capture the Tank Yard",
+                "M3: Capture the Armor Tank Yard",
                 Vec2::new(-32.0, -32.0),
                 1500,
             ),
             (StorylineId::CityGuardian, 0) => (
-                "M1: Stop Rogue Syndicate Patrol",
+                "M1: Clear Rogue Syndicate Patrol",
                 Vec2::new(-34.0, 30.0),
-                500,
+                550,
             ),
             (StorylineId::CityGuardian, 1) => (
                 "M2: Collect 3 City Energy Cores",
                 Vec2::new(0.0, 0.0),
-                900,
+                950,
             ),
             (StorylineId::CityGuardian, _) => (
-                "M3: Reach North Tower Extraction",
-                Vec2::new(0.0, -110.0),
-                1400,
+                "M3: Reach Vice Hotel Extraction",
+                Vec2::new(-96.0, 32.0),
+                1600,
             ),
         }
     }

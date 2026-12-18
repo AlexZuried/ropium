@@ -15,6 +15,8 @@ import {
   createFacadeTexture,
   createRoadStripTexture,
 } from './textures';
+import { buildGrandGtaLandscape } from './worldLandscapes';
+import { URBAN_AVENUES_X, URBAN_AVENUES_Z, WORLD_HALF_EXTENT } from './worldMapData';
 
 export interface BuildingCollider {
   minX: number;
@@ -113,9 +115,27 @@ export interface EnergyCore {
   phase: number;
 }
 
-export const AVENUE_CENTERS = [-256, -192, -128, -64, 0, 64, 128, 192, 256];
+export interface ExplosiveBarrel {
+  group: THREE.Group;
+  position: THREE.Vector3;
+  health: number;
+  respawnTimer: number;
+}
+
+export interface ServiceZone {
+  kind: 'pay_n_spray' | 'ammu_nation';
+  label: string;
+  position: THREE.Vector3;
+  radius: number;
+  ringMesh: THREE.Mesh;
+  cooldown: number;
+}
+
+export const AVENUE_CENTERS = URBAN_AVENUES_X;
+export const BLOCK_CENTERS_X = [-352, -288, -224, -160, -96, -32, 32, 96, 160, 224];
+export const BLOCK_CENTERS_Z = [-288, -224, -160, -96, -32, 32, 96, 160, 224];
 export const BLOCK_CENTERS = [-224, -160, -96, -32, 32, 96, 160, 224];
-export const MAP_HALF_EXTENT = 290;
+export const MAP_HALF_EXTENT = WORLD_HALF_EXTENT;
 
 export interface CityWorld {
   root: THREE.Group;
@@ -127,6 +147,8 @@ export interface CityWorld {
   cores: EnergyCore[];
   npcs: NpcCitizen[];
   pickups: SupplyPickup[];
+  barrels: ExplosiveBarrel[];
+  serviceZones: ServiceZone[];
   mixers: THREE.AnimationMixer[];
   disposables: Array<{ dispose: () => void }>;
   cancelAsyncLoads: () => void;
@@ -155,6 +177,8 @@ export function buildCityWorld(
   const helicopters: HelicopterVehicle[] = [];
   const tanks: TankVehicle[] = [];
   const cores: EnergyCore[] = [];
+  const barrels: ExplosiveBarrel[] = [];
+  const serviceZones: ServiceZone[] = [];
   const mixers: THREE.AnimationMixer[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
   let cancelled = false;
@@ -195,10 +219,10 @@ export function buildCityWorld(
 
   const rand = seededRand(42026);
 
-  // Extended urban base ground plane for 8x8 580m metropolis
+  // Urban asphalt base slab cleanly bounded inside the San Verano urban landmass (West of Verano River)
   const asphaltTex = createAsphaltTexture(maxAnisotropy);
   disposables.push(asphaltTex);
-  const groundGeo = new THREE.PlaneGeometry(1350, 1350);
+  const groundGeo = new THREE.PlaneGeometry(780, 720);
   const groundMat = new THREE.MeshStandardMaterial({
     map: asphaltTex,
     roughness: 0.88,
@@ -208,32 +232,46 @@ export function buildCityWorld(
 
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.rotation.x = -Math.PI / 2;
+  ground.position.set(-64, -0.005, -20);
   ground.receiveShadow = !isSoftwareGl;
   root.add(ground);
 
-  // Paved 4-lane avenues across 9x9 grid (-256..256), length 580m
-  const roadTexZ = createRoadStripTexture(maxAnisotropy, 28);
-  const roadGeoZ = new THREE.PlaneGeometry(20, 580);
+  // Paved 4-lane avenues across San Verano urban core (N-S: -384..256, E-W: -320..256)
+  const roadTexZ = createRoadStripTexture(maxAnisotropy, 34);
+  const roadGeoNS = new THREE.PlaneGeometry(20, 660);
+  const roadGeoEW = new THREE.PlaneGeometry(20, 710);
   const roadMatZ = new THREE.MeshStandardMaterial({
     map: roadTexZ,
     roughness: 0.78,
     metalness: 0.08,
   });
-  disposables.push(roadTexZ, roadGeoZ, roadMatZ);
+  disposables.push(roadTexZ, roadGeoNS, roadGeoEW, roadMatZ);
 
-  for (const ax of AVENUE_CENTERS) {
-    const roadZ = new THREE.Mesh(roadGeoZ, roadMatZ);
+  // Build massive GTA macro-landscape (Ocean, Golden Palm Beach, Pier, Verano River, Mirror Lake,
+  // 5 Bridges, Mount Kronos & Tunnel, Airport Runway 09L/27R, Port Verano Docks, Interstate I-95)
+  buildGrandGtaLandscape({
+    root,
+    colliders,
+    disposables,
+    isSoftwareGl,
+    isCancelled: () => cancelled,
+    trackAssetLoad,
+    roadMat: roadMatZ,
+  });
+
+  for (const ax of URBAN_AVENUES_X) {
+    const roadZ = new THREE.Mesh(roadGeoNS, roadMatZ);
     roadZ.rotation.x = -Math.PI / 2;
-    roadZ.position.set(ax, 0.025, 0);
+    roadZ.position.set(ax, 0.025, -20);
     roadZ.receiveShadow = !isSoftwareGl;
     root.add(roadZ);
   }
 
-  for (const az of AVENUE_CENTERS) {
-    const roadX = new THREE.Mesh(roadGeoZ, roadMatZ);
+  for (const az of URBAN_AVENUES_Z) {
+    const roadX = new THREE.Mesh(roadGeoEW, roadMatZ);
     roadX.rotation.x = -Math.PI / 2;
     roadX.rotation.z = Math.PI / 2;
-    roadX.position.set(0, 0.035, az);
+    roadX.position.set(-64, 0.035, az);
     roadX.receiveShadow = !isSoftwareGl;
     root.add(roadX);
   }
@@ -252,15 +290,15 @@ export function buildCityWorld(
   });
   disposables.push(interGeo, interMat, stripeGeo, stripeMat);
 
-  for (const ax of AVENUE_CENTERS) {
-    for (const az of AVENUE_CENTERS) {
+  for (const ax of URBAN_AVENUES_X) {
+    for (const az of URBAN_AVENUES_Z) {
       const pad = new THREE.Mesh(interGeo, interMat);
       pad.rotation.x = -Math.PI / 2;
       pad.position.set(ax, 0.048, az);
       pad.receiveShadow = !isSoftwareGl;
       root.add(pad);
 
-      if (Math.abs(ax) <= 64 && Math.abs(az) <= 64 && !(ax === 0 && az === 0)) {
+      if (Math.abs(ax) <= 128 && Math.abs(az) <= 128 && !(ax === 0 && az === 0)) {
         for (let s = -3; s <= 3; s += 2) {
           const zNorth = new THREE.Mesh(stripeGeo, stripeMat);
           zNorth.rotation.x = -Math.PI / 2;
@@ -345,7 +383,6 @@ export function buildCityWorld(
           if (cancelled) return;
           palmObj.position.set(px, 0.28, pz);
           palmObj.rotation.y = pi * 0.95;
-          palmObj.scale.setScalar(1.05);
           root.add(palmObj);
         })
         .catch(() => {
@@ -425,29 +462,55 @@ export function buildCityWorld(
   const lampGeo = new THREE.BoxGeometry(0.9, 0.22, 0.4);
   disposables.push(parkGrassMat, sidewalkGeo, parkLawnGeo, poleGeo, lampGeo);
 
-  // Reserve spacious 8x8 GTA district hubs:
-  // - 3 Helipad Yards: (32, -32), (160, -96), (224, 160)
-  // - 3 Armor Tank Depots: (-32, -32), (-160, 96), (-224, -160)
-  // - 2 Lush City Parks: (-96, -32), (96, -96)
-  // - 3 Iconic GTA Landmarks: (32, 32) Police HQ, (-32, 32) Hospital, (96, 32) Cinema
+  // Regional Helipad & Tank Pads outside the urban core (Airport, Port Verano, Eastside Industrial, Kronos Base)
+  const regionalHeliPads: Array<[number, number]> = [
+    [-250, 412], // SVIA Airport Helipad
+    [492, 455], // Port Verano Coastguard Helipad
+  ];
+  for (const [hx, hz] of regionalHeliPads) {
+    const ringGeo = new THREE.RingGeometry(8.5, 9.5, 36);
+    disposables.push(ringGeo);
+    const ring = new THREE.Mesh(ringGeo, heliPadMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(hx, 0.26, hz);
+    root.add(ring);
+    helicopters.push(
+      createHelicopter(root, new THREE.Vector3(hx, 0.24, hz), disposables, isSoftwareGl, () => cancelled, trackAssetLoad)
+    );
+  }
+
+  const regionalTankPads: Array<[number, number]> = [
+    [480, -224], // Eastside Armor Depot
+    [-160, -384], // Kronos Base Depot
+  ];
+  for (const [tx, tz] of regionalTankPads) {
+    const padRingGeo = new THREE.RingGeometry(9.0, 10.0, 4);
+    disposables.push(padRingGeo);
+    const depotRing = new THREE.Mesh(padRingGeo, beaconMat);
+    depotRing.rotation.x = -Math.PI / 2;
+    depotRing.rotation.z = Math.PI / 4;
+    depotRing.position.set(tx, 0.26, tz);
+    root.add(depotRing);
+    tanks.push(
+      createTank(root, new THREE.Vector3(tx, 0.24, tz), disposables, isSoftwareGl, () => cancelled, trackAssetLoad)
+    );
+  }
+
+  // Build all urban city blocks across Downtown, Neon Strip, Vinecrest Hills, and Oakwood
   let blockIdx = 0;
-  for (const bx of BLOCK_CENTERS) {
-    for (const bz of BLOCK_CENTERS) {
+  for (const bx of BLOCK_CENTERS_X) {
+    for (const bz of BLOCK_CENTERS_Z) {
       const pad = new THREE.Mesh(sidewalkGeo, sidewalkMat);
       pad.position.set(bx, 0.12, bz);
       pad.receiveShadow = !isSoftwareGl;
       root.add(pad);
 
-      const isHelipadBlock =
-        (bx === 32 && bz === -32) ||
-        (bx === 160 && bz === -96) ||
-        (bx === 224 && bz === 160);
-      const isTankYardBlock =
-        (bx === -32 && bz === -32) ||
-        (bx === -160 && bz === 96) ||
-        (bx === -224 && bz === -160);
+      const isHelipadBlock = bx === 32 && bz === -32;
+      const isTankYardBlock = bx === -32 && bz === -32;
       const isParkBlock =
-        (bx === -96 && bz === -32) || (bx === 96 && bz === -96);
+        (bx === -96 && bz === -32) ||
+        (bx === 96 && bz === -224) ||
+        (bx === -288 && bz === -96);
 
       if (isHelipadBlock) {
         const ringGeo = new THREE.RingGeometry(8.5, 9.5, 36);
@@ -526,7 +589,6 @@ export function buildCityWorld(
                 if (cancelled) return;
                 treesObj.position.set(bx + ox, 0.24, bz + oz);
                 treesObj.rotation.y = (idx * Math.PI) / 2;
-                treesObj.scale.setScalar(14.0);
                 root.add(treesObj);
               })
               .catch(() => {
@@ -548,7 +610,7 @@ export function buildCityWorld(
         root.add(pole, lamp);
       }
 
-      // Check Iconic GTA Landmarks first
+      // Check Iconic GTA Landmarks across Downtown, Neon Strip, Oakwood & Vinecrest Hills
       const landmarkSpec =
         bx === 32 && bz === 32
           ? { spec: GLB_LANDMARKS.policeStation, w: 26, h: 22, d: 26, rotY: Math.PI }
@@ -556,24 +618,44 @@ export function buildCityWorld(
             ? { spec: GLB_LANDMARKS.hospital, w: 28, h: 18, d: 28, rotY: Math.PI }
             : bx === 96 && bz === 32
               ? { spec: GLB_LANDMARKS.cinema, w: 28, h: 18, d: 22, rotY: Math.PI }
-              : null;
+              : bx === 32 && bz === -96
+                ? { spec: GLB_LANDMARKS.bank, w: 28, h: 18, d: 28, rotY: 0 }
+                : bx === -32 && bz === 96
+                  ? { spec: GLB_LANDMARKS.gasStation, w: 26, h: 14, d: 26, rotY: Math.PI / 2 }
+                  : bx === -96 && bz === 32
+                    ? { spec: GLB_LANDMARKS.hotel, w: 24, h: 42, d: 24, rotY: Math.PI / 2 }
+                    : bx === 96 && bz === -32
+                      ? { spec: GLB_LANDMARKS.fireStation, w: 26, h: 20, d: 26, rotY: -Math.PI / 2 }
+                      : bx === 96 && bz === 96
+                        ? { spec: GLB_LANDMARKS.shoppingMall, w: 34, h: 16, d: 34, rotY: Math.PI }
+                        : bx === -224 && bz === 160
+                          ? { spec: GLB_LANDMARKS.stadium, w: 38, h: 20, d: 38, rotY: 0 }
+                          : bx === 160 && bz === -288
+                            ? { spec: GLB_LANDMARKS.policeStation, w: 26, h: 18, d: 26, rotY: 0 }
+                            : bx === -224 && bz === -288
+                              ? { spec: GLB_LANDMARKS.hospital, w: 26, h: 16, d: 26, rotY: 0 }
+                              : null;
 
-      const isOuterRing = Math.abs(bx) >= 190 || Math.abs(bz) >= 190;
-      const isMidRing = !isOuterRing && (Math.abs(bx) >= 120 || Math.abs(bz) >= 120);
-      const isSuburban =
-        !landmarkSpec &&
-        isMidRing &&
-        Math.round((Math.abs(bx) + Math.abs(bz)) / 64) % 2 === 1;
+      // District-based architectural zoning
+      const isVinecrest = bx <= -160 && bz <= -160;
+      const isOakwood = bx > -160 && bz <= -160;
+      const isNeonStrip = bx <= -160 && bz > -160;
+      const isSuburban = !landmarkSpec && (isVinecrest || (isOakwood && blockIdx % 3 !== 0));
+      const isOuterRing = !landmarkSpec && !isSuburban && (Math.abs(bx) >= 190 || Math.abs(bz) >= 190);
 
-      const w = landmarkSpec ? landmarkSpec.w : 18 + Math.floor(rand() * 8);
-      const d = landmarkSpec ? landmarkSpec.d : 18 + Math.floor(rand() * 8);
+      const w = landmarkSpec ? landmarkSpec.w : isVinecrest ? 16 + Math.floor(rand() * 6) : 18 + Math.floor(rand() * 8);
+      const d = landmarkSpec ? landmarkSpec.d : isVinecrest ? 16 + Math.floor(rand() * 6) : 18 + Math.floor(rand() * 8);
       const h = landmarkSpec
         ? landmarkSpec.h
-        : isSuburban
-          ? 12 + Math.floor(rand() * 12)
-          : isOuterRing
-            ? 14 + Math.floor(rand() * 24)
-            : 30 + Math.floor(rand() * 48);
+        : isVinecrest
+          ? 10 + Math.floor(rand() * 8)
+          : isSuburban
+            ? 14 + Math.floor(rand() * 12)
+            : isNeonStrip
+              ? 24 + Math.floor(rand() * 34)
+              : isOuterRing
+                ? 16 + Math.floor(rand() * 24)
+                : 34 + Math.floor(rand() * 48);
 
       const towerGroup = new THREE.Group();
       towerGroup.position.set(bx, 0.24, bz);
@@ -611,7 +693,7 @@ export function buildCityWorld(
 
       trackAssetLoad(
         landmarkSpec
-          ? 'MAP // LOADING POLICE HQ, HOSPITAL & CINEMA'
+          ? 'MAP // LOADING BANK, PAY-N-SPRAY, HOTEL & LANDMARKS'
           : 'MAP // STREAMING 8×8 GTA METROPOLIS',
         cloneStaticGlb(spec.url, !isSoftwareGl, !isSoftwareGl)
           .then((glbBuilding) => {
@@ -715,6 +797,169 @@ export function buildCityWorld(
     });
   }
 
+  // GTA Street Furniture (Traffic Lights, Street Lamps, Bus Stops, Fire Hydrants, Benches)
+  const trafficLightCorners: Array<[number, number, number]> = [
+    [12.5, 12.5, 0], [-12.5, -12.5, Math.PI],
+    [76.5, 12.5, 0], [-76.5, -12.5, Math.PI],
+    [12.5, -51.5, Math.PI / 2], [-12.5, 51.5, -Math.PI / 2],
+    [76.5, -51.5, Math.PI / 2], [-76.5, 51.5, -Math.PI / 2],
+  ];
+  trafficLightCorners.forEach(([tx, tz, ry]) => {
+    trackAssetLoad(
+      'MAP // PLACING GTA STREET PROPS',
+      cloneStaticGlb(GLB_MODELS.props.semaforo, !isSoftwareGl, false)
+        .then((obj) => {
+          if (cancelled) return;
+          obj.position.set(tx, 0.24, tz);
+          obj.rotation.y = ry;
+          root.add(obj);
+        })
+        .catch(() => {})
+    );
+  });
+
+  const busStopSpots: Array<[number, number, number]> = [
+    [14.0, -32.0, -Math.PI / 2],
+    [-14.0, 32.0, Math.PI / 2],
+    [14.0, -96.0, -Math.PI / 2],
+    [-14.0, 96.0, Math.PI / 2],
+  ];
+  busStopSpots.forEach(([bx, bz, ry]) => {
+    trackAssetLoad(
+      'MAP // PLACING GTA STREET PROPS',
+      cloneStaticGlb(GLB_MODELS.props.busStop, !isSoftwareGl, false)
+        .then((obj) => {
+          if (cancelled) return;
+          obj.position.set(bx, 0.24, bz);
+          obj.rotation.y = ry;
+          root.add(obj);
+        })
+        .catch(() => {})
+    );
+  });
+
+  const hydrantSpots: Array<[number, number]> = [
+    [12.5, 22.0], [-12.5, -22.0], [52.0, 12.5], [-52.0, -12.5],
+    [12.5, -84.0], [-12.5, 84.0],
+  ];
+  hydrantSpots.forEach(([hx, hz]) => {
+    trackAssetLoad(
+      'MAP // PLACING GTA STREET PROPS',
+      cloneStaticGlb(GLB_MODELS.props.hydrant, !isSoftwareGl, false)
+        .then((obj) => {
+          if (cancelled) return;
+          obj.position.set(hx, 0.24, hz);
+          root.add(obj);
+        })
+        .catch(() => {})
+    );
+  });
+
+  // 12 Shootable Explosive Hazard Barrels (detonate in fiery chain reactions!)
+  const barrelFallbackGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.15, 12);
+  const barrelFallbackMat = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    emissive: 0x7f1d1d,
+    emissiveIntensity: 0.45,
+    roughness: 0.45,
+    metalness: 0.5,
+  });
+  const barrelGlowGeo = new THREE.RingGeometry(0.55, 0.72, 18);
+  const barrelGlowMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.65,
+  });
+  disposables.push(barrelFallbackGeo, barrelFallbackMat, barrelGlowGeo, barrelGlowMat);
+
+  const barrelSpots: Array<[number, number]> = [
+    [22, -84], [25, -84], [42, -88], // Central Bank heist barrels
+    [-19, 86], [-21, 88], // Gas Station Pay 'n' Spray
+    [18, 22], [20, 22], // Police HQ corner
+    [-18, 22], [-42, -22], // Hospital & Tank Yard
+    [42, -22], [84, -22], [-84, 22], // Helipad, Fire HQ & Hotel
+  ];
+  barrelSpots.forEach(([bx, bz]) => {
+    const group = new THREE.Group();
+    const fallbackMesh = new THREE.Mesh(barrelFallbackGeo, barrelFallbackMat);
+    fallbackMesh.position.y = 0.58;
+    fallbackMesh.castShadow = !isSoftwareGl;
+    const glowRing = new THREE.Mesh(barrelGlowGeo, barrelGlowMat);
+    glowRing.rotation.x = -Math.PI / 2;
+    glowRing.position.y = 0.04;
+    group.add(fallbackMesh, glowRing);
+
+    trackAssetLoad(
+      'MAP // PLACING EXPLOSIVE BARRELS',
+      cloneStaticGlb(GLB_MODELS.props.barrel, !isSoftwareGl, false)
+        .then((glbBarrel) => {
+          if (cancelled) return;
+          group.remove(fallbackMesh);
+          group.add(glbBarrel);
+        })
+        .catch(() => {})
+    );
+
+    const pos = new THREE.Vector3(bx, 0.24, bz);
+    group.position.copy(pos);
+    root.add(group);
+    barrels.push({
+      group,
+      position: pos,
+      health: 20,
+      respawnTimer: 0,
+    });
+  });
+
+  // 2 Interactive GTA Service Zones: Pay 'n' Spray (-16, 96) & Ammu-Nation (16, -24)
+  const serviceDefs: Array<{
+    kind: 'pay_n_spray' | 'ammu_nation';
+    label: string;
+    x: number;
+    z: number;
+    color: number;
+  }> = [
+    { kind: 'pay_n_spray', label: "PAY 'N' SPRAY", x: -16, z: 96, color: 0x10b981 },
+    { kind: 'ammu_nation', label: 'AMMU-NATION', x: 16, z: -24, color: 0xf43f5e },
+  ];
+  const zoneRingGeo = new THREE.RingGeometry(4.2, 5.1, 36);
+  const zonePillarGeo = new THREE.CylinderGeometry(0.18, 0.24, 9.0, 12, 1, true);
+  disposables.push(zoneRingGeo, zonePillarGeo);
+
+  for (const zd of serviceDefs) {
+    const zMat = new THREE.MeshBasicMaterial({
+      color: zd.color,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const zPillarMat = new THREE.MeshBasicMaterial({
+      color: zd.color,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    disposables.push(zMat, zPillarMat);
+
+    const ringMesh = new THREE.Mesh(zoneRingGeo, zMat);
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.set(zd.x, 0.3, zd.z);
+    const pillarMesh = new THREE.Mesh(zonePillarGeo, zPillarMat);
+    pillarMesh.position.set(zd.x, 4.7, zd.z);
+    root.add(ringMesh, pillarMesh);
+
+    serviceZones.push({
+      kind: zd.kind,
+      label: zd.label,
+      position: new THREE.Vector3(zd.x, 0.28, zd.z),
+      radius: 5.5,
+      ringMesh,
+      cooldown: 0,
+    });
+  }
+
   // Moving Urban Traffic Vehicles + Police Cruisers (all drivable!) + 1 parked Hero Sports Car right next to Spawn Plaza
   const carColors = [0xef4444, 0x0f172a, 0xf59e0b, 0x10b981, 0x0f172a, 0x3b82f6, 0xa855f7];
   const chassisGeo = new THREE.BoxGeometry(2.1, 0.72, 4.4);
@@ -751,22 +996,35 @@ export function buildCityWorld(
     parked?: boolean;
     style?: VehicleStyle;
   }> = [
-    { axis: 'z', offset: 5.2, dir: 1, start: 14, parked: true, style: 'supercar' },
-    { axis: 'z', offset: -6.8, dir: 1, start: 13, parked: true, style: 'bike' },
+    { axis: 'z', offset: 5.8, dir: 1, start: 13.5, parked: true, style: 'supercar' },
+    { axis: 'z', offset: -5.8, dir: 1, start: 12.0, parked: true, style: 'bike' },
+    { axis: 'x', offset: 14.5, dir: 1, start: 16.0, parked: true, style: 'muscle' },
+    { axis: 'x', offset: -16.0, dir: 1, start: -12.0, parked: true, style: 'police' },
+    { axis: 'z', offset: 74.0, dir: 1, start: -32.0, parked: true, style: 'heavy' },
+    { axis: 'z', offset: -14.0, dir: -1, start: 32.0, parked: true, style: 'heavy' },
     { axis: 'z', offset: -64 + 4.8, dir: 1, start: -180, style: 'police' },
-    { axis: 'z', offset: -64 - 4.8, dir: -1, start: 165, style: 'sedan' },
-    { axis: 'z', offset: 64 + 4.8, dir: 1, start: -70, style: 'supercar' },
+    { axis: 'z', offset: -64 - 4.8, dir: -1, start: 165, style: 'supercar' },
+    { axis: 'z', offset: 64 + 4.8, dir: 1, start: -70, style: 'sedan' },
     { axis: 'z', offset: 64 - 4.8, dir: -1, start: 185, style: 'police' },
-    { axis: 'x', offset: -64 + 4.8, dir: 1, start: -140, style: 'sedan' },
+    { axis: 'x', offset: -64 + 4.8, dir: 1, start: -140, style: 'muscle' },
     { axis: 'x', offset: -64 - 4.8, dir: -1, start: 130, style: 'bike' },
     { axis: 'x', offset: 64 + 4.8, dir: 1, start: -40, style: 'police' },
     { axis: 'x', offset: 64 - 4.8, dir: -1, start: 110, style: 'sedan' },
     { axis: 'z', offset: 128 - 4.8, dir: -1, start: 80, style: 'supercar' },
     { axis: 'z', offset: -128 + 4.8, dir: 1, start: -100, style: 'police' },
-    { axis: 'x', offset: -128 + 4.8, dir: 1, start: -70, style: 'sedan' },
+    { axis: 'x', offset: -128 + 4.8, dir: 1, start: -70, style: 'muscle' },
     { axis: 'x', offset: 128 - 4.8, dir: -1, start: 90, style: 'bike' },
-    { axis: 'z', offset: 192 - 4.8, dir: -1, start: 120, style: 'supercar' },
+    { axis: 'z', offset: 192 - 4.8, dir: -1, start: 120, style: 'heavy' },
     { axis: 'x', offset: -192 + 4.8, dir: 1, start: -120, style: 'police' },
+    // Interstate I-95 Ring Freeway, Central Bay Bridge, Coastal Highway & Airport Ramp vehicles
+    { axis: 'z', offset: -448 + 5.0, dir: 1, start: -240, style: 'supercar' },
+    { axis: 'z', offset: -448 - 5.0, dir: -1, start: 220, style: 'muscle' },
+    { axis: 'x', offset: -448 + 5.0, dir: 1, start: -360, style: 'police' },
+    { axis: 'x', offset: 0 + 5.0, dir: 1, start: 310, style: 'supercar' },
+    { axis: 'z', offset: 448 + 5.0, dir: 1, start: -180, style: 'heavy' },
+    { axis: 'x', offset: 352 + 5.0, dir: 1, start: -220, style: 'sedan' },
+    { axis: 'x', offset: 445, dir: 1, start: -100, parked: true, style: 'supercar' },
+    { axis: 'z', offset: 438, dir: 1, start: 290, parked: true, style: 'heavy' },
   ];
 
   const spoilerGeo = new THREE.BoxGeometry(2.15, 0.14, 0.45);
@@ -785,14 +1043,18 @@ export function buildCityWorld(
         ? idx === 0
           ? 0xef4444
           : 0xf59e0b
-        : style === 'bike'
-          ? 0x06b6d4
-          : isPolice
-            ? 0x0f172a
-            : carColors[idx % carColors.length];
+        : style === 'muscle'
+          ? 0xf97316
+          : style === 'bike'
+            ? 0x06b6d4
+            : style === 'heavy'
+              ? 0xe11d48
+              : isPolice
+                ? 0x0f172a
+                : carColors[idx % carColors.length];
     const paintMat = new THREE.MeshStandardMaterial({
       color: paintHex,
-      roughness: style === 'supercar' || style === 'bike' ? 0.18 : 0.28,
+      roughness: style === 'supercar' || style === 'bike' || style === 'muscle' ? 0.18 : 0.28,
       metalness: 0.78,
     });
     disposables.push(paintMat);
@@ -811,19 +1073,16 @@ export function buildCityWorld(
       placeholderBike.add(frame, shield, wF, wR);
       carGroup.add(placeholderBike);
 
+      // Normalized 1:1 meters GLB (minY=0, front +Z)
       trackAssetLoad(
-        'VEHICLES // LOADING SPORTS CARS & SUPERBIKES',
+        'VEHICLES // LOADING GTA SUPERBIKES',
         cloneStaticGlb(GLB_MODELS.cars.bike, !isSoftwareGl, false)
           .then((glbBike) => {
             if (cancelled) return;
-            glbBike.position.set(0, 0.68, 0);
-            glbBike.scale.set(1.12, 1.18, 1.24);
             carGroup.remove(placeholderBike);
             carGroup.add(glbBike);
           })
-          .catch(() => {
-            // Keep procedural bike if offline
-          })
+          .catch(() => {})
       );
     } else {
       const placeholderCar = new THREE.Group();
@@ -838,7 +1097,7 @@ export function buildCityWorld(
       if (style === 'supercar') cabin.scale.set(0.95, 0.78, 0.92);
       placeholderCar.add(cabin);
 
-      if (style === 'supercar') {
+      if (style === 'supercar' || style === 'muscle') {
         const spoiler = new THREE.Mesh(spoilerGeo, wheelMat);
         spoiler.position.set(0, 1.08, -2.12);
         placeholderCar.add(spoiler);
@@ -865,36 +1124,33 @@ export function buildCityWorld(
       }
       carGroup.add(placeholderCar);
 
-      // Swap placeholder car with CC0 GTA .glb vehicle once loaded
+      const heavyModels = [
+        GLB_MODELS.cars.firetruck,
+        GLB_MODELS.cars.ambulance,
+        GLB_MODELS.cars.bus,
+      ];
       const carGlbUrl =
         style === 'supercar'
           ? GLB_MODELS.cars.supercar
-          : isPolice
-            ? GLB_MODELS.cars.police
-            : idx % 2 === 1
-              ? GLB_MODELS.cars.taxi
-              : GLB_MODELS.cars.sedan;
-      const carScale: [number, number, number] =
-        style === 'supercar'
-          ? [1.75, 1.4, 1.62]
-          : isPolice
-            ? [1.42, 1.35, 1.48]
-            : idx % 2 === 1
-              ? [1.42, 1.32, 1.54]
-              : [1.42, 1.35, 1.62];
-
+          : style === 'muscle'
+            ? GLB_MODELS.cars.muscle
+            : style === 'heavy'
+              ? heavyModels[idx % heavyModels.length]
+              : isPolice
+                ? GLB_MODELS.cars.police
+                : idx % 2 === 1
+                  ? GLB_MODELS.cars.taxi
+                  : GLB_MODELS.cars.sedan;
+      // All realistic mid-poly PBR vehicles (including ambulance, firetruck, bus) are normalized 1:1 meters
       trackAssetLoad(
-        'VEHICLES // LOADING SPORTS CARS & POLICE',
+        'VEHICLES // LOADING GTA FLEET & EMERGENCY UNITS',
         cloneStaticGlb(carGlbUrl, !isSoftwareGl, false)
           .then((glbCar) => {
             if (cancelled) return;
-            glbCar.scale.set(carScale[0], carScale[1], carScale[2]);
             carGroup.remove(placeholderCar);
             carGroup.add(glbCar);
           })
-          .catch(() => {
-            // Keep procedural fallback car if offline
-          })
+          .catch(() => {})
       );
     }
 
@@ -926,19 +1182,23 @@ export function buildCityWorld(
       baseSpeed: lane.parked
         ? 0
         : style === 'supercar'
-          ? 20
-          : style === 'bike'
-            ? 18
-            : isPolice
-              ? 17
-              : 13 + (idx % 3) * 2.2,
+          ? 21
+          : style === 'muscle'
+            ? 19
+            : style === 'bike'
+              ? 18
+              : style === 'heavy'
+                ? 12
+                : isPolice
+                  ? 18
+                  : 13 + (idx % 3) * 2.2,
       stunTimer: 0,
       isPolice,
       style,
       playerDriven: false,
       yaw: initialYaw,
       forwardSpeed: 0,
-      health: 100,
+      health: style === 'heavy' ? 180 : 100,
     });
   });
 
@@ -971,7 +1231,9 @@ export function buildCityWorld(
     { x: 14, z: 54, hostile: false, axis: 'z', dir: 1 },
     { x: -14, z: -58, hostile: false, axis: 'z', dir: -1 },
     { x: 54, z: 18, hostile: false, axis: 'z', dir: 1 },
-    // 6 Hostile Syndicate Guards
+    // 8 Hostile SWAT / Syndicate Guards (including 2 guarding the Central Bank heist!)
+    { x: 24, z: -86, hostile: true, axis: 'x', dir: 1 },
+    { x: 40, z: -86, hostile: true, axis: 'x', dir: -1 },
     { x: 34, z: 26, hostile: true, axis: 'x', dir: 1 },
     { x: 40, z: 32, hostile: true, axis: 'z', dir: -1 },
     { x: -34, z: 30, hostile: true, axis: 'x', dir: -1 },
@@ -1003,16 +1265,22 @@ export function buildCityWorld(
       group.add(pip);
     }
 
-    const charUrl = sp.hostile ? GLB_MODELS.characters.guard : GLB_MODELS.characters.npc;
+    const charUrl = sp.hostile
+      ? GLB_MODELS.characters.guard
+      : i % 2 === 1
+        ? GLB_MODELS.characters.npcFemale
+        : GLB_MODELS.characters.npc;
     trackAssetLoad(
-      'CHARACTERS // LOADING RIGGED CITIZENS & GUARDS',
-      cloneSkinnedGlb(charUrl, 'walk', !isSoftwareGl)
+      'CHARACTERS // LOADING SWAT GUARDS & CITIZENS',
+      cloneSkinnedGlb(charUrl, 'Walk', !isSoftwareGl)
         .then(({ root: charRoot, mixer }) => {
           if (cancelled) {
             mixer.stopAllAction();
             return;
           }
-          charRoot.scale.setScalar(2.55);
+          // All NPCs & SWAT guards use realistic Soldier.glb PBR rigs (1.83m, faces -Z -> flip PI to +Z)
+          charRoot.scale.setScalar(sp.hostile ? 1.02 : i % 2 === 1 ? 0.96 : 1.0);
+          charRoot.rotation.y = Math.PI;
           group.remove(placeholderNpc);
           group.add(charRoot);
           mixers.push(mixer);
@@ -1095,6 +1363,8 @@ export function buildCityWorld(
     cores,
     npcs,
     pickups,
+    barrels,
+    serviceZones,
     mixers,
     disposables,
     cancelAsyncLoads,
@@ -1203,16 +1473,18 @@ function createHelicopter(
   group.add(tailRotor);
 
   trackAssetLoad(
-    'VEHICLES // LOADING HELICOPTERS & AIRCRAFT',
+    'VEHICLES // LOADING POLICE MAVERICK HELICOPTERS',
     cloneStaticGlb(GLB_MODELS.cars.helicopter, !isSoftwareGl, false)
       .then((glbHeli) => {
         if (isCancelled()) return;
-        glbHeli.position.set(0, 1.5, 0);
-        glbHeli.scale.set(3.4, 3.6, 4.4);
+        // Realistic mid-poly Police Helicopter (normalized 1:1 meters, minY=0, front -Z -> flip PI to +Z)
+        glbHeli.position.set(0, 0, 0);
+        glbHeli.rotation.y = Math.PI;
+        glbHeli.scale.setScalar(0.84);
         group.remove(placeholderHull);
         group.add(glbHeli);
-        mainRotor.position.set(0, 3.25, 0);
-        tailRotor.position.set(0.45, 2.55, -4.1);
+        mainRotor.position.set(0, 4.42, 0);
+        tailRotor.position.set(0.42, 2.35, -4.4);
       })
       .catch(() => {
         // Keep procedural helicopter fallback if offline

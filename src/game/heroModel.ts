@@ -1,9 +1,21 @@
 import * as THREE from 'three';
-import type { CharacterProfile, WeaponId } from './gameConfig';
+import type { CharacterId, CharacterProfile, WeaponId } from './gameConfig';
+import {
+  cloneSkinnedGlb,
+  cloneStaticGlb,
+  findAnimAction,
+  GLB_MODELS,
+  type LoadedAnimatedGlb,
+} from './glbLoader';
 import { createContactShadowTexture } from './textures';
+
+type HeroAnimKey = 'idle' | 'walk' | 'sprint' | 'jump';
 
 export interface HeroRig {
   root: THREE.Group;
+  fallbackGroup: THREE.Group;
+  glbHolder: THREE.Group;
+  weaponMount: THREE.Group;
   torso: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
@@ -19,12 +31,36 @@ export interface HeroRig {
     accentMat: THREE.MeshStandardMaterial;
     capeMat: THREE.MeshStandardMaterial;
   };
+  isSoftwareGl: boolean;
+  activeGlb: LoadedAnimatedGlb | null;
+  activeAnimKey: HeroAnimKey;
+  activeCharId: CharacterId | null;
+  activeWeaponId: WeaponId;
+  glbWeaponMeshes: Partial<Record<WeaponId, THREE.Object3D>>;
+  loadToken: number;
+  weaponToken: number;
   disposables: Array<{ dispose: () => void }>;
+}
+
+function characterGlbUrl(id: CharacterId): string {
+  switch (id) {
+    case 'kira':
+      return GLB_MODELS.characters.heroKira;
+    case 'brutus':
+      return GLB_MODELS.characters.heroBrutus;
+    case 'nova':
+      return GLB_MODELS.characters.heroNova;
+    default:
+      return GLB_MODELS.characters.hero;
+  }
 }
 
 export function createHeroRig(isSoftwareGl: boolean): HeroRig {
   const disposables: Array<{ dispose: () => void }> = [];
   const root = new THREE.Group();
+  const fallbackGroup = new THREE.Group();
+  const glbHolder = new THREE.Group();
+  root.add(fallbackGroup, glbHolder);
 
   const suitMat = new THREE.MeshStandardMaterial({
     color: 0x0f172a,
@@ -63,10 +99,11 @@ export function createHeroRig(isSoftwareGl: boolean): HeroRig {
   });
   disposables.push(suitMat, armorMat, goldTrimMat, accentMat, capeMat, gunMat);
 
+  // Fallback articulated hero visible only during the brief initial GLB load
   const pelvisGeo = new THREE.BoxGeometry(0.48, 0.22, 0.3);
   const pelvis = new THREE.Mesh(pelvisGeo, suitMat);
   pelvis.position.y = 0.88;
-  root.add(pelvis);
+  fallbackGroup.add(pelvis);
   disposables.push(pelvisGeo);
 
   const legGeo = new THREE.CapsuleGeometry(0.11, 0.52, 4, 8);
@@ -90,29 +127,17 @@ export function createHeroRig(isSoftwareGl: boolean): HeroRig {
   const rightBoot = new THREE.Mesh(bootGeo, armorMat);
   rightBoot.position.set(0, -0.71, 0.04);
   rightLeg.add(rightLegMesh, rightBoot);
-  root.add(leftLeg, rightLeg);
+  fallbackGroup.add(leftLeg, rightLeg);
 
   const torso = new THREE.Group();
   torso.position.y = 0.96;
-  root.add(torso);
+  fallbackGroup.add(torso);
 
   const chestGeo = new THREE.BoxGeometry(0.56, 0.62, 0.34);
   const chest = new THREE.Mesh(chestGeo, armorMat);
   chest.position.y = 0.32;
   chest.castShadow = !isSoftwareGl;
   torso.add(chest);
-
-  const reactorGeo = new THREE.OctahedronGeometry(0.1, 0);
-  const reactor = new THREE.Mesh(reactorGeo, accentMat);
-  reactor.position.set(0, 0.36, 0.18);
-  torso.add(reactor);
-
-  const pauldronGeo = new THREE.BoxGeometry(0.22, 0.18, 0.32);
-  const pLeft = new THREE.Mesh(pauldronGeo, goldTrimMat);
-  pLeft.position.set(-0.36, 0.56, 0);
-  const pRight = new THREE.Mesh(pauldronGeo, goldTrimMat);
-  pRight.position.set(0.36, 0.56, 0);
-  torso.add(pLeft, pRight);
 
   const headGeo = new THREE.SphereGeometry(0.2, 12, 10);
   const head = new THREE.Mesh(headGeo, armorMat);
@@ -123,12 +148,11 @@ export function createHeroRig(isSoftwareGl: boolean): HeroRig {
   visor.position.set(0, 0.84, 0.14);
   torso.add(head, visor);
 
-  disposables.push(chestGeo, reactorGeo, pauldronGeo, headGeo, visorGeo);
+  disposables.push(chestGeo, headGeo, visorGeo);
 
   const armGeo = new THREE.CapsuleGeometry(0.085, 0.46, 4, 8);
-  const gauntletGeo = new THREE.CylinderGeometry(0.11, 0.095, 0.24, 10);
   const gunGeo = new THREE.BoxGeometry(0.1, 0.14, 0.55);
-  disposables.push(armGeo, gauntletGeo, gunGeo);
+  disposables.push(armGeo, gunGeo);
 
   const leftArm = new THREE.Group();
   leftArm.position.set(-0.36, 0.54, 0);
@@ -140,15 +164,21 @@ export function createHeroRig(isSoftwareGl: boolean): HeroRig {
   rightArm.position.set(0.36, 0.54, 0);
   const rightArmMesh = new THREE.Mesh(armGeo, suitMat);
   rightArmMesh.position.y = -0.26;
-  const gauntlet = new THREE.Mesh(gauntletGeo, goldTrimMat);
-  gauntlet.position.y = -0.46;
+  rightArm.add(rightArmMesh);
+  torso.add(leftArm, rightArm);
+
+  // Grapple gauntlet origin & 3D GTA weapon mount live directly on hero root so they work with rigged GLB characters
   const gauntletTip = new THREE.Object3D();
-  gauntletTip.position.set(0, -0.58, 0.08);
+  gauntletTip.position.set(0.36, 1.32, 0.34);
+  root.add(gauntletTip);
+
+  const weaponMount = new THREE.Group();
+  weaponMount.position.set(0.32, 1.24, 0.44);
+  root.add(weaponMount);
 
   const weaponMesh = new THREE.Mesh(gunGeo, gunMat);
-  weaponMesh.position.set(0, -0.52, 0.24);
-  rightArm.add(rightArmMesh, gauntlet, gauntletTip, weaponMesh);
-  torso.add(leftArm, rightArm);
+  weaponMesh.position.set(0, 0, 0.12);
+  weaponMount.add(weaponMesh);
 
   const capeGeo = new THREE.PlaneGeometry(0.56, 1.05, 2, 4);
   capeGeo.translate(0, -0.52, 0);
@@ -171,6 +201,9 @@ export function createHeroRig(isSoftwareGl: boolean): HeroRig {
 
   return {
     root,
+    fallbackGroup,
+    glbHolder,
+    weaponMount,
     torso,
     leftArm,
     rightArm,
@@ -181,6 +214,14 @@ export function createHeroRig(isSoftwareGl: boolean): HeroRig {
     weaponMesh,
     contactShadow,
     materials: { suitMat, armorMat, accentMat, capeMat },
+    isSoftwareGl,
+    activeGlb: null,
+    activeAnimKey: 'idle',
+    activeCharId: null,
+    activeWeaponId: 'pistol',
+    glbWeaponMeshes: {},
+    loadToken: 0,
+    weaponToken: 0,
     disposables,
   };
 }
@@ -191,13 +232,55 @@ export function applyCharacterToRig(rig: HeroRig, profile: CharacterProfile) {
   rig.materials.accentMat.color.setHex(profile.accentColor);
   rig.materials.accentMat.emissive.setHex(profile.accentColor);
   rig.materials.capeMat.color.setHex(profile.capeColor);
+
+  if (rig.activeCharId === profile.id) return;
+  rig.activeCharId = profile.id;
+  const token = ++rig.loadToken;
+  const url = characterGlbUrl(profile.id);
+
+  void cloneSkinnedGlb(url, 'idle', !rig.isSoftwareGl)
+    .then((loaded) => {
+      if (rig.loadToken !== token) {
+        loaded.mixer.stopAllAction();
+        return;
+      }
+      if (rig.activeGlb) {
+        rig.activeGlb.mixer.stopAllAction();
+      }
+      rig.glbHolder.clear();
+      loaded.root.scale.setScalar(1.0);
+      rig.glbHolder.add(loaded.root);
+      rig.activeGlb = loaded;
+      rig.activeAnimKey = 'idle';
+      rig.fallbackGroup.visible = false;
+    })
+    .catch(() => {
+      // Keep procedural fallback if offline
+    });
 }
 
 export function syncHeroWeaponVisual(rig: HeroRig, weapon: WeaponId) {
+  rig.activeWeaponId = weapon;
   if (weapon === 'rope') {
+    rig.weaponMount.visible = false;
+    return;
+  }
+  rig.weaponMount.visible = true;
+
+  // Hide any previously attached GLB weapons
+  for (const key of Object.keys(rig.glbWeaponMeshes) as WeaponId[]) {
+    const obj = rig.glbWeaponMeshes[key];
+    if (obj) obj.visible = false;
+  }
+
+  const cached = rig.glbWeaponMeshes[weapon];
+  if (cached) {
+    cached.visible = true;
     rig.weaponMesh.visible = false;
     return;
   }
+
+  // Fallback scale while GLB gun loads
   rig.weaponMesh.visible = true;
   if (weapon === 'pistol') {
     rig.weaponMesh.scale.set(0.85, 0.9, 0.65);
@@ -208,6 +291,50 @@ export function syncHeroWeaponVisual(rig: HeroRig, weapon: WeaponId) {
   } else {
     rig.weaponMesh.scale.set(1.25, 1.25, 1.85);
   }
+
+  const urlMap: Record<Exclude<WeaponId, 'rope'>, { url: string; scale: number }> = {
+    pistol: { url: GLB_MODELS.weapons.pistol, scale: 0.16 },
+    smg: { url: GLB_MODELS.weapons.smg, scale: 0.15 },
+    shotgun: { url: GLB_MODELS.weapons.shotgun, scale: 0.16 },
+    railgun: { url: GLB_MODELS.weapons.railgun, scale: 0.44 },
+  };
+  const spec = urlMap[weapon];
+  const token = ++rig.weaponToken;
+
+  void cloneStaticGlb(spec.url, !rig.isSoftwareGl, false)
+    .then((gunObj) => {
+      // Long axis is +X; rotate -PI/2 around Y so muzzle points forward (+Z)
+      gunObj.rotation.y = -Math.PI / 2;
+      gunObj.scale.setScalar(spec.scale);
+      gunObj.visible = rig.activeWeaponId === weapon && rig.weaponToken === token;
+      rig.glbWeaponMeshes[weapon] = gunObj;
+      rig.weaponMount.add(gunObj);
+      if (gunObj.visible) {
+        rig.weaponMesh.visible = false;
+      }
+    })
+    .catch(() => {
+      // Keep fallback weapon mesh if offline
+    });
+}
+
+function switchHeroGlbAnim(rig: HeroRig, next: HeroAnimKey) {
+  if (!rig.activeGlb || rig.activeAnimKey === next) return;
+  const preferred: Record<HeroAnimKey, string[]> = {
+    idle: ['idle', 'Idle'],
+    walk: ['walk', 'Walk'],
+    sprint: ['run', 'Run', 'sprint'],
+    jump: ['sneak_pose', 'jump', 'Jump', 'run'],
+  };
+  const nextAction = findAnimAction(rig.activeGlb.actions, preferred[next]);
+  const prevAction = findAnimAction(rig.activeGlb.actions, preferred[rig.activeAnimKey]);
+  if (nextAction && nextAction !== prevAction) {
+    nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+    if (prevAction) {
+      prevAction.crossFadeTo(nextAction, 0.16, false);
+    }
+  }
+  rig.activeAnimKey = next;
 }
 
 export function animateHeroRig(
@@ -221,6 +348,36 @@ export function animateHeroRig(
   aimingGun: boolean,
   dt: number
 ) {
+  // Drive rigged GTA GLB character animation mixer
+  if (rig.activeGlb) {
+    const desired: HeroAnimKey =
+      !grounded || swinging
+        ? 'jump'
+        : speed > 8.5
+          ? 'sprint'
+          : speed > 0.7
+            ? 'walk'
+            : 'idle';
+    switchHeroGlbAnim(rig, desired);
+    rig.activeGlb.mixer.update(dt);
+
+    // Subtle dynamic lean & raised weapon stance while aiming/firing
+    const targetPitch = aimingGun ? 0 : swinging ? 0.18 : Math.min(0.14, speed * 0.008);
+    rig.glbHolder.rotation.x = THREE.MathUtils.lerp(rig.glbHolder.rotation.x, targetPitch, 1 - Math.exp(-10 * dt));
+    rig.weaponMount.position.set(
+      0.32,
+      aimingGun ? 1.36 : 1.18 + Math.sin(time * 5.0) * (speed > 0.8 ? 0.04 : 0.01),
+      aimingGun ? 0.56 : 0.42
+    );
+    rig.weaponMount.rotation.x = THREE.MathUtils.lerp(
+      rig.weaponMount.rotation.x,
+      aimingGun ? 0.0 : 0.18,
+      1 - Math.exp(-12 * dt)
+    );
+    return;
+  }
+
+  // Fallback animation while initial GLB streams
   const lerpAlpha = 1 - Math.exp(-14 * dt);
 
   if (swinging && ropeDirLocal) {

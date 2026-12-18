@@ -3,8 +3,8 @@ use bevy::prelude::*;
 
 use crate::audio::{SfxEvent, SfxQueue};
 use crate::city::{
-    CoreScore, DynamicProp, Helicopter, MAP_HALF_EXTENT, MainRotor, NpcCitizen, TailRotor, Tank,
-    TankTurret, TrafficCar, VehicleStyle,
+    CoreScore, DynamicProp, ExplosiveBarrel, Helicopter, MAP_HALF_EXTENT, MainRotor, NpcCitizen,
+    TailRotor, Tank, TankTurret, TrafficCar, VehicleStyle,
 };
 use crate::explosions::{CameraShake, ExplosionKind, ExplosionQueue};
 use crate::game_state::{
@@ -299,10 +299,10 @@ pub(crate) fn detect_and_toggle_vehicles(
                 best_dist = d;
                 active_vehicle.nearby_entity = Some(ent);
                 active_vehicle.nearby_kind = Some(match car.style {
-                    VehicleStyle::Supercar => VehicleKind::Supercar,
+                    VehicleStyle::Supercar | VehicleStyle::Muscle => VehicleKind::Supercar,
                     VehicleStyle::Bike => VehicleKind::Bike,
                     VehicleStyle::Police => VehicleKind::Police,
-                    VehicleStyle::Sedan => {
+                    VehicleStyle::Sedan | VehicleStyle::Heavy => {
                         if car.is_police {
                             VehicleKind::Police
                         } else {
@@ -1014,6 +1014,15 @@ pub(crate) fn fire_hero_weapon(
             Without<TrafficCar>,
         ),
     >,
+    mut barrels_q: Query<
+        (Entity, &mut ExplosiveBarrel, &Transform),
+        (
+            Without<Hero>,
+            Without<NpcCitizen>,
+            Without<TrafficCar>,
+            Without<DynamicProp>,
+        ),
+    >,
 ) {
     let dt = time.delta_secs();
     weapons.fire_cooldown = (weapons.fire_cooldown - dt).max(0.0);
@@ -1184,6 +1193,36 @@ pub(crate) fn fire_hero_weapon(
                 vel.0 += aim_vec * (impulse * 1.4) + Vec3::Y * (impulse * 0.35);
                 if active == WeaponKind::Railgun {
                     explosions.push(end_pt, 0.75, ExplosionKind::Plasma);
+                }
+            } else if let Ok((_, mut barrel, b_tf)) = barrels_q.get_mut(hit.entity) {
+                if !barrel.exploded {
+                    any_hit = true;
+                    barrel.exploded = true;
+                    barrel.respawn_timer = 18.0;
+                    let b_pos = b_tf.translation + Vec3::Y * 0.7;
+                    explosions.push(b_pos, 1.55, ExplosionKind::Fire);
+                    sfx.push(SfxEvent::Explosion);
+                    vitals.add_wanted_heat(14.0);
+                    for (_, mut car, c_pos, mut c_vel) in &mut cars_q {
+                        let off = c_pos.0 - b_pos;
+                        let d = off.length();
+                        if d < 18.0 {
+                            let fall = (1.0 - d / 18.0).max(0.25);
+                            let dir_xz = Vec3::new(off.x, 0.0, off.z).normalize_or(Vec3::X);
+                            c_vel.0 += dir_xz * (22.0 * fall) + Vec3::Y * (13.0 * fall);
+                            car.stun_timer = car.stun_timer.max(3.2);
+                        }
+                    }
+                    for (_, mut npc, n_tf) in &mut npcs_q {
+                        if npc.respawn_timer <= 0.0 && n_tf.translation.distance(b_pos) < 15.0 {
+                            npc.health = 0.0;
+                            npc.respawn_timer = 14.0;
+                            vitals.kills += 1;
+                            if npc.hostile {
+                                vitals.cash += 150;
+                            }
+                        }
+                    }
                 }
             } else if active == WeaponKind::Railgun {
                 explosions.push(end_pt, 0.8, ExplosionKind::Plasma);

@@ -4,8 +4,10 @@ import {
   type BuildingCollider,
   type DynamicPropBody,
   type EnergyCore,
+  type ExplosiveBarrel,
   type HelicopterVehicle,
   type NpcCitizen,
+  type ServiceZone,
   type SupplyPickup,
   type TankVehicle,
   type TrafficCar,
@@ -393,11 +395,15 @@ function findNearestVehicle(
       const label =
         st === 'supercar'
           ? 'Supercar'
-          : st === 'bike'
-            ? 'Street Bike'
-            : st === 'police'
-              ? 'Police Car'
-              : 'Sedan';
+          : st === 'muscle'
+            ? 'Muscle Car'
+            : st === 'bike'
+              ? 'Street Bike'
+              : st === 'heavy'
+                ? 'Heavy Utility'
+                : st === 'police'
+                  ? 'Police Car'
+                  : 'Sedan';
       best = {
         type: 'car',
         index: i,
@@ -451,6 +457,8 @@ export function stepSimulation(
   cores: EnergyCore[],
   npcs: NpcCitizen[],
   pickups: SupplyPickup[],
+  barrels: ExplosiveBarrel[],
+  serviceZones: ServiceZone[],
   drivingMode: DrivingMode,
   dt: number
 ) {
@@ -659,21 +667,35 @@ export function stepSimulation(
       const baseSpd =
         car.style === 'supercar'
           ? 38
-          : car.style === 'bike'
+          : car.style === 'muscle'
             ? 35
-            : car.style === 'police'
-              ? 33
-              : 29;
+            : car.style === 'bike'
+              ? 35
+              : car.style === 'heavy'
+                ? 24
+                : car.style === 'police'
+                  ? 33
+                  : 29;
       const turboSpd =
         car.style === 'supercar'
           ? 56
-          : car.style === 'bike'
-            ? 50
-            : car.style === 'police'
-              ? 47
-              : 43;
+          : car.style === 'muscle'
+            ? 52
+            : car.style === 'bike'
+              ? 50
+              : car.style === 'heavy'
+                ? 34
+                : car.style === 'police'
+                  ? 47
+                  : 43;
       const turnRate =
-        car.style === 'bike' ? 2.95 : car.style === 'supercar' ? 2.45 : 2.25;
+        car.style === 'bike'
+          ? 2.95
+          : car.style === 'supercar'
+            ? 2.45
+            : car.style === 'heavy'
+              ? 1.75
+              : 2.25;
 
       const maxSpd = (input.reelHeld ? turboSpd : baseSpd) * charProfile.vehicleMult;
       const accel = throttleInput * (input.reelHeld ? 48.0 : 32.0);
@@ -759,7 +781,7 @@ export function stepSimulation(
 
       if (input.slamQueued) {
         input.slamQueued = false;
-        triggerShockwave(state, car.position, props, cars, state.activeVehicle.index);
+        triggerShockwave(state, car.position, props, cars, barrels, npcs, state.activeVehicle.index);
       }
 
       state.position.copy(car.position);
@@ -986,6 +1008,26 @@ export function stepSimulation(
           let hitNpcIdx = -1;
           let hitCarIdx = -1;
           let hitPropIdx = -1;
+          let hitBarrelIdx = -1;
+
+          // Check Explosive Barrels
+          for (let bi = 0; bi < barrels.length; bi++) {
+            const br = barrels[bi];
+            if (br.respawnTimer > 0) continue;
+            const cx = br.position.x - muzzle.x;
+            const cy = br.position.y + 0.6 - muzzle.y;
+            const cz = br.position.z - muzzle.z;
+            const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
+            if (proj > 0.5 && proj < bestDist) {
+              const px = cx - rayDir.x * proj;
+              const py = cy - rayDir.y * proj;
+              const pz = cz - rayDir.z * proj;
+              if (px * px + py * py + pz * pz <= 0.95 * 0.95) {
+                bestDist = proj;
+                hitBarrelIdx = bi;
+              }
+            }
+          }
 
           // Check NPCs
           for (let ni = 0; ni < npcs.length; ni++) {
@@ -1002,6 +1044,7 @@ export function stepSimulation(
               const hitR = state.aimActive ? 0.92 : 1.12;
               if (px * px + py * py + pz * pz <= hitR * hitR) {
                 bestDist = proj;
+                hitBarrelIdx = -1;
                 hitNpcIdx = ni;
               }
             }
@@ -1020,6 +1063,7 @@ export function stepSimulation(
               const pz = cz - rayDir.z * proj;
               if (px * px + py * py + pz * pz <= 2.3 * 2.3) {
                 bestDist = proj;
+                hitBarrelIdx = -1;
                 hitNpcIdx = -1;
                 hitCarIdx = ci;
               }
@@ -1039,6 +1083,7 @@ export function stepSimulation(
               const pz = cz - rayDir.z * proj;
               if (px * px + py * py + pz * pz <= 1.25 * 1.25) {
                 bestDist = proj;
+                hitBarrelIdx = -1;
                 hitNpcIdx = -1;
                 hitCarIdx = -1;
                 hitPropIdx = pi;
@@ -1055,7 +1100,14 @@ export function stepSimulation(
             timer: state.activeWeapon === 'railgun' ? 0.22 : 0.085,
           });
 
-          if (hitNpcIdx >= 0) {
+          if (hitBarrelIdx >= 0) {
+            const br = barrels[hitBarrelIdx];
+            hitSomething = true;
+            br.health -= spec.damage;
+            if (br.health <= 0 && br.respawnTimer <= 0) {
+              detonateBarrel(state, br, props, cars, barrels, npcs);
+            }
+          } else if (hitNpcIdx >= 0) {
             const npc = npcs[hitNpcIdx];
             hitSomething = true;
             npc.health -= spec.damage;
@@ -1089,9 +1141,9 @@ export function stepSimulation(
               state.explosions.push({ pos: endPt.clone(), scale: 0.95, kind: 'plasma' });
             }
             if (c.health <= 0) {
-              c.health = 100;
+              c.health = c.style === 'heavy' ? 180 : 100;
               state.explosions.push({ pos: c.position.clone(), scale: 1.45, kind: 'fire' });
-              triggerShockwave(state, c.position, props, cars, -1, 'fire');
+              triggerShockwave(state, c.position, props, cars, barrels, npcs, -1, 'fire');
               addWantedHeat(state, 18);
               state.cash += 120;
             }
@@ -1168,7 +1220,7 @@ export function stepSimulation(
     if (input.slamQueued) {
       input.slamQueued = false;
       if (state.grounded) {
-        triggerShockwave(state, state.position, props, cars, -1);
+        triggerShockwave(state, state.position, props, cars, barrels, npcs, -1);
       } else {
         state.ropeActive = false;
         state.velocity.y = Math.min(state.velocity.y, -26.0);
@@ -1299,7 +1351,7 @@ export function stepSimulation(
         state.grounded = true;
         if (state.slamPendingImpact) {
           state.slamPendingImpact = false;
-          triggerShockwave(state, state.position, props, cars, -1);
+          triggerShockwave(state, state.position, props, cars, barrels, npcs, -1);
         }
       }
 
@@ -1323,7 +1375,7 @@ export function stepSimulation(
             state.groundY = b.maxY;
             if (state.slamPendingImpact) {
               state.slamPendingImpact = false;
-              triggerShockwave(state, state.position, props, cars, -1);
+              triggerShockwave(state, state.position, props, cars, barrels, npcs, -1);
             }
             continue;
           }
@@ -1474,7 +1526,7 @@ export function stepSimulation(
     }
 
     if (exploded) {
-      triggerShockwave(state, shell.position, props, cars, -1, 'fire');
+      triggerShockwave(state, shell.position, props, cars, barrels, npcs, -1, 'fire');
       state.shells.splice(i, 1);
     }
   }
@@ -1548,7 +1600,7 @@ export function stepSimulation(
     const carDz = car.position.z - prevCarZ;
 
     if (!state.activeVehicle) {
-      resolveHeroCarCollision(state, car, carDx, carDz, dt, horizSpeedSq, props, cars);
+      resolveHeroCarCollision(state, car, carDx, carDz, dt, horizSpeedSq, props, cars, barrels, npcs);
     } else if (state.activeVehicle.type === 'tank' || state.activeVehicle.type === 'car') {
       // Player-driven car/tank rams traffic cars!
       const dx = car.position.x - state.position.x;
@@ -1748,6 +1800,80 @@ export function stepSimulation(
     }
   }
 
+  // Respawn detonated Explosive Barrels after 18s
+  for (let i = 0; i < barrels.length; i++) {
+    const br = barrels[i];
+    if (br.respawnTimer > 0) {
+      br.respawnTimer = Math.max(0, br.respawnTimer - dt);
+      if (br.respawnTimer <= 0) {
+        br.health = 20;
+        br.group.visible = true;
+      }
+    }
+  }
+
+  // Interactive GTA Service Zones (Pay 'n' Spray & Ammu-Nation)
+  for (let i = 0; i < serviceZones.length; i++) {
+    const z = serviceZones[i];
+    z.ringMesh.rotation.z += dt * 1.1;
+    if (z.cooldown > 0) {
+      z.cooldown = Math.max(0, z.cooldown - dt);
+      continue;
+    }
+    const dx = state.position.x - z.position.x;
+    const dz = state.position.z - z.position.z;
+    if (dx * dx + dz * dz < z.radius * z.radius && state.position.y < 6.0) {
+      if (z.kind === 'pay_n_spray') {
+        const needsService =
+          state.wantedStars > 0 ||
+          state.wantedHeat > 0 ||
+          state.health < state.maxHealth - 1 ||
+          (state.activeVehicle?.type === 'car' && cars[state.activeVehicle.index].health < 99);
+        if (needsService) {
+          const cost = state.cash >= 250 ? 250 : 0;
+          state.cash -= cost;
+          state.wantedHeat = 0;
+          state.wantedStars = 0;
+          state.health = state.maxHealth;
+          if (state.activeVehicle?.type === 'car') {
+            const c = cars[state.activeVehicle.index];
+            c.health = c.style === 'heavy' ? 180 : 100;
+          }
+          z.cooldown = 4.5;
+          state.justPickedCore = true;
+          state.bannerText =
+            cost > 0
+              ? "PAY 'N' SPRAY: HEAT CLEARED & REPAIRED (-$250)"
+              : "PAY 'N' SPRAY: FREE EMERGENCY RESPRAY!";
+          state.bannerTimer = 3.0;
+        }
+      } else if (z.kind === 'ammu_nation') {
+        const needsRefill =
+          state.armor < state.maxArmor - 1 ||
+          state.ammo.pistol < WEAPONS.pistol.magSize ||
+          state.ammo.smg < WEAPONS.smg.magSize ||
+          state.ammo.shotgun < WEAPONS.shotgun.magSize ||
+          state.ammo.railgun < WEAPONS.railgun.magSize;
+        if (needsRefill) {
+          const cost = state.cash >= 200 ? 200 : 0;
+          state.cash -= cost;
+          state.armor = state.maxArmor;
+          state.ammo.pistol = WEAPONS.pistol.magSize;
+          state.ammo.smg = WEAPONS.smg.magSize;
+          state.ammo.shotgun = WEAPONS.shotgun.magSize;
+          state.ammo.railgun = WEAPONS.railgun.magSize;
+          z.cooldown = 4.5;
+          state.justReloaded = true;
+          state.bannerText =
+            cost > 0
+              ? 'AMMU-NATION: FULL ARSENAL & ARMOR (-$200)'
+              : 'AMMU-NATION: TACTICAL RESUPPLY!';
+          state.bannerTimer = 3.0;
+        }
+      }
+    }
+  }
+
   // Storyline Mission Progression
   const story = getStorylineSpec(state.storylineId);
   const stage = story.stages[Math.min(2, state.missionStage)];
@@ -1757,18 +1883,18 @@ export function stepSimulation(
   );
   let completed = false;
   if (state.storylineId === 'shadow_protocol') {
-    if (state.missionStage === 0) completed = mDist < 9.5;
-    else if (state.missionStage === 1) completed = state.kills >= state.killsAtStageStart + 2;
+    if (state.missionStage === 0) completed = state.kills >= state.killsAtStageStart + 2;
+    else if (state.missionStage === 1) completed = mDist < 12.0;
     else completed = state.activeVehicle?.type === 'helicopter';
   } else if (state.storylineId === 'street_king') {
     if (state.missionStage === 0) completed = state.activeVehicle?.type === 'car';
-    else if (state.missionStage === 1) completed = mDist < 14.0;
+    else if (state.missionStage === 1) completed = mDist < 16.0;
     else completed = state.activeVehicle?.type === 'tank' || mDist < 10.0;
   } else {
     if (state.missionStage === 0) completed = state.kills >= state.killsAtStageStart + 1;
     else if (state.missionStage === 1)
       completed = state.coresCollected >= state.coresAtStageStart + 3;
-    else completed = mDist < 12.0;
+    else completed = mDist < 16.0;
   }
 
   if (completed) {
@@ -1849,7 +1975,9 @@ function resolveHeroCarCollision(
   dt: number,
   horizSpeedSq: number,
   props: DynamicPropBody[],
-  cars: TrafficCar[]
+  cars: TrafficCar[],
+  barrels: ExplosiveBarrel[],
+  npcs: NpcCitizen[]
 ) {
   const carYaw = car.stunTimer > 0 ? car.group.rotation.y : car.yaw;
   const cosY = Math.cos(carYaw);
@@ -1882,7 +2010,7 @@ function resolveHeroCarCollision(
     state.groundY = carTop;
     if (state.slamPendingImpact) {
       state.slamPendingImpact = false;
-      triggerShockwave(state, state.position, props, cars, -1);
+      triggerShockwave(state, state.position, props, cars, barrels, npcs, -1);
     }
     return;
   }
@@ -1917,7 +2045,7 @@ function resolveHeroCarCollision(
       car.stunTimer = 3.2;
       if (state.slamPendingImpact) {
         state.slamPendingImpact = false;
-        triggerShockwave(state, state.position, props, cars, -1);
+        triggerShockwave(state, state.position, props, cars, barrels, npcs, -1);
       }
     } else {
       const carVx = dt > 0 ? carDx / dt : 0;
@@ -1936,11 +2064,28 @@ function resolveHeroCarCollision(
   }
 }
 
+function detonateBarrel(
+  state: HeroPhysicsState,
+  barrel: ExplosiveBarrel,
+  props: DynamicPropBody[],
+  cars: TrafficCar[],
+  barrels: ExplosiveBarrel[],
+  npcs: NpcCitizen[]
+) {
+  barrel.respawnTimer = 18.0;
+  barrel.group.visible = false;
+  state.cash += 50;
+  addWantedHeat(state, 10);
+  triggerShockwave(state, barrel.position, props, cars, barrels, npcs, -1, 'fire');
+}
+
 function triggerShockwave(
   state: HeroPhysicsState,
   origin: THREE.Vector3,
   props: DynamicPropBody[],
   cars: TrafficCar[],
+  barrels: ExplosiveBarrel[],
+  npcs: NpcCitizen[],
   excludeCarIndex: number,
   explosionKind: 'fire' | 'plasma' | 'slam' = 'slam'
 ) {
@@ -1951,6 +2096,37 @@ function triggerShockwave(
     kind: explosionKind,
   });
   const radius = 21.0;
+
+  // Chain-detonate nearby explosive barrels
+  for (let i = 0; i < barrels.length; i++) {
+    const br = barrels[i];
+    if (br.respawnTimer > 0) continue;
+    if (br.position.distanceToSquared(origin) < 11.5 * 11.5) {
+      detonateBarrel(state, br, props, cars, barrels, npcs);
+    }
+  }
+
+  // Blast damage to nearby NPCs / SWAT guards
+  for (let i = 0; i < npcs.length; i++) {
+    const npc = npcs[i];
+    if (npc.respawnTimer > 0) continue;
+    const dSq = npc.position.distanceToSquared(origin);
+    if (dSq < 15 * 15) {
+      npc.health -= explosionKind === 'fire' ? 95 : 55;
+      npc.panicTimer = 6.0;
+      if (npc.health <= 0) {
+        npc.respawnTimer = 14.0;
+        npc.group.visible = false;
+        state.kills += 1;
+        if (npc.hostile) {
+          state.cash += 150;
+          addWantedHeat(state, 7);
+        } else {
+          addWantedHeat(state, 20);
+        }
+      }
+    }
+  }
 
   for (let i = 0; i < props.length; i++) {
     const p = props[i];

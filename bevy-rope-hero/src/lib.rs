@@ -121,7 +121,7 @@ mod tests {
 
     use crate::audio::SfxQueue;
     use crate::city::{
-        CoreScore, DynamicProp, Helicopter, NpcCitizen, TrafficCar, VehicleStyle,
+        CoreScore, DayNightCycle, DynamicProp, Helicopter, NpcCitizen, TrafficCar, VehicleStyle,
         update_energy_cores, update_traffic_cars,
     };
     use crate::explosions::{CameraShake, ExplosionQueue};
@@ -183,6 +183,7 @@ mod tests {
             .init_resource::<SlamWaveFlash>()
             .init_resource::<CannonFlash>()
             .init_resource::<CoreScore>()
+            .init_resource::<DayNightCycle>()
             .add_systems(
                 FixedUpdate,
                 (
@@ -595,9 +596,9 @@ mod tests {
     #[test]
     fn test_gun_firing_hits_hostile_and_advances_story_mission() {
         let mut app = build_headless_physics_app();
-        spawn_test_hero(&mut app, Vec3::new(0.0, 1.2, -33.5));
+        spawn_test_hero(&mut app, Vec3::new(32.0, 1.2, -95.0));
 
-        // Put a hostile guard directly ahead of the hero shoulder muzzle along -Z
+        // Put a hostile SWAT guard directly ahead of the hero shoulder muzzle along -Z
         let guard = app
             .world_mut()
             .spawn((
@@ -612,9 +613,9 @@ mod tests {
                     fire_cooldown: 5.0,
                     panic_timer: 0.0,
                     respawn_timer: 0.0,
-                    home: Vec3::new(0.35, 0.0, -42.0),
+                    home: Vec3::new(32.35, 0.0, -103.5),
                 },
-                Transform::from_xyz(0.35, 0.0, -42.0),
+                Transform::from_xyz(32.35, 0.0, -103.5),
             ))
             .id();
 
@@ -628,7 +629,7 @@ mod tests {
 
         step_ticks(&mut app, 4);
 
-        // Hero at (0, -33.5) should complete ShadowProtocol M1 (Relay Beacon at 0, -34)
+        // Hero at (32, -95) should complete ShadowProtocol M1 (Central City Bank at 32, -96)
         let mission = app.world().resource::<StoryMissionState>();
         assert_eq!(mission.storyline, StorylineId::ShadowProtocol);
         assert!(

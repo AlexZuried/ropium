@@ -140,6 +140,7 @@ export default function App() {
       tanks: [],
       cores: [],
       hostiles: [],
+      serviceZones: [],
     },
   });
 

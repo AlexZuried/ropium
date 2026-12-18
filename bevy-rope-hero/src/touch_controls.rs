@@ -1,6 +1,8 @@
 use avian3d::prelude::LinearVelocity;
+use bevy::asset::RenderAssetUsages;
 use bevy::input::mouse::MouseMotion;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::city::{CoreScore, MAP_HALF_EXTENT};
 use crate::game_state::{
@@ -208,7 +210,194 @@ pub fn classify_hud_touch(
     TouchZoneHit::Look
 }
 
-fn spawn_touch_hud(mut commands: Commands) {
+/// Generates a crisp 384x384 bird's-eye GTA cartographic atlas texture of San Verano & Bay County
+/// (Pacific Ocean, Golden Palm Beach, Del Verano Pier, Bay County Countryside, Mountain Contours,
+/// Verano River & Mirror Lake, Airport Runway 09L/27R, Port Verano Docks, I-95 Ring Freeway & Avenues).
+fn create_gta_atlas_image() -> Image {
+    let size = 384_u32;
+    let mut data = vec![0_u8; (size * size * 4) as usize];
+    let half = size as f32 * 0.5;
+    let inv_half = (MAP_HALF_EXTENT * (98.0 / 88.0)) / half;
+
+    let peaks: [(f32, f32, f32); 5] = [
+        (-260.0, -525.0, 128.0),
+        (-425.0, -535.0, 98.0),
+        (220.0, -545.0, 94.0),
+        (465.0, -515.0, 80.0),
+        (-135.0, -575.0, 70.0),
+    ];
+
+    for py in 0..size {
+        let wz = (py as f32 - half) * inv_half;
+        for px in 0..size {
+            let wx = (px as f32 - half) * inv_half;
+
+            // Default: deep Pacific Ocean bathymetry
+            let mut col: [u8; 3] = [18, 48, 78];
+
+            // Coastal shallows halo
+            let in_island = wx >= -555.0 && wx <= 618.0 && wz >= -610.0 && wz <= 565.0;
+            let in_shallows = wx >= -588.0 && wx <= 646.0 && wz >= -638.0 && wz <= 595.0;
+            if in_shallows && !in_island {
+                col = [26, 76, 108];
+            }
+
+            if in_island {
+                // Base urban/suburban tarmac & blocks
+                col = [58, 66, 76];
+
+                // Bay County Countryside & Foothills (North)
+                if wz < -345.0 {
+                    col = [68, 92, 60];
+                } else if wx < -455.0 && wz < 385.0 {
+                    // Golden Palm Beach sand
+                    col = [214, 192, 142];
+                } else if wx >= 374.0 && wz < 335.0 {
+                    // Eastside Industrial zone
+                    col = [74, 72, 70];
+                } else if wz >= 375.0 && wx < 220.0 {
+                    // San Verano International Airport tarmac
+                    col = [88, 94, 102];
+                } else if wx >= 385.0 && wz >= 335.0 {
+                    // Port Verano Container Docks
+                    col = [80, 84, 90];
+                } else if (wx + 96.0).abs() < 22.0 && (wz + 32.0).abs() < 22.0
+                    || (wx - 96.0).abs() < 22.0 && (wz + 96.0).abs() < 22.0
+                {
+                    // Downtown City Parks
+                    col = [62, 118, 68];
+                }
+
+                // Subtle downtown building block shading inside the 8x8 urban core
+                if wx.abs() < 268.0 && wz.abs() < 268.0 {
+                    let gx = ((wx + 320.0) % 64.0) - 32.0;
+                    let gz = ((wz + 320.0) % 64.0) - 32.0;
+                    if gx.abs() < 16.0 && gz.abs() < 16.0 {
+                        col = [
+                            col[0].saturating_add(16),
+                            col[1].saturating_add(18),
+                            col[2].saturating_add(20),
+                        ];
+                    }
+                }
+
+                // Mountain elevation contour rings
+                for &(mx, mz, mr) in &peaks {
+                    let d = ((wx - mx).powi(2) + (wz - mz).powi(2)).sqrt();
+                    if d < mr {
+                        let elev = 1.0 - d / mr;
+                        if elev > 0.72 {
+                            col = [184, 190, 196];
+                        } else if elev > 0.42 {
+                            col = [118, 112, 100];
+                        } else {
+                            col = [84, 104, 72];
+                        }
+                        // Crisp topographic contour ring lines
+                        if ((d % 22.0) < 2.2) && d > 12.0 {
+                            col = [
+                                col[0].saturating_sub(24),
+                                col[1].saturating_sub(24),
+                                col[2].saturating_sub(20),
+                            ];
+                        }
+                    }
+                }
+
+                // Mirror Lake (-55, -515)
+                let lx = (wx + 55.0) / 82.0;
+                let lz = (wz + 515.0) / 44.0;
+                if lx * lx + lz * lz <= 1.0 {
+                    col = [30, 96, 138];
+                }
+
+                // Verano River channel (X = 348, width 52m)
+                if (wx - 348.0).abs() <= 26.0 {
+                    col = [28, 92, 134];
+                }
+
+                // Airport Runway 09L/27R (Z = 488, X = -410..150)
+                if wx >= -410.0 && wx <= 150.0 && (wz - 488.0).abs() <= 17.0 {
+                    col = [34, 38, 44];
+                    if (wz - 488.0).abs() <= 2.2 && (((wx + 410.0) as i32 / 18) % 2 == 0) {
+                        col = [235, 240, 246];
+                    }
+                }
+            }
+
+            // Del Verano Pier jutting into Pacific
+            if wx >= -658.0 && wx <= -525.0 && (wz - 64.0).abs() <= 8.5 {
+                col = [156, 118, 76];
+            }
+
+            // Urban Avenue Grid (9x9 avenues at -256..256 step 64)
+            if wx.abs() <= 270.0 && wz.abs() <= 270.0 {
+                let near_x = ((wx + 320.0) % 64.0).min(64.0 - ((wx + 320.0) % 64.0));
+                let near_z = ((wz + 320.0) % 64.0).min(64.0 - ((wz + 320.0) % 64.0));
+                if near_x < 4.5 || near_z < 4.5 {
+                    col = [196, 204, 214];
+                }
+            }
+
+            // Interstate I-95 Ring Freeway, I-10 Liberty Blvd, US-1 Verano Pkwy & Connectors (Amber-Gold)
+            let on_i95_ns = ((wx + 448.0).abs() < 6.5 || (wx - 448.0).abs() < 6.5)
+                && wz >= -454.0
+                && wz <= 358.0;
+            let on_i95_ew = ((wz + 448.0).abs() < 6.5 || (wz - 352.0).abs() < 6.5)
+                && wx >= -454.0
+                && wx <= 454.0;
+            let on_main_arterial = (wx.abs() < 6.0 && wz >= -450.0 && wz <= 355.0)
+                || (wz.abs() < 6.0 && wx >= -450.0 && wx <= 454.0);
+            let on_bridge = (wx - 348.0).abs() <= 34.0
+                && ((wz + 448.0).abs() < 7.5
+                    || (wz + 192.0).abs() < 7.5
+                    || wz.abs() < 8.5
+                    || (wz - 192.0).abs() < 7.5
+                    || (wz - 352.0).abs() < 7.5);
+            let on_connector = ((wx + 192.0).abs() < 5.5 && wz >= 256.0 && wz <= 488.0)
+                || ((wx - 448.0).abs() < 5.5 && wz >= 352.0 && wz <= 540.0);
+
+            if on_i95_ns || on_i95_ew || on_main_arterial || on_connector {
+                // Dashed styling inside Kronos Mountain Tunnel
+                let in_tunnel =
+                    (wz + 448.0).abs() < 6.5 && wx >= -335.0 && wx <= -185.0;
+                if in_tunnel {
+                    if ((wx as i32).abs() / 12) % 2 == 0 {
+                        col = [235, 198, 108];
+                    } else {
+                        col = [86, 82, 74];
+                    }
+                } else {
+                    col = [238, 178, 54];
+                }
+            }
+            if on_bridge {
+                col = [250, 206, 88];
+            }
+
+            let idx = ((py * size + px) * 4) as usize;
+            data[idx] = col[0];
+            data[idx + 1] = col[1];
+            data[idx + 2] = col[2];
+            data[idx + 3] = 255;
+        }
+    }
+
+    Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let atlas_img = images.add(create_gta_atlas_image());
     // Red hit/damage flash vignette border
     commands.spawn((
         OverlayKind::DamageVignette,
@@ -370,59 +559,53 @@ fn spawn_touch_hud(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.05, 0.09, 0.17, 0.90)),
         ))
         .with_children(|radar| {
-            for &frac in &[0.25_f32, 0.5, 0.75] {
+            // Procedural 384x384 GTA San Verano & Bay County cartographic atlas backdrop
+            radar.spawn((
+                ImageNode::new(atlas_img.clone()),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Px(mini_size),
+                    height: Val::Px(mini_size),
+                    ..default()
+                },
+            ));
+
+            // Regional Helipads (Downtown, Airport, Port Verano)
+            for &(px, pz) in &[(32.0_f32, -32.0_f32), (-250.0, 412.0), (492.0, 455.0)] {
+                let hx = mini_half + (px / MAP_HALF_EXTENT) * mini_scale;
+                let hz = mini_half + (pz / MAP_HALF_EXTENT) * mini_scale;
                 radar.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(mini_size * frac),
-                        top: Val::Px(0.0),
-                        width: Val::Px(1.0),
-                        height: Val::Px(mini_size),
+                        left: Val::Px(hx - 3.0),
+                        top: Val::Px(hz - 3.0),
+                        width: Val::Px(6.0),
+                        height: Val::Px(6.0),
+                        border_radius: BorderRadius::MAX,
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.5, 0.65, 0.85, 0.22)),
-                ));
-                radar.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(0.0),
-                        top: Val::Px(mini_size * frac),
-                        width: Val::Px(mini_size),
-                        height: Val::Px(1.0),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.5, 0.65, 0.85, 0.22)),
+                    BackgroundColor(Color::srgb(0.10, 0.90, 0.56)),
                 ));
             }
 
-            let hx = mini_half + (32.0 / MAP_HALF_EXTENT) * mini_scale;
-            let hz = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
-            radar.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(hx - 4.0),
-                    top: Val::Px(hz - 4.0),
-                    width: Val::Px(8.0),
-                    height: Val::Px(8.0),
-                    border_radius: BorderRadius::MAX,
-                    ..default()
-                },
-                BackgroundColor(Color::srgb(0.10, 0.84, 0.52)),
-            ));
-
-            let tx = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
-            let tz = mini_half + (-32.0 / MAP_HALF_EXTENT) * mini_scale;
-            radar.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(tx - 4.0),
-                    top: Val::Px(tz - 4.0),
-                    width: Val::Px(8.0),
-                    height: Val::Px(8.0),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb(0.98, 0.62, 0.08)),
-            ));
+            // Regional Armor Tank Depots (Downtown, Eastside Industrial, Kronos Base)
+            for &(px, pz) in &[(-32.0_f32, -32.0_f32), (480.0, -224.0), (-160.0, -384.0)] {
+                let tx = mini_half + (px / MAP_HALF_EXTENT) * mini_scale;
+                let tz = mini_half + (pz / MAP_HALF_EXTENT) * mini_scale;
+                radar.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(tx - 3.0),
+                        top: Val::Px(tz - 3.0),
+                        width: Val::Px(6.0),
+                        height: Val::Px(6.0),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.98, 0.62, 0.08)),
+                ));
+            }
 
             // Live Mission gold beacon dot
             radar.spawn((
@@ -757,75 +940,54 @@ fn spawn_touch_hud(mut commands: Commands) {
                     BackgroundColor(Color::srgb(0.07, 0.11, 0.20)),
                 ))
                 .with_children(|map_box| {
-                    for &frac in &[0.167_f32, 0.333, 0.5, 0.667, 0.833] {
-                        map_box.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(box_size * frac),
-                                top: Val::Px(0.0),
-                                width: Val::Px(1.0),
-                                height: Val::Px(box_size),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.5, 0.65, 0.85, 0.22)),
-                        ));
-                        map_box.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(0.0),
-                                top: Val::Px(box_size * frac),
-                                width: Val::Px(box_size),
-                                height: Val::Px(1.0),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.5, 0.65, 0.85, 0.22)),
-                        ));
+                    // Procedural 384x384 GTA bird's-eye cartographic atlas
+                    map_box.spawn((
+                        ImageNode::new(atlas_img),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            width: Val::Px(box_size),
+                            height: Val::Px(box_size),
+                            ..default()
+                        },
+                    ));
+
+                    // Clean GTA Regional POI Badges (Helipads, Tank Depots, Police, Airport, Port, Kronos Tunnel)
+                    let poi_badges: [(&str, f32, f32, Color); 8] = [
+                        ("H", 32.0, -32.0, Color::srgb(0.08, 0.82, 0.52)),
+                        ("H", -250.0, 412.0, Color::srgb(0.08, 0.82, 0.52)),
+                        ("H", 492.0, 455.0, Color::srgb(0.08, 0.82, 0.52)),
+                        ("T", -32.0, -32.0, Color::srgb(0.96, 0.62, 0.08)),
+                        ("T", 480.0, -224.0, Color::srgb(0.96, 0.62, 0.08)),
+                        ("P", 32.0, 32.0, Color::srgb(0.24, 0.56, 0.96)),
+                        ("A", -130.0, 488.0, Color::srgb(0.22, 0.84, 0.94)),
+                        ("M", -260.0, -525.0, Color::srgb(0.76, 0.78, 0.84)),
+                    ];
+                    for &(tag, wx, wz, bg) in &poi_badges {
+                        let px = box_half + (wx / MAP_HALF_EXTENT) * box_scale;
+                        let pz = box_half + (wz / MAP_HALF_EXTENT) * box_scale;
+                        map_box
+                            .spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(px - 7.5),
+                                    top: Val::Px(pz - 7.5),
+                                    width: Val::Px(15.0),
+                                    height: Val::Px(15.0),
+                                    border_radius: BorderRadius::MAX,
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                BackgroundColor(bg),
+                            ))
+                            .with_child((
+                                Text::new(tag),
+                                TextFont::from_font_size(9.0),
+                                TextColor(Color::srgb(0.02, 0.05, 0.08)),
+                            ));
                     }
-
-                    let hx = box_half + (32.0 / MAP_HALF_EXTENT) * box_scale;
-                    let hz = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
-                    map_box
-                        .spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(hx - 10.0),
-                                top: Val::Px(hz - 10.0),
-                                width: Val::Px(20.0),
-                                height: Val::Px(20.0),
-                                border_radius: BorderRadius::MAX,
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.08, 0.78, 0.50)),
-                        ))
-                        .with_child((
-                            Text::new("H"),
-                            TextFont::from_font_size(11.0),
-                            TextColor(Color::srgb(0.02, 0.05, 0.08)),
-                        ));
-
-                    let tx = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
-                    let tz = box_half + (-32.0 / MAP_HALF_EXTENT) * box_scale;
-                    map_box
-                        .spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(tx - 10.0),
-                                top: Val::Px(tz - 10.0),
-                                width: Val::Px(20.0),
-                                height: Val::Px(20.0),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.95, 0.62, 0.08)),
-                        ))
-                        .with_child((
-                            Text::new("T"),
-                            TextFont::from_font_size(11.0),
-                            TextColor(Color::srgb(0.02, 0.05, 0.08)),
-                        ));
 
                     map_box.spawn((
                         MovingDotKind::FullMapHero,
@@ -838,13 +1000,13 @@ fn spawn_touch_hud(mut commands: Commands) {
                             border_radius: BorderRadius::MAX,
                             ..default()
                         },
-                        BackgroundColor(Color::srgb(0.22, 0.90, 1.0)),
+                        BackgroundColor(Color::srgb(0.22, 0.92, 1.0)),
                     ));
                 });
 
             panel.spawn((
-                Text::new("H = Helipad   T = Tank Yard"),
-                TextFont::from_font_size(10.0),
+                Text::new("H=Heli  T=Tank  P=Police  A=Airport  M=Kronos"),
+                TextFont::from_font_size(9.5),
                 TextColor(Color::srgb(0.68, 0.78, 0.90)),
                 Node {
                     margin: UiRect::top(Val::Px(6.0)),

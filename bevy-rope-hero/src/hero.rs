@@ -3,9 +3,14 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::cluster::ClusterConfig;
 use bevy::prelude::*;
 
+use crate::assets_loader::{
+    build_full_character_anim_graph, tracked_glb_scene_root, CharAnimState, GlbCharacterAnim,
+    TrackedGlbAssets, GLB_CHAR_HERO, GLB_CHAR_HERO_BRUTUS, GLB_CHAR_HERO_KIRA, GLB_CHAR_HERO_NOVA,
+    GLB_WEAPON_PISTOL, GLB_WEAPON_RAILGUN, GLB_WEAPON_SHOTGUN, GLB_WEAPON_SMG,
+};
 use crate::explosions::CameraShake;
 use crate::game_state::{
-    GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter, WeaponKind,
+    CharacterId, GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter, WeaponKind,
     WeaponLoadout,
 };
 use crate::physics::{ActiveVehicle, RopeState, VehicleKind};
@@ -20,37 +25,19 @@ pub struct Hero;
 #[derive(Component)]
 pub struct HeroVisualRoot;
 
+/// Marker on the spawned animated `.glb` character scene child under `HeroVisualRoot`.
+#[derive(Component)]
+pub struct HeroGlbCharacter;
+
+/// Marker on each 3D `.glb` weapon mounted at the hero's right hand.
+#[derive(Component)]
+pub(crate) struct HeroWeaponGlb(pub WeaponKind);
+
 #[derive(Component, Default)]
 pub struct HeroCamera {
     pub yaw: f32,
     pub pitch: f32,
     pub manual_look_timer: f32,
-}
-
-#[derive(Component)]
-pub(crate) struct HeroLimb {
-    kind: LimbKind,
-}
-
-#[derive(Component)]
-pub(crate) struct HeroWeaponVisual;
-
-#[derive(Resource)]
-pub(crate) struct HeroMaterials {
-    armor: Handle<StandardMaterial>,
-    suit: Handle<StandardMaterial>,
-    accent: Handle<StandardMaterial>,
-    cape: Handle<StandardMaterial>,
-}
-
-#[derive(Clone, Copy)]
-enum LimbKind {
-    LeftLeg,
-    RightLeg,
-    LeftArm,
-    RightArm,
-    Cape,
-    Torso,
 }
 
 pub struct HeroPlugin;
@@ -69,56 +56,53 @@ impl Plugin for HeroPlugin {
     }
 }
 
+fn glb_path_for_character(id: CharacterId) -> &'static str {
+    match id {
+        CharacterId::Vex => GLB_CHAR_HERO,
+        CharacterId::Kira => GLB_CHAR_HERO_KIRA,
+        CharacterId::Brutus => GLB_CHAR_HERO_BRUTUS,
+        CharacterId::Nova => GLB_CHAR_HERO_NOVA,
+    }
+}
+
+fn spawn_hero_glb_child(
+    parent: &mut ChildSpawnerCommands,
+    asset_server: &AssetServer,
+    tracker: &mut TrackedGlbAssets,
+    graphs: &mut Assets<AnimationGraph>,
+    char_id: CharacterId,
+) {
+    let char_path = glb_path_for_character(char_id);
+    // Realistic metallic armored humanoid (Xbot MIT): 2=idle, 6=walk, 3=run, 5=sneak_pose (1.81m tall)
+    let (graph_handle, idle_node, walk_node, run_node, jump_node) =
+        build_full_character_anim_graph(asset_server, graphs, char_path, 2, Some(6), Some(3), Some(5));
+
+    parent.spawn((
+        HeroGlbCharacter,
+        tracked_glb_scene_root(asset_server, tracker, char_path),
+        // Rotate child .glb by PI so character's +Z face aligns with Bevy -Z forward
+        Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::PI))
+            .with_scale(Vec3::ONE),
+        GlbCharacterAnim {
+            graph_handle,
+            idle_node,
+            walk_node,
+            run_node,
+            jump_node,
+            desired_state: CharAnimState::Idle,
+            active_state: CharAnimState::Idle,
+            player_entity: None,
+        },
+    ));
+}
+
 fn spawn_hero_and_camera(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    asset_server: Res<AssetServer>,
+    mut tracked: ResMut<TrackedGlbAssets>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
     selected: Res<SelectedCharacter>,
 ) {
-    let profile = selected.id.profile();
-    let unit_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    let head_mesh = meshes.add(Sphere::new(0.21));
-
-    let armor_mat = materials.add(StandardMaterial {
-        base_color: profile.armor_color,
-        metallic: 0.45,
-        perceptual_roughness: 0.35,
-        ..default()
-    });
-    let suit_mat = materials.add(StandardMaterial {
-        base_color: profile.suit_color,
-        perceptual_roughness: 0.78,
-        ..default()
-    });
-    let gold_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.98, 0.65, 0.08),
-        unlit: true,
-        ..default()
-    });
-    let visor_mat = materials.add(StandardMaterial {
-        base_color: profile.accent_color,
-        unlit: true,
-        ..default()
-    });
-    let cape_mat = materials.add(StandardMaterial {
-        base_color: profile.cape_color,
-        perceptual_roughness: 0.85,
-        ..default()
-    });
-    let gun_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.16, 0.19, 0.24),
-        metallic: 0.82,
-        perceptual_roughness: 0.25,
-        ..default()
-    });
-
-    commands.insert_resource(HeroMaterials {
-        armor: armor_mat.clone(),
-        suit: suit_mat.clone(),
-        accent: visor_mat.clone(),
-        cape: cape_mat.clone(),
-    });
-
     commands
         .spawn((
             Hero,
@@ -140,147 +124,48 @@ fn spawn_hero_and_camera(
                 Visibility::Inherited,
             ))
             .with_children(|parent| {
-                // Pelvis & Gold Belt
-                parent.spawn((
-                    Mesh3d(unit_cube.clone()),
-                    MeshMaterial3d(suit_mat.clone()),
-                    Transform::from_xyz(0.0, 0.86, 0.0).with_scale(Vec3::new(0.48, 0.22, 0.30)),
-                ));
-                parent.spawn((
-                    Mesh3d(unit_cube.clone()),
-                    MeshMaterial3d(gold_mat.clone()),
-                    Transform::from_xyz(0.0, 0.97, 0.0).with_scale(Vec3::new(0.51, 0.09, 0.32)),
-                ));
+                // Real animated GTA `.glb` character model
+                spawn_hero_glb_child(parent, &asset_server, &mut tracked, &mut graphs, selected.id);
 
-                // Articulated Legs + Armored Boots
-                for (is_left, x_off) in [(true, -0.15_f32), (false, 0.15_f32)] {
-                    parent
-                        .spawn((
-                            HeroLimb {
-                                kind: if is_left {
-                                    LimbKind::LeftLeg
-                                } else {
-                                    LimbKind::RightLeg
-                                },
-                            },
-                            Transform::from_xyz(x_off, 0.82, 0.0),
-                            Visibility::Inherited,
-                        ))
-                        .with_children(|leg| {
-                            leg.spawn((
-                                Mesh3d(unit_cube.clone()),
-                                MeshMaterial3d(suit_mat.clone()),
-                                Transform::from_xyz(0.0, -0.32, 0.0)
-                                    .with_scale(Vec3::new(0.20, 0.62, 0.22)),
-                            ));
-                            leg.spawn((
-                                Mesh3d(unit_cube.clone()),
-                                MeshMaterial3d(armor_mat.clone()),
-                                Transform::from_xyz(0.0, -0.70, -0.04)
-                                    .with_scale(Vec3::new(0.22, 0.24, 0.32)),
-                            ));
-                        });
+                // Real 3D `.glb` GTA Weapons mounted at the hero's right-hand holster/aim position
+                // Weapons are oriented along +X in source GLB; rotate +PI/2 around Y so barrel points -Z (forward)
+                let weapon_specs: [(WeaponKind, &str, Vec3, f32); 4] = [
+                    (
+                        WeaponKind::Pistol,
+                        GLB_WEAPON_PISTOL,
+                        Vec3::new(0.38, 1.12, -0.34),
+                        0.15,
+                    ),
+                    (
+                        WeaponKind::Smg,
+                        GLB_WEAPON_SMG,
+                        Vec3::new(0.38, 1.12, -0.44),
+                        0.14,
+                    ),
+                    (
+                        WeaponKind::Shotgun,
+                        GLB_WEAPON_SHOTGUN,
+                        Vec3::new(0.38, 1.12, -0.50),
+                        0.15,
+                    ),
+                    (
+                        WeaponKind::Railgun,
+                        GLB_WEAPON_RAILGUN,
+                        Vec3::new(0.40, 1.14, -0.52),
+                        0.42,
+                    ),
+                ];
+
+                for (kind, path, pos, scale) in weapon_specs {
+                    parent.spawn((
+                        HeroWeaponGlb(kind),
+                        tracked_glb_scene_root(&asset_server, &mut tracked, path),
+                        Transform::from_translation(pos)
+                            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+                            .with_scale(Vec3::splat(scale)),
+                        Visibility::Hidden,
+                    ));
                 }
-
-                // Articulated Upper Body
-                parent
-                    .spawn((
-                        HeroLimb {
-                            kind: LimbKind::Torso,
-                        },
-                        Transform::from_xyz(0.0, 1.0, 0.0),
-                        Visibility::Inherited,
-                    ))
-                    .with_children(|torso| {
-                        torso.spawn((
-                            Mesh3d(unit_cube.clone()),
-                            MeshMaterial3d(armor_mat.clone()),
-                            Transform::from_xyz(0.0, 0.32, 0.0)
-                                .with_scale(Vec3::new(0.58, 0.64, 0.35)),
-                        ));
-                        torso.spawn((
-                            Mesh3d(unit_cube.clone()),
-                            MeshMaterial3d(visor_mat.clone()),
-                            Transform::from_xyz(0.0, 0.36, -0.18)
-                                .with_scale(Vec3::new(0.18, 0.18, 0.08)),
-                        ));
-                        for px in [-0.36_f32, 0.36_f32] {
-                            torso.spawn((
-                                Mesh3d(unit_cube.clone()),
-                                MeshMaterial3d(gold_mat.clone()),
-                                Transform::from_xyz(px, 0.56, 0.0)
-                                    .with_scale(Vec3::new(0.22, 0.18, 0.32)),
-                            ));
-                        }
-                        torso.spawn((
-                            Mesh3d(head_mesh.clone()),
-                            MeshMaterial3d(armor_mat.clone()),
-                            Transform::from_xyz(0.0, 0.82, 0.0),
-                        ));
-                        torso.spawn((
-                            Mesh3d(unit_cube.clone()),
-                            MeshMaterial3d(visor_mat.clone()),
-                            Transform::from_xyz(0.0, 0.84, -0.15)
-                                .with_scale(Vec3::new(0.30, 0.09, 0.16)),
-                        ));
-
-                        for (is_left, ax) in [(true, -0.38_f32), (false, 0.38_f32)] {
-                            torso
-                                .spawn((
-                                    HeroLimb {
-                                        kind: if is_left {
-                                            LimbKind::LeftArm
-                                        } else {
-                                            LimbKind::RightArm
-                                        },
-                                    },
-                                    Transform::from_xyz(ax, 0.54, 0.0),
-                                    Visibility::Inherited,
-                                ))
-                                .with_children(|arm| {
-                                    arm.spawn((
-                                        Mesh3d(unit_cube.clone()),
-                                        MeshMaterial3d(suit_mat.clone()),
-                                        Transform::from_xyz(0.0, -0.26, 0.0)
-                                            .with_scale(Vec3::new(0.17, 0.54, 0.17)),
-                                    ));
-                                    if !is_left {
-                                        arm.spawn((
-                                            Mesh3d(unit_cube.clone()),
-                                            MeshMaterial3d(gold_mat.clone()),
-                                            Transform::from_xyz(0.0, -0.46, -0.04)
-                                                .with_scale(Vec3::new(0.22, 0.22, 0.22)),
-                                        ));
-                                        // 3D Held Weapon Barrel on Right Hand
-                                        arm.spawn((
-                                            HeroWeaponVisual,
-                                            Mesh3d(unit_cube.clone()),
-                                            MeshMaterial3d(gun_mat.clone()),
-                                            Transform::from_xyz(0.0, -0.54, -0.24)
-                                                .with_scale(Vec3::new(0.09, 0.14, 0.42)),
-                                            Visibility::Inherited,
-                                        ));
-                                    }
-                                });
-                        }
-
-                        torso
-                            .spawn((
-                                HeroLimb {
-                                    kind: LimbKind::Cape,
-                                },
-                                Transform::from_xyz(0.0, 0.58, 0.19),
-                                Visibility::Inherited,
-                            ))
-                            .with_children(|cape| {
-                                cape.spawn((
-                                    Mesh3d(unit_cube.clone()),
-                                    MeshMaterial3d(cape_mat.clone()),
-                                    Transform::from_xyz(0.0, -0.52, 0.0)
-                                        .with_scale(Vec3::new(0.56, 1.05, 0.04)),
-                                ));
-                            });
-                    });
             });
         });
 
@@ -299,13 +184,13 @@ fn spawn_hero_and_camera(
             directional_light_color: Color::srgba(1.0, 0.78, 0.45, 0.65),
             directional_light_exponent: 24.0,
             falloff: FogFalloff::Linear {
-                start: 145.0,
-                end: 338.0,
+                start: 280.0,
+                end: 940.0,
             },
         },
         Projection::Perspective(PerspectiveProjection {
             fov: 66.0_f32.to_radians(),
-            far: 345.0,
+            far: 980.0,
             ..default()
         }),
         Transform::from_xyz(0.0, 5.5, 10.5).looking_at(Vec3::Y * 1.6, Vec3::Y),
@@ -313,56 +198,47 @@ fn spawn_hero_and_camera(
 }
 
 fn sync_character_appearance(
+    mut commands: Commands,
     mut selected: ResMut<SelectedCharacter>,
     mut vitals: ResMut<PlayerVitals>,
-    hero_mats: Option<Res<HeroMaterials>>,
-    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     weapons: Res<WeaponLoadout>,
-    mut gun_q: Query<(&mut Transform, &mut Visibility), With<HeroWeaponVisual>>,
+    asset_server: Option<Res<AssetServer>>,
+    mut tracked: Option<ResMut<TrackedGlbAssets>>,
+    mut graphs: Option<ResMut<Assets<AnimationGraph>>>,
+    rig_q: Query<Entity, With<HeroVisualRoot>>,
+    old_char_q: Query<Entity, With<HeroGlbCharacter>>,
+    mut gun_q: Query<(&HeroWeaponGlb, &mut Visibility)>,
 ) {
     if selected.dirty {
         selected.dirty = false;
         let profile = selected.id.profile();
         vitals.sync_for_character(profile);
-        if let (Some(hm), Some(mats)) = (hero_mats, materials.as_mut()) {
-            if let Some(mut m) = mats.get_mut(&hm.armor) {
-                m.base_color = profile.armor_color;
+
+        if let (Some(server), Some(tracker), Some(anim_graphs), Ok(rig_ent)) = (
+            asset_server.as_deref(),
+            tracked.as_deref_mut(),
+            graphs.as_deref_mut(),
+            rig_q.single(),
+        ) {
+            for ent in &old_char_q {
+                commands.entity(ent).despawn();
             }
-            if let Some(mut m) = mats.get_mut(&hm.suit) {
-                m.base_color = profile.suit_color;
-            }
-            if let Some(mut m) = mats.get_mut(&hm.accent) {
-                m.base_color = profile.accent_color;
-            }
-            if let Some(mut m) = mats.get_mut(&hm.cape) {
-                m.base_color = profile.cape_color;
-            }
+            let char_id = selected.id;
+            commands.entity(rig_ent).with_children(|parent| {
+                spawn_hero_glb_child(parent, server, tracker, anim_graphs, char_id);
+            });
         }
     }
 
-    if let Ok((mut gun_tf, mut gun_vis)) = gun_q.single_mut() {
-        match weapons.active {
-            WeaponKind::Rope => {
-                if *gun_vis != Visibility::Hidden {
-                    *gun_vis = Visibility::Hidden;
-                }
-            }
-            WeaponKind::Pistol => {
-                *gun_vis = Visibility::Inherited;
-                gun_tf.scale = Vec3::new(0.08, 0.13, 0.34);
-            }
-            WeaponKind::Smg => {
-                *gun_vis = Visibility::Inherited;
-                gun_tf.scale = Vec3::new(0.10, 0.16, 0.54);
-            }
-            WeaponKind::Shotgun => {
-                *gun_vis = Visibility::Inherited;
-                gun_tf.scale = Vec3::new(0.11, 0.15, 0.82);
-            }
-            WeaponKind::Railgun => {
-                *gun_vis = Visibility::Inherited;
-                gun_tf.scale = Vec3::new(0.13, 0.18, 1.05);
-            }
+    for (w_glb, mut vis) in &mut gun_q {
+        let should_show = weapons.active == w_glb.0;
+        let target = if should_show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != target {
+            *vis = target;
         }
     }
 }
@@ -412,12 +288,10 @@ pub(crate) fn update_hero_visibility_and_orientation(
 }
 
 pub(crate) fn animate_hero_limbs(
-    time: Res<Time>,
     rope: Res<RopeState>,
     vehicle: Res<ActiveVehicle>,
-    weapons: Res<WeaponLoadout>,
     hero_q: Query<&LinearVelocity, With<Hero>>,
-    mut limbs_q: Query<(&HeroLimb, &mut Transform)>,
+    mut anim_q: Query<&mut GlbCharacterAnim, With<HeroGlbCharacter>>,
 ) {
     if vehicle.entity.is_some() {
         return;
@@ -425,84 +299,21 @@ pub(crate) fn animate_hero_limbs(
     let Ok(vel) = hero_q.single() else {
         return;
     };
-    let t = time.elapsed_secs();
-    let alpha = (time.delta_secs() * 14.0).min(1.0);
     let planar_speed = Vec2::new(vel.x, vel.z).length();
-    let airborne = vel.y.abs() > 1.8;
-    let aiming_gun =
-        weapons.active.is_gun() && (weapons.aim_held || weapons.muzzle_flash_timer > 0.0);
+    let airborne = vel.y.abs() > 2.1 || rope.active;
 
-    for (limb, mut tf) in &mut limbs_q {
-        let target_x = match limb.kind {
-            LimbKind::LeftLeg => {
-                if rope.active {
-                    -0.42
-                } else if airborne {
-                    0.35
-                } else if planar_speed > 0.8 {
-                    (t * (7.5 + planar_speed * 0.4)).sin()
-                        * (0.25 + planar_speed * 0.035).min(0.85)
-                } else {
-                    0.0
-                }
-            }
-            LimbKind::RightLeg => {
-                if rope.active {
-                    0.28
-                } else if airborne {
-                    -0.30
-                } else if planar_speed > 0.8 {
-                    -(t * (7.5 + planar_speed * 0.4)).sin()
-                        * (0.25 + planar_speed * 0.035).min(0.85)
-                } else {
-                    0.0
-                }
-            }
-            LimbKind::LeftArm => {
-                if rope.active {
-                    -0.45
-                } else if aiming_gun {
-                    1.15
-                } else if airborne {
-                    0.65
-                } else if planar_speed > 0.8 {
-                    -(t * (7.5 + planar_speed * 0.4)).sin() * 0.65
-                } else {
-                    (t * 2.2).sin() * 0.04
-                }
-            }
-            LimbKind::RightArm => {
-                if rope.active {
-                    std::f32::consts::PI * 0.82
-                } else if aiming_gun {
-                    std::f32::consts::FRAC_PI_2
-                } else if airborne {
-                    0.65
-                } else if planar_speed > 0.8 {
-                    (t * (7.5 + planar_speed * 0.4)).sin() * 0.65
-                } else {
-                    -(t * 2.2).sin() * 0.04
-                }
-            }
-            LimbKind::Torso => {
-                if rope.active {
-                    -0.24
-                } else if planar_speed > 0.8 {
-                    -(planar_speed * 0.015).min(0.28)
-                } else {
-                    0.0
-                }
-            }
-            LimbKind::Cape => {
-                let lift = (0.14 + planar_speed * 0.035 + vel.y.abs() * 0.015).min(1.15);
-                let flutter =
-                    (t * (6.0 + planar_speed * 0.4)).sin() * (0.06 + planar_speed * 0.004);
-                lift + flutter
-            }
-        };
+    let desired = if airborne {
+        CharAnimState::Jump
+    } else if planar_speed > 11.5 {
+        CharAnimState::Run
+    } else if planar_speed > 0.9 {
+        CharAnimState::Walk
+    } else {
+        CharAnimState::Idle
+    };
 
-        let target_rot = Quat::from_rotation_x(target_x);
-        tf.rotation = tf.rotation.slerp(target_rot, alpha);
+    for mut anim in &mut anim_q {
+        anim.desired_state = desired;
     }
 }
 
@@ -564,7 +375,9 @@ pub(crate) fn update_third_person_camera(
                         let diff = (target_yaw - cam.yaw + std::f32::consts::PI)
                             .rem_euclid(std::f32::consts::TAU)
                             - std::f32::consts::PI;
-                        let veh_speed = veh_vel.map(|v| Vec2::new(v.x, v.z).length()).unwrap_or(0.0);
+                        let veh_speed = veh_vel
+                            .map(|v| Vec2::new(v.x, v.z).length())
+                            .unwrap_or(0.0);
                         let align_rate = if veh_speed > 1.5 {
                             (3.8 + veh_speed * 0.14).min(7.8)
                         } else {

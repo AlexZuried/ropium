@@ -1,70 +1,34 @@
-ROPIUM — .GLB 3D Asset Drop-In Guide (Android APK + GitHub Pages WASM + Web Preview)
-====================================================================================
+ROPIUM REALISTIC MID-POLY PBR 3D ASSET PACK (Bevy 0.20 + Three.js Compatible)
+=============================================================================
 
-To replace any vehicle, character, or city building, drop your `.glb` file into BOTH:
-  1. `bevy-rope-hero/assets/models/...`  (bundled into Android APK & GitHub Pages WASM)
-  2. `public/assets/models/...`          (loaded live by the browser WebGL preview)
+Every .glb file in this directory has been optimized for mobile GPU budgets
+(~8,000-20,000 triangles, 512-768px embedded PBR JPEG textures: Albedo,
+Normal, MetallicRoughness) and verified to contain ZERO unsupported glTF
+extensions (reqExt: [], no Draco, meshopt, or KHR_mesh_quantization) so
+Bevy 0.20 (Android Vulkan & WASM) and Three.js load them natively.
 
-Use these exact subfolders and filenames:
+Open-Source GitHub Repositories Integrated:
+- mintdotgg/free-3d-models (CC0 1.0):
+  Vehicles (normalized 1:1 meters, minY=0):
+    cars/supercar.glb, muscle.glb, police.glb, sedan.glb, taxi.glb,
+    bike.glb, ambulance.glb, firetruck.glb, bus.glb, helicopter.glb, tank.glb
+  Skyscrapers, Suburban & Industrial Buildings (normalized minY=0):
+    maps/skyscraper_a..e.glb, downtown_highrise.glb, seafront_apt.glb,
+    downtown_office.glb, street_shop.glb, warehouse.glb,
+    maps/suburban/building_small_a..c.glb, building_garage.glb
+  GTA Landmarks (normalized minY=0):
+    maps/bank.glb, gas_station.glb, hotel.glb, fire_station.glb,
+    shopping_mall.glb, stadium.glb, police_station.glb, hospital.glb, cinema.glb
+  Nature & Street Props (pre-scaled 1:1 real-world meters, minY=0):
+    maps/palm_tree.glb, maps/suburban/park_trees.glb,
+    props/barrel.glb, semaforo.glb, poste_luz.glb, bus_stop.glb, hydrant.glb, bench.glb
+- mrdoob/three.js (MIT):
+  characters/hero.glb, hero_kira.glb, hero_brutus.glb, hero_nova.glb
+    (Xbot.glb metallic armored humanoids — 1.81m, 7 clips: idle/walk/run/sneak_pose)
+  characters/guard.glb, npc.glb, npc_female.glb
+    (Soldier.glb PBR tactical & civilian rigs — 1.83m, 4 clips: Idle/Run/TPose/Walk)
+- andrewnakas/deadops-cleanroom (CC0):
+  weapons/pistol.glb, smg.glb, shotgun.glb, railgun.glb
 
-VEHICLES (`cars/`)
-------------------
-  cars/sedan.glb          -> Civilian traffic sedans
-  cars/taxi.glb           -> Yellow city taxis
-  cars/police.glb         -> Police interceptors / chase cruisers
-  cars/supercar.glb       -> Parked hero supercar & traffic supercars
-  cars/bike.glb           -> Street superbikes
-  cars/helicopter.glb     -> Flyable helipad helicopters
-  cars/tank.glb           -> Armored battle tanks
-  cars/Textures/colormap.png -> Shared texture atlas (only needed if your .glb uses an external URI)
-
-CHARACTERS (`characters/`)
---------------------------
-  characters/npc.glb      -> Strolling street citizens (animation clip index 2 = walk, 3 = sprint)
-  characters/guard.glb    -> Armed Syndicate hostile guards (clip 2 = walk, 3 = sprint)
-  characters/hero.glb     -> Optional drop-in Hero character (wire via `attach_glb_character_to_hero` in `src/assets_loader.rs`)
-  characters/Textures/colormap.png -> Shared texture atlas (if external)
-
-GTA CITY MAP & PROPS (`maps/`)
-------------------------------
-  Iconic GTA Landmarks:
-    maps/police_station.glb -> Downtown Police HQ at (32, 32)
-    maps/hospital.glb       -> City Hospital at (-32, 32)
-    maps/cinema.glb         -> Downtown Cinema at (96, 32)
-
-  Downtown Skyscrapers:
-    maps/skyscraper_a.glb
-    maps/skyscraper_b.glb
-    maps/skyscraper_c.glb
-    maps/skyscraper_d.glb
-    maps/skyscraper_e.glb
-    maps/downtown_highrise.glb
-    maps/seafront_apt.glb
-
-  Suburban District & City Parks (`maps/suburban/`):
-    maps/suburban/building_small_a.glb
-    maps/suburban/building_small_b.glb
-    maps/suburban/building_small_c.glb
-    maps/suburban/building_garage.glb
-    maps/suburban/park_trees.glb
-    maps/suburban/Textures/colormap.png
-
-  Outer Commercial & Industrial Blocks:
-    maps/downtown_office.glb
-    maps/street_shop.glb
-    maps/warehouse.glb
-
-  Plaza & Boulevard Props:
-    maps/fountain.glb       -> Central Spawn Plaza fountain
-    maps/palm_tree.glb      -> Boulevard palm trees
-
-  Optional Full Single-File Map Override:
-    maps/city.glb           -> Single-file full city map (load with `spawn_glb_city_map` in `src/assets_loader.rs`)
-
-  maps/Textures/colormap.png -> Shared Kenney skyscraper texture atlas (if external)
-
-NOTES
------
-- Orientation: Vehicles and characters should face `+Z` forward with wheels/feet resting at `Y = 0`.
-- Keep individual `.glb` files compact (50 KB - 1.5 MB) and embed textures when exporting from Blender (`glTF Binary (.glb)`) so Android APK size stays reasonable and mobile GPU FPS stays smooth.
-- Currently bundled assets are 100% CC0 1.0 Public Domain (Kenney Car Kit, Mini Characters, City Kit Commercial, Starter-Kit-City-Builder + Retro Town CC0 + Mint CC0 Free 3D Models, ~10.8 MB total across 30 `.glb` files).
+Keep bevy-rope-hero/assets/models/ and public/assets/models/ in sync when
+swapping custom .glb assets.

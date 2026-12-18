@@ -3,7 +3,7 @@ export type DrivingMode = 'pedals' | 'joystick';
 export type CharacterId = 'vex' | 'kira' | 'brutus' | 'nova';
 export type WeaponId = 'rope' | 'pistol' | 'smg' | 'shotgun' | 'railgun';
 export type StorylineId = 'shadow_protocol' | 'street_king' | 'city_guardian';
-export type VehicleStyle = 'sedan' | 'supercar' | 'bike' | 'police';
+export type VehicleStyle = 'sedan' | 'supercar' | 'muscle' | 'bike' | 'police' | 'heavy';
 
 export interface RopiumSettings {
   theme: UiTheme;
@@ -206,32 +206,32 @@ export interface StorylineSpec {
 export const STORYLINES: StorylineSpec[] = [
   {
     id: 'shadow_protocol',
-    title: 'SHADOW PROTOCOL',
-    tagline: 'Hack relays, neutralize Syndicate guards & seize air support',
+    title: 'CENTRAL BANK HEIST',
+    tagline: 'Eliminate SWAT at Central Bank, lose heat at Pay-n-Spray & escape by chopper',
     stages: [
-      { label: 'M1: Hack the Plaza Relay Beacon', target: { x: 0, z: -34 }, reward: 400 },
-      { label: 'M2: Eliminate 2 Syndicate Guards', target: { x: 36, z: 28 }, reward: 750 },
-      { label: 'M3: Seize the Rooftop Helicopter', target: { x: 32, z: -32 }, reward: 1200 },
+      { label: 'M1: Eliminate 2 Bank Heist Guards', target: { x: 32, z: -96 }, reward: 500 },
+      { label: "M2: Lose Heat at Pay 'n' Spray", target: { x: -16, z: 96 }, reward: 800 },
+      { label: 'M3: Seize the Police Maverick', target: { x: 32, z: -32 }, reward: 1400 },
     ],
   },
   {
     id: 'street_king',
     title: 'STREET KING',
-    tagline: 'Hijack street machines, own the highway & command the Tank Yard',
+    tagline: 'Boost a muscle car or supercar, race to Vice Hotel & command the Tank Yard',
     stages: [
-      { label: 'M1: Hijack a Street Vehicle', target: { x: 6, z: 14 }, reward: 450 },
-      { label: 'M2: Drive to South Highway Checkpoint', target: { x: 0, z: 96 }, reward: 800 },
-      { label: 'M3: Capture the Tank Yard', target: { x: -32, z: -32 }, reward: 1500 },
+      { label: 'M1: Hijack a Street Car or Bike', target: { x: 6, z: 14 }, reward: 450 },
+      { label: 'M2: Race to Vice Grand Hotel', target: { x: -96, z: 32 }, reward: 850 },
+      { label: 'M3: Capture the Armor Tank Yard', target: { x: -32, z: -32 }, reward: 1500 },
     ],
   },
   {
     id: 'city_guardian',
     title: 'CITY GUARDIAN',
-    tagline: 'Intercept rogue patrols, recover Energy Cores & extract North',
+    tagline: 'Intercept rogue SWAT patrols, recover Energy Cores & extract at Fire HQ',
     stages: [
       { label: 'M1: Stop Rogue Syndicate Patrol', target: { x: -34, z: 30 }, reward: 500 },
       { label: 'M2: Collect 3 City Energy Cores', target: { x: 0, z: 0 }, reward: 900 },
-      { label: 'M3: Reach North Tower Extraction', target: { x: 0, z: -110 }, reward: 1400 },
+      { label: 'M3: Extract at Fire Station HQ', target: { x: 96, z: -32 }, reward: 1400 },
     ],
   },
 ];

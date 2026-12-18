@@ -4,32 +4,72 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::assets_loader::{
-    build_character_anim_graph, tracked_glb_scene_root, GlbCharacterAnim, TrackedGlbAssets,
-    GLB_CAR_BIKE, GLB_CAR_HELICOPTER, GLB_CAR_POLICE, GLB_CAR_SEDAN, GLB_CAR_SUPERCAR,
-    GLB_CAR_TANK, GLB_CAR_TAXI, GLB_CHAR_GUARD, GLB_CHAR_NPC, GLB_DOWNTOWN_BUILDINGS,
-    GLB_LANDMARK_CINEMA, GLB_LANDMARK_HOSPITAL, GLB_LANDMARK_POLICE, GLB_MAP_FOUNTAIN,
-    GLB_MAP_PALM_TREE, GLB_MAP_PARK_TREES, GLB_OUTER_BUILDINGS, GLB_SUBURBAN_BUILDINGS,
+    build_full_character_anim_graph, tracked_glb_scene_root, CharAnimState, GlbCharacterAnim,
+    TrackedGlbAssets, GLB_CAR_AMBULANCE, GLB_CAR_BIKE, GLB_CAR_BUS, GLB_CAR_FIRETRUCK,
+    GLB_CAR_HELICOPTER, GLB_CAR_MUSCLE, GLB_CAR_POLICE, GLB_CAR_SEDAN, GLB_CAR_SUPERCAR,
+    GLB_CAR_TANK, GLB_CAR_TAXI, GLB_CHAR_GUARD, GLB_CHAR_NPC, GLB_CHAR_NPC_FEMALE,
+    GLB_DOWNTOWN_BUILDINGS, GLB_LANDMARK_BANK, GLB_LANDMARK_CINEMA, GLB_LANDMARK_FIRE_STATION,
+    GLB_LANDMARK_GAS_STATION, GLB_LANDMARK_HOSPITAL, GLB_LANDMARK_HOTEL, GLB_LANDMARK_MALL,
+    GLB_LANDMARK_POLICE, GLB_LANDMARK_STADIUM, GLB_MAP_FOUNTAIN, GLB_MAP_PALM_TREE,
+    GLB_MAP_PARK_TREES, GLB_OUTER_BUILDINGS, GLB_PROP_BARREL, GLB_PROP_BENCH, GLB_PROP_BUS_STOP,
+    GLB_PROP_HYDRANT, GLB_PROP_STREET_LAMP, GLB_PROP_TRAFFIC_LIGHT, GLB_SUBURBAN_BUILDINGS,
 };
 use crate::audio::{SfxEvent, SfxQueue};
 use crate::game_state::{
-    BulletTracer, GamePhase, GameSession, PlayerVitals, WeaponLoadout,
+    BulletTracer, GamePhase, GameSession, PlayerVitals, StoryMissionState, WeaponLoadout,
 };
 use crate::hero::Hero;
 use crate::physics::ActiveVehicle;
 
-pub const MAP_HALF_EXTENT: f32 = 290.0;
+pub const MAP_HALF_EXTENT: f32 = 720.0;
+const TRAFFIC_WRAP_EXTENT: f32 = 438.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum VehicleStyle {
     #[default]
     Sedan,
     Supercar,
+    Muscle,
     Bike,
     Police,
+    Heavy,
 }
 
 #[derive(Component)]
 pub struct DynamicProp;
+
+#[derive(Component)]
+pub struct ExplosiveBarrel {
+    pub exploded: bool,
+    pub respawn_timer: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ServiceKind {
+    PayNSpray,
+    AmmuNation,
+}
+
+#[derive(Component)]
+pub struct ServiceZone {
+    pub kind: ServiceKind,
+    pub cooldown: f32,
+}
+
+#[derive(Component)]
+pub struct SunLight;
+
+#[derive(Resource)]
+pub struct DayNightCycle {
+    /// 0.0..1.0 full day cycle (starts at 0.22 = vibrant afternoon golden hour)
+    pub time_of_day: f32,
+}
+
+impl Default for DayNightCycle {
+    fn default() -> Self {
+        Self { time_of_day: 0.22 }
+    }
+}
 
 #[derive(Component)]
 pub struct TrafficCar {
@@ -106,14 +146,18 @@ pub struct CityPlugin;
 impl Plugin for CityPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CoreScore>()
+            .init_resource::<DayNightCycle>()
             .add_systems(Startup, build_metropolis_world)
             .add_systems(FixedUpdate, update_traffic_cars)
             .add_systems(
                 Update,
                 (
+                    update_day_night_cycle,
                     update_energy_cores,
                     update_citizens_and_hostiles,
                     update_supply_pickups,
+                    update_service_zones,
+                    update_explosive_barrels,
                 ),
             );
     }
@@ -180,6 +224,7 @@ fn build_metropolis_world(
 
     // Warm golden-hour sunlight + cool opposite sky-fill light (shadowless for crisp mobile PowerVR/Mali FPS)
     commands.spawn((
+        SunLight,
         DirectionalLight {
             color: Color::srgb(1.0, 0.90, 0.74),
             illuminance: 29_000.0,
@@ -198,20 +243,32 @@ fn build_metropolis_world(
         Transform::from_xyz(-110.0, 95.0, -105.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    // Expanded 720m x 720m ground asphalt base for 8x8 grand metropolis (64 blocks)
+    // Full 1,440m x 1,440m San Verano & Bay County solid terrain floor (top at y = 0.0)
     commands.spawn((
         Mesh3d(unit_cube.clone()),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.10, 0.13, 0.18),
+            base_color: Color::srgb(0.11, 0.14, 0.19),
             unlit: true,
             ..default()
         })),
-        Transform::from_xyz(0.0, -1.0, 0.0).with_scale(Vec3::new(720.0, 2.0, 720.0)),
+        Transform::from_xyz(0.0, -1.0, 0.0).with_scale(Vec3::new(1460.0, 2.0, 1460.0)),
         RigidBody::Static,
         Collider::cuboid(1.0, 1.0, 1.0),
     ));
 
-    // 9x9 Avenues using single procedural lane-striped road texture (unlit for minimal fragment cost)
+    // Grand GTA San Verano & Bay County macro-geography (Ocean, Beach, Pier, River, Bridges,
+    // Mountains, Drivable Kronos Tunnel, I-95 Ring Freeway, Airport, Port Docks, Industrial)
+    build_san_verano_macro_landscape(
+        &mut commands,
+        &asset_server,
+        &mut tracked,
+        &mut meshes,
+        &mut materials,
+        unit_cube.clone(),
+        helipad_cyl.clone(),
+    );
+
+    // 9x9 Downtown & Suburban Avenues using single procedural lane-striped road texture (unlit for mobile FPS)
     let road_tex = images.add(create_road_image());
     let road_mat = materials.add(StandardMaterial {
         base_color_texture: Some(road_tex),
@@ -222,23 +279,54 @@ fn build_metropolis_world(
     let avenue_coords = [
         -256.0_f32, -192.0, -128.0, -64.0, 0.0, 64.0, 128.0, 192.0, 256.0,
     ];
-    let road_plane = meshes.add(Plane3d::default().mesh().size(20.0, 580.0));
+    let road_plane = meshes.add(Plane3d::default().mesh().size(20.0, 610.0));
 
     for &ax in &avenue_coords {
         commands.spawn((
             Mesh3d(road_plane.clone()),
             MeshMaterial3d(road_mat.clone()),
-            Transform::from_xyz(ax, 0.03, 0.0),
+            Transform::from_xyz(ax, 0.04, 0.0),
         ));
     }
     for &az in &avenue_coords {
         commands.spawn((
             Mesh3d(road_plane.clone()),
             MeshMaterial3d(road_mat.clone()),
-            Transform::from_xyz(0.0, 0.04, az)
+            Transform::from_xyz(0.0, 0.05, az)
                 .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
         ));
     }
+
+    // Extended I-10 Liberty Blvd (Z = 0) & US-1 Verano Pkwy (X = 0) plus I-95 Ring Freeway
+    let hwy_long_ns = meshes.add(Plane3d::default().mesh().size(24.0, 824.0));
+    let hwy_long_ew = meshes.add(Plane3d::default().mesh().size(24.0, 924.0));
+    for &hx in &[-448.0_f32, 0.0, 448.0] {
+        commands.spawn((
+            Mesh3d(hwy_long_ns.clone()),
+            MeshMaterial3d(road_mat.clone()),
+            Transform::from_xyz(hx, 0.045, -48.0),
+        ));
+    }
+    for &hz in &[-448.0_f32, 0.0, 352.0] {
+        commands.spawn((
+            Mesh3d(hwy_long_ew.clone()),
+            MeshMaterial3d(road_mat.clone()),
+            Transform::from_xyz(0.0, 0.055, hz)
+                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+        ));
+    }
+    // Airport Connector (X = -192, Z = 256..488) & Port Causeway (X = 448, Z = 352..540)
+    let connector_plane = meshes.add(Plane3d::default().mesh().size(20.0, 240.0));
+    commands.spawn((
+        Mesh3d(connector_plane.clone()),
+        MeshMaterial3d(road_mat.clone()),
+        Transform::from_xyz(-192.0, 0.05, 372.0),
+    ));
+    commands.spawn((
+        Mesh3d(connector_plane),
+        MeshMaterial3d(road_mat.clone()),
+        Transform::from_xyz(448.0, 0.05, 446.0),
+    ));
 
     // Central Starting Point Roundabout Plaza at (0, 0)
     commands.spawn((
@@ -303,8 +391,7 @@ fn build_metropolis_world(
         commands.spawn((
             tracked_glb_scene_root(&asset_server, &mut tracked, GLB_MAP_PALM_TREE),
             Transform::from_xyz(px, 0.28, pz)
-                .with_rotation(Quat::from_rotation_y(yaw))
-                .with_scale(Vec3::splat(1.05)),
+                .with_rotation(Quat::from_rotation_y(yaw)),
         ));
     }
 
@@ -404,13 +491,12 @@ fn build_metropolis_world(
                 continue;
             }
 
-            // Lush City Parks with CC0 GLB tree groves & palms
+            // Lush City Parks with realistic PBR Oak Trees (pre-scaled 11.5m)
             if is_park {
                 for &(ox, oz) in &[(-10.0_f32, -10.0_f32), (10.0, -10.0), (-10.0, 10.0), (10.0, 10.0)] {
                     commands.spawn((
                         tracked_glb_scene_root(&asset_server, &mut tracked, GLB_MAP_PARK_TREES),
-                        Transform::from_xyz(bx + ox, 0.24, bz + oz)
-                            .with_scale(Vec3::splat(14.0)),
+                        Transform::from_xyz(bx + ox, 0.24, bz + oz),
                     ));
                 }
                 commands.spawn((
@@ -426,7 +512,7 @@ fn build_metropolis_world(
                 continue;
             }
 
-            // Iconic GTA Landmarks around Downtown Core (Police HQ, City Hospital, Multiplex Cinema)
+            // Iconic GTA Landmarks around Downtown Core (all realistic mid-poly PBR)
             let landmark: Option<(&str, f32, f32, f32, f32, f32, f32, f32)> =
                 if bx == 32.0 && bz == 32.0 {
                     // (path, width, height, depth, raw_w, raw_h, raw_d, min_y)
@@ -435,6 +521,18 @@ fn build_metropolis_world(
                     Some((GLB_LANDMARK_HOSPITAL, 28.0, 18.0, 28.0, 1.92, 1.082, 1.926, -0.548))
                 } else if bx == 96.0 && bz == 32.0 {
                     Some((GLB_LANDMARK_CINEMA, 28.0, 18.0, 22.0, 1.901, 1.187, 1.416, -0.599))
+                } else if bx == 32.0 && bz == -96.0 {
+                    Some((GLB_LANDMARK_BANK, 26.0, 18.0, 26.0, 1.9326, 1.5923, 1.6506, 0.0))
+                } else if bx == -32.0 && bz == 96.0 {
+                    Some((GLB_LANDMARK_GAS_STATION, 26.0, 12.5, 26.0, 1.9245, 0.6724, 1.6715, 0.0))
+                } else if bx == -96.0 && bz == 32.0 {
+                    Some((GLB_LANDMARK_HOTEL, 26.0, 44.0, 26.0, 1.4010, 1.9057, 1.2078, 0.0))
+                } else if bx == 96.0 && bz == -32.0 {
+                    Some((GLB_LANDMARK_FIRE_STATION, 26.0, 20.0, 26.0, 1.2683, 1.9048, 0.7542, 0.0))
+                } else if bx == -96.0 && bz == -96.0 {
+                    Some((GLB_LANDMARK_MALL, 34.0, 16.0, 34.0, 1.9075, 0.9799, 1.4390, 0.0))
+                } else if bx == 160.0 && bz == 160.0 {
+                    Some((GLB_LANDMARK_STADIUM, 38.0, 22.0, 38.0, 1.9008, 0.4803, 1.8987, 0.0))
                 } else {
                     None
                 };
@@ -608,6 +706,602 @@ fn build_metropolis_world(
             Mass(25.0),
         ));
     }
+
+    // Authentic GTA Street Furniture: Intersection Traffic Lights, Boulevard Street Lamps,
+    // Bus Stops, Fire Hydrants, and Park Benches (kayquer/kit-cidade-lowpoly CC0)
+    let traffic_spots: [(f32, f32, f32); 8] = [
+        (11.5, 11.5, 0.0),
+        (-11.5, -11.5, std::f32::consts::PI),
+        (52.5, 11.5, 0.0),
+        (-52.5, 11.5, std::f32::consts::FRAC_PI_2),
+        (11.5, 52.5, 0.0),
+        (-11.5, 52.5, std::f32::consts::PI),
+        (11.5, -52.5, 0.0),
+        (-11.5, -52.5, std::f32::consts::PI),
+    ];
+    for (tx, tz, yaw) in traffic_spots {
+        commands.spawn((
+            tracked_glb_scene_root(&asset_server, &mut tracked, GLB_PROP_TRAFFIC_LIGHT),
+            Transform::from_xyz(tx, 0.24, tz).with_rotation(Quat::from_rotation_y(yaw)),
+        ));
+    }
+
+    let lamp_spots: [(f32, f32, f32); 12] = [
+        (12.2, 28.0, 0.0),
+        (-12.2, 28.0, std::f32::consts::PI),
+        (12.2, -28.0, 0.0),
+        (-12.2, -28.0, std::f32::consts::PI),
+        (28.0, 12.2, std::f32::consts::FRAC_PI_2),
+        (-28.0, 12.2, std::f32::consts::FRAC_PI_2),
+        (28.0, -12.2, -std::f32::consts::FRAC_PI_2),
+        (-28.0, -12.2, -std::f32::consts::FRAC_PI_2),
+        (12.2, 92.0, 0.0),
+        (-12.2, 92.0, std::f32::consts::PI),
+        (12.2, -92.0, 0.0),
+        (-12.2, -92.0, std::f32::consts::PI),
+    ];
+    for (lx, lz, yaw) in lamp_spots {
+        commands.spawn((
+            tracked_glb_scene_root(&asset_server, &mut tracked, GLB_PROP_STREET_LAMP),
+            Transform::from_xyz(lx, 0.24, lz).with_rotation(Quat::from_rotation_y(yaw)),
+        ));
+    }
+
+    for (bx, bz, yaw) in [
+        (13.0, 34.0, -std::f32::consts::FRAC_PI_2),
+        (-13.0, -34.0, std::f32::consts::FRAC_PI_2),
+        (34.0, -76.0, 0.0),
+        (-34.0, 76.0, std::f32::consts::PI),
+    ] {
+        commands.spawn((
+            tracked_glb_scene_root(&asset_server, &mut tracked, GLB_PROP_BUS_STOP),
+            Transform::from_xyz(bx, 0.24, bz).with_rotation(Quat::from_rotation_y(yaw)),
+        ));
+    }
+    for (hx, hz) in [
+        (12.6, 18.0),
+        (-12.6, -18.0),
+        (18.0, 12.6),
+        (-18.0, -12.6),
+        (12.6, -78.0),
+        (-12.6, 78.0),
+    ] {
+        commands.spawn((
+            tracked_glb_scene_root(&asset_server, &mut tracked, GLB_PROP_HYDRANT),
+            Transform::from_xyz(hx, 0.24, hz),
+        ));
+    }
+    for (px, pz, yaw) in [
+        (7.2, 5.2, -0.6),
+        (-7.2, 5.2, 0.6),
+        (-86.0, -32.0, 0.0),
+        (86.0, -96.0, std::f32::consts::PI),
+    ] {
+        commands.spawn((
+            tracked_glb_scene_root(&asset_server, &mut tracked, GLB_PROP_BENCH),
+            Transform::from_xyz(px, 0.28, pz).with_rotation(Quat::from_rotation_y(yaw)),
+        ));
+    }
+
+    // Shootable GTA Explosive Barrels (realistic PBR red oil drums, 1.15m)
+    let barrel_spots: [(f32, f32); 12] = [
+        (-17.0, 88.0),
+        (-17.0, 93.0),
+        (-22.0, 82.0),
+        (-44.0, 88.0),
+        (17.0, -88.0),
+        (17.0, -94.0),
+        (34.0, 18.0),
+        (38.0, 18.0),
+        (-20.0, -24.0),
+        (-20.0, -30.0),
+        (11.0, 8.0),
+        (-11.0, -8.0),
+    ];
+    for (bx, bz) in barrel_spots {
+        commands
+            .spawn((
+                ExplosiveBarrel {
+                    exploded: false,
+                    respawn_timer: 0.0,
+                },
+                Transform::from_xyz(bx, 0.24, bz),
+                Visibility::Visible,
+                RigidBody::Static,
+                Collider::cylinder(0.45, 1.35),
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    tracked_glb_scene_root(&asset_server, &mut tracked, GLB_PROP_BARREL),
+                    Transform::IDENTITY,
+                ));
+            });
+    }
+
+    // GTA Service Zones: Pay 'n' Spray at Gas Station (-16, 96) & Ammu-Nation near Plaza (16, -24)
+    let service_ring_mesh = meshes.add(Torus::new(0.14, 3.1));
+    let paynspray_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.10, 0.96, 0.45),
+        unlit: true,
+        ..default()
+    });
+    let ammunation_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.34, 0.14),
+        unlit: true,
+        ..default()
+    });
+    commands.spawn((
+        ServiceZone {
+            kind: ServiceKind::PayNSpray,
+            cooldown: 0.0,
+        },
+        Mesh3d(service_ring_mesh.clone()),
+        MeshMaterial3d(paynspray_mat),
+        Transform::from_xyz(-16.0, 0.32, 96.0),
+    ));
+    commands.spawn((
+        ServiceZone {
+            kind: ServiceKind::AmmuNation,
+            cooldown: 0.0,
+        },
+        Mesh3d(service_ring_mesh),
+        MeshMaterial3d(ammunation_mat),
+        Transform::from_xyz(16.0, 0.32, -24.0),
+    ));
+}
+
+/// Builds the 1.44 km x 1.44 km San Verano & Bay County macro-geography:
+/// Pacific Ocean, Golden Palm Beach & Del Verano Pier, Bay County Countryside & Mirror Lake,
+/// Mount Kronos + 4 regional peaks, drivable Kronos Mountain Tunnel, Verano River & 5 bridges
+/// (including the Central Bay Suspension Bridge), San Verano International Airport,
+/// Port Verano Container Docks, and Eastside Industrial & regional vehicle depots.
+#[allow(clippy::too_many_arguments)]
+fn build_san_verano_macro_landscape(
+    commands: &mut Commands,
+    asset_server: &AssetServer,
+    tracked: &mut TrackedGlbAssets,
+    meshes: &mut ResMut<Assets<Mesh>>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    unit_cube: Handle<Mesh>,
+    helipad_cyl: Handle<Mesh>,
+) {
+    // 1. Pacific Ocean & Turquoise Shallows (unlit for fast Mali/PowerVR rendering)
+    let ocean_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.05, 0.20, 0.34),
+        unlit: true,
+        ..default()
+    });
+    let water_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.09, 0.34, 0.50),
+        unlit: true,
+        ..default()
+    });
+    let sand_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.84, 0.74, 0.54),
+        perceptual_roughness: 0.94,
+        ..default()
+    });
+    let grass_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.20, 0.36, 0.18),
+        perceptual_roughness: 0.95,
+        ..default()
+    });
+    let rock_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.36, 0.34, 0.30),
+        perceptual_roughness: 0.92,
+        ..default()
+    });
+    let snow_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.86, 0.90, 0.94),
+        perceptual_roughness: 0.80,
+        ..default()
+    });
+    let concrete_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.30, 0.34, 0.40),
+        perceptual_roughness: 0.88,
+        ..default()
+    });
+    let pier_wood_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.45, 0.31, 0.19),
+        perceptual_roughness: 0.85,
+        ..default()
+    });
+    let bridge_red_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.76, 0.21, 0.16),
+        perceptual_roughness: 0.52,
+        ..default()
+    });
+    let dark_metal_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.10, 0.13, 0.17),
+        perceptual_roughness: 0.65,
+        ..default()
+    });
+    let runway_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.15, 0.17, 0.20),
+        unlit: true,
+        ..default()
+    });
+    let stripe_white_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.95, 0.96, 0.98),
+        unlit: true,
+        ..default()
+    });
+    let glass_cyan_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.28, 0.78, 0.94),
+        unlit: true,
+        ..default()
+    });
+    let sodium_glow_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.78, 0.34),
+        unlit: true,
+        ..default()
+    });
+    let heli_pad_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.10, 0.80, 0.52),
+        unlit: true,
+        ..default()
+    });
+    let tank_pad_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.90, 0.58, 0.10),
+        unlit: true,
+        ..default()
+    });
+
+    // Surrounding Pacific Ocean wings outside the main island silhouette
+    let ocean_wings: [(f32, f32, f32, f32); 4] = [
+        (-920.0, 0.0, 740.0, 2600.0),  // West Pacific
+        (980.0, 0.0, 740.0, 2600.0),   // East Bay
+        (0.0, -960.0, 2600.0, 700.0),  // Far North Sea
+        (0.0, 920.0, 2600.0, 700.0),   // South Harbor Channel
+    ];
+    for &(ox, oz, ow, od) in &ocean_wings {
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(ocean_mat.clone()),
+            Transform::from_xyz(ox, 0.01, oz).with_scale(Vec3::new(ow, 0.04, od)),
+        ));
+    }
+
+    // 2. Golden Palm Beach (West Coast X = -555..-455) & Del Verano Pier
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(sand_mat),
+        Transform::from_xyz(-505.0, 0.02, 20.0).with_scale(Vec3::new(110.0, 0.05, 760.0)),
+    ));
+    // Del Verano Boardwalk Pier jutting west into the Pacific at Z = 64
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(pier_wood_mat.clone()),
+        Transform::from_xyz(-592.0, 1.3, 64.0).with_scale(Vec3::new(132.0, 0.45, 16.0)),
+        RigidBody::Static,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(pier_wood_mat),
+        Transform::from_xyz(-518.0, 0.65, 64.0)
+            .with_rotation(Quat::from_rotation_z(-0.08))
+            .with_scale(Vec3::new(18.0, 0.35, 14.0)),
+        RigidBody::Static,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+    for pi in 0..8 {
+        let pz = -260.0 + pi as f32 * 78.0;
+        commands.spawn((
+            tracked_glb_scene_root(asset_server, tracked, GLB_MAP_PALM_TREE),
+            Transform::from_xyz(-474.0, 0.05, pz)
+                .with_rotation(Quat::from_rotation_y(pi as f32 * 1.1)),
+        ));
+    }
+
+    // 3. Bay County Countryside (North Z = -610..-345) & Mirror Lake
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(grass_mat.clone()),
+        Transform::from_xyz(35.0, 0.02, -482.0).with_scale(Vec3::new(1160.0, 0.05, 276.0)),
+    ));
+    // Mirror Lake at (-55, -515)
+    let lake_mesh = meshes.add(Cylinder::new(1.0, 0.08));
+    commands.spawn((
+        Mesh3d(lake_mesh),
+        MeshMaterial3d(water_mat.clone()),
+        Transform::from_xyz(-55.0, 0.06, -515.0).with_scale(Vec3::new(82.0, 1.0, 44.0)),
+    ));
+
+    // 4. Five Multi-Strata Rocky Mountains (Mount Kronos, Eagle Peak, Redrock Mesa, North Ridge, Cedar Bluff)
+    let cone_mesh = meshes.add(Cone::new(1.0, 1.0));
+    let peaks: [(f32, f32, f32, f32, bool); 5] = [
+        (-260.0, -525.0, 125.0, 136.0, true),  // Mount Kronos (offset slightly north of Kronos Tunnel at Z=-448)
+        (-425.0, -535.0, 96.0, 108.0, true),   // Eagle Peak
+        (220.0, -545.0, 92.0, 82.0, false),    // Redrock Mesa
+        (465.0, -515.0, 78.0, 70.0, false),    // North Ridge
+        (-135.0, -575.0, 68.0, 62.0, false),   // Cedar Bluff
+    ];
+    for &(px, pz, rad, h, snow) in &peaks {
+        commands.spawn((
+            Mesh3d(cone_mesh.clone()),
+            MeshMaterial3d(grass_mat.clone()),
+            Transform::from_xyz(px, h * 0.28, pz).with_scale(Vec3::new(rad, h * 0.56, rad)),
+        ));
+        commands.spawn((
+            Mesh3d(cone_mesh.clone()),
+            MeshMaterial3d(rock_mat.clone()),
+            Transform::from_xyz(px, h * 0.54, pz)
+                .with_scale(Vec3::new(rad * 0.68, h * 0.72, rad * 0.68)),
+        ));
+        if snow {
+            commands.spawn((
+                Mesh3d(cone_mesh.clone()),
+                MeshMaterial3d(snow_mat.clone()),
+                Transform::from_xyz(px, h * 0.86, pz)
+                    .with_scale(Vec3::new(rad * 0.28, h * 0.28, rad * 0.28)),
+            ));
+        }
+    }
+
+    // 5. Drivable Kronos Mountain Tunnel (X = -335..-185, Z = -448)
+    let tunnel_len = 150.0_f32;
+    let tunnel_cx = -260.0_f32;
+    let tunnel_z = -448.0_f32;
+    for &dz in &[-13.5_f32, 13.5_f32] {
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(concrete_mat.clone()),
+            Transform::from_xyz(tunnel_cx, 5.5, tunnel_z + dz)
+                .with_scale(Vec3::new(tunnel_len, 11.0, 2.2)),
+            RigidBody::Static,
+            Collider::cuboid(1.0, 1.0, 1.0),
+        ));
+    }
+    // Tunnel ceiling vault & rock overburden hill
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(concrete_mat.clone()),
+        Transform::from_xyz(tunnel_cx, 11.4, tunnel_z).with_scale(Vec3::new(tunnel_len, 1.6, 29.5)),
+        RigidBody::Static,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+    commands.spawn((
+        Mesh3d(cone_mesh.clone()),
+        MeshMaterial3d(rock_mat.clone()),
+        Transform::from_xyz(tunnel_cx, 30.0, tunnel_z).with_scale(Vec3::new(72.0, 38.0, 38.0)),
+    ));
+    // Tunnel overhead sodium lamps
+    for li in 0..5 {
+        let lx = -320.0 + li as f32 * 30.0;
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(sodium_glow_mat.clone()),
+            Transform::from_xyz(lx, 10.4, tunnel_z).with_scale(Vec3::new(3.2, 0.3, 1.4)),
+        ));
+    }
+
+    // 6. Verano River (X = 348, width 52m) & 5 Cross-River Bridges
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(water_mat),
+        Transform::from_xyz(348.0, 0.02, -10.0).with_scale(Vec3::new(52.0, 0.05, 1190.0)),
+    ));
+    let bridge_zs = [-448.0_f32, -192.0, 0.0, 192.0, 352.0];
+    for &bz in &bridge_zs {
+        // Solid raised bridge deck & concrete side guardrails
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(concrete_mat.clone()),
+            Transform::from_xyz(348.0, 0.08, bz).with_scale(Vec3::new(66.0, 0.14, 24.0)),
+        ));
+        for &rz in &[-12.2_f32, 12.2_f32] {
+            commands.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(concrete_mat.clone()),
+                Transform::from_xyz(348.0, 1.1, bz + rz).with_scale(Vec3::new(66.0, 1.6, 0.8)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+        }
+    }
+    // Flagship Central Bay Suspension Bridge Towers & Cables at (348, 0)
+    for &tx in &[328.0_f32, 368.0_f32] {
+        for &tz in &[-12.2_f32, 12.2_f32] {
+            commands.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(bridge_red_mat.clone()),
+                Transform::from_xyz(tx, 17.5, tz).with_scale(Vec3::new(2.2, 35.0, 2.2)),
+            ));
+        }
+        // Top & mid cross-girders spanning roadway
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(bridge_red_mat.clone()),
+            Transform::from_xyz(tx, 33.0, 0.0).with_scale(Vec3::new(2.0, 2.2, 26.5)),
+        ));
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(bridge_red_mat.clone()),
+            Transform::from_xyz(tx, 18.0, 0.0).with_scale(Vec3::new(1.6, 1.8, 25.5)),
+        ));
+    }
+    // Twin overhead suspension cables along Central Bay Bridge
+    for &tz in &[-12.2_f32, 12.2_f32] {
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(bridge_red_mat.clone()),
+            Transform::from_xyz(348.0, 31.5, tz).with_scale(Vec3::new(42.0, 0.65, 0.65)),
+        ));
+    }
+
+    // 7. San Verano International Airport (South-West Z = 385..560)
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(concrete_mat.clone()),
+        Transform::from_xyz(-130.0, 0.025, 470.0).with_scale(Vec3::new(620.0, 0.05, 178.0)),
+    ));
+    // Runway 09L/27R (560m x 34m at Z = 488)
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(runway_mat),
+        Transform::from_xyz(-130.0, 0.05, 488.0).with_scale(Vec3::new(560.0, 0.04, 34.0)),
+    ));
+    // Runway white dashed centerline stripes
+    for si in 0..14 {
+        let sx = -390.0 + si as f32 * 40.0;
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(stripe_white_mat.clone()),
+            Transform::from_xyz(sx, 0.075, 488.0).with_scale(Vec3::new(18.0, 0.02, 1.6)),
+        ));
+    }
+    // Airport Concourse Terminal & 3 Aviation Hangars (with static colliders)
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(concrete_mat.clone()),
+        Transform::from_xyz(-60.0, 8.0, 412.0).with_scale(Vec3::new(112.0, 16.0, 32.0)),
+        RigidBody::Static,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(glass_cyan_mat.clone()),
+        Transform::from_xyz(-60.0, 9.0, 428.5).with_scale(Vec3::new(104.0, 9.0, 0.8)),
+    ));
+    for hi in 0..3 {
+        let hx = 52.0 + hi as f32 * 48.0;
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(concrete_mat.clone()),
+            Transform::from_xyz(hx, 7.5, 418.0).with_scale(Vec3::new(36.0, 15.0, 32.0)),
+            RigidBody::Static,
+            Collider::cuboid(1.0, 1.0, 1.0),
+        ));
+    }
+    // 36m Airport ATC Control Tower at (-145, 412)
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(concrete_mat.clone()),
+        Transform::from_xyz(-145.0, 15.0, 412.0).with_scale(Vec3::new(9.5, 30.0, 9.5)),
+        RigidBody::Static,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(glass_cyan_mat),
+        Transform::from_xyz(-145.0, 32.5, 412.0).with_scale(Vec3::new(14.5, 5.2, 14.5)),
+    ));
+    // Dedicated Airport Helipad at (-250, 412) + Flyable Helicopter
+    commands.spawn((
+        Mesh3d(helipad_cyl.clone()),
+        MeshMaterial3d(heli_pad_mat.clone()),
+        Transform::from_xyz(-250.0, 0.14, 412.0),
+    ));
+    spawn_helicopter(
+        commands,
+        asset_server,
+        tracked,
+        unit_cube.clone(),
+        dark_metal_mat.clone(),
+        Vec3::new(-250.0, 1.8, 412.0),
+    );
+
+    // 8. Port Verano Container Docks (South-East X = 400..615, Z = 340..555)
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(concrete_mat.clone()),
+        Transform::from_xyz(505.0, 0.04, 450.0).with_scale(Vec3::new(220.0, 0.08, 215.0)),
+    ));
+    let container_colors = [
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.76, 0.19, 0.17),
+            perceptual_roughness: 0.72,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.15, 0.42, 0.72),
+            perceptual_roughness: 0.72,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.84, 0.56, 0.14),
+            perceptual_roughness: 0.72,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.16, 0.54, 0.36),
+            perceptual_roughness: 0.72,
+            ..default()
+        }),
+    ];
+    for row in 0..3 {
+        for col in 0..3 {
+            let cx = 532.0 + col as f32 * 24.0;
+            let cz = 372.0 + row as f32 * 38.0;
+            let stack_h = 1 + ((row + col) % 2);
+            for lvl in 0..stack_h {
+                commands.spawn((
+                    Mesh3d(unit_cube.clone()),
+                    MeshMaterial3d(container_colors[(row * 3 + col + lvl) % container_colors.len()].clone()),
+                    Transform::from_xyz(cx, 1.8 + lvl as f32 * 3.4, cz)
+                        .with_scale(Vec3::new(14.0, 3.2, 5.4)),
+                    RigidBody::Static,
+                    Collider::cuboid(1.0, 1.0, 1.0),
+                ));
+            }
+        }
+    }
+    // 3 Towering 26m Red Gantry Cranes along East Quay
+    for ci in 0..3 {
+        let cz = 376.0 + ci as f32 * 64.0;
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(bridge_red_mat.clone()),
+            Transform::from_xyz(602.0, 13.0, cz).with_scale(Vec3::new(3.5, 26.0, 14.0)),
+        ));
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(bridge_red_mat.clone()),
+            Transform::from_xyz(586.0, 25.0, cz).with_scale(Vec3::new(42.0, 2.6, 4.0)),
+        ));
+    }
+    // Port Coastguard Helipad at (492, 455) + Flyable Helicopter
+    commands.spawn((
+        Mesh3d(helipad_cyl),
+        MeshMaterial3d(heli_pad_mat),
+        Transform::from_xyz(492.0, 0.14, 455.0),
+    ));
+    spawn_helicopter(
+        commands,
+        asset_server,
+        tracked,
+        unit_cube.clone(),
+        dark_metal_mat,
+        Vec3::new(492.0, 1.8, 455.0),
+    );
+
+    // 9. Eastside Industrial Warehouses (East of Verano River X = 490..570) & Regional Tank Depots
+    let ind_spots: [(f32, f32, f32, f32, f32); 5] = [
+        (518.0, -96.0, 48.0, 15.0, 36.0),
+        (518.0, 32.0, 46.0, 18.0, 40.0),
+        (518.0, 160.0, 52.0, 14.0, 34.0),
+        (518.0, 256.0, 44.0, 16.0, 36.0),
+        (498.0, -310.0, 44.0, 14.0, 32.0),
+    ];
+    for &(ix, iz, iw, ih, id) in &ind_spots {
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(concrete_mat.clone()),
+            Transform::from_xyz(ix, ih * 0.5, iz).with_scale(Vec3::new(iw, ih, id)),
+            RigidBody::Static,
+            Collider::cuboid(1.0, 1.0, 1.0),
+        ));
+    }
+    // Eastside Armor Tank Depot (480, -224) & Kronos Base Tank Depot (-160, -384)
+    for &(tx, tz) in &[(480.0_f32, -224.0_f32), (-160.0_f32, -384.0_f32)] {
+        commands.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(tank_pad_mat.clone()),
+            Transform::from_xyz(tx, 0.14, tz).with_scale(Vec3::new(24.0, 0.12, 24.0)),
+        ));
+        spawn_tank(commands, asset_server, tracked, Vec3::new(tx, 1.25, tz));
+    }
 }
 
 fn spawn_helicopter(
@@ -637,40 +1331,40 @@ fn spawn_helicopter(
             GravityScale(1.0),
         ))
         .with_children(|heli| {
-            // CC0 3D Military Helicopter .glb fuselage
+            // Realistic Mid-Poly Police Helicopter .glb (normalized 1:1 meters, minY=0, forward=-Z)
             heli.spawn((
                 tracked_glb_scene_root(asset_server, tracked, GLB_CAR_HELICOPTER),
-                Transform::from_xyz(0.0, 0.18, 0.0).with_scale(Vec3::new(3.4, 3.6, 4.4)),
+                Transform::from_xyz(0.0, -1.08, 0.0).with_scale(Vec3::splat(0.84)),
             ));
             // Animated Spinning Main Rotor mounted above mast
             heli.spawn((
                 MainRotor,
-                Transform::from_xyz(0.0, 1.72, 0.0),
+                Transform::from_xyz(0.0, 3.35, 0.0),
                 Visibility::Inherited,
             ))
             .with_children(|rotor| {
                 rotor.spawn((
                     Mesh3d(unit_cube.clone()),
                     MeshMaterial3d(dark_mat.clone()),
-                    Transform::from_scale(Vec3::new(10.5, 0.08, 0.34)),
+                    Transform::from_scale(Vec3::new(10.2, 0.07, 0.30)),
                 ));
                 rotor.spawn((
                     Mesh3d(unit_cube.clone()),
                     MeshMaterial3d(dark_mat.clone()),
-                    Transform::from_scale(Vec3::new(0.34, 0.08, 10.5)),
+                    Transform::from_scale(Vec3::new(0.30, 0.07, 10.2)),
                 ));
             });
             // Animated Spinning Tail Rotor
             heli.spawn((
                 TailRotor,
-                Transform::from_xyz(0.45, 1.15, 4.1),
+                Transform::from_xyz(0.38, 1.38, 4.35),
                 Visibility::Inherited,
             ))
             .with_children(|tr| {
                 tr.spawn((
                     Mesh3d(unit_cube),
                     MeshMaterial3d(dark_mat),
-                    Transform::from_scale(Vec3::new(0.08, 1.75, 0.20)),
+                    Transform::from_scale(Vec3::new(0.08, 1.65, 0.18)),
                 ));
             });
         });
@@ -727,27 +1421,41 @@ fn spawn_city_cars(
 ) {
 
     // (axis_z, dir, lane_coord, start, parked, style)
-    let specs: [(bool, f32, f32, f32, bool, VehicleStyle); 16] = [
-        // Parked Apex Supercar right beside central spawn
-        (true, -1.0, 5.5, 13.5, true, VehicleStyle::Supercar),
-        // Parked Street Motorcycle on opposite curb of plaza
-        (true, -1.0, -5.5, 12.0, true, VehicleStyle::Bike),
+    let specs: [(bool, f32, f32, f32, bool, VehicleStyle); 26] = [
+        // Parked Crimson Supercar right beside central Starting Point
+        (true, -1.0, 5.8, 13.5, true, VehicleStyle::Supercar),
+        // Parked Street Superbike on opposite curb of Starting Point
+        (true, -1.0, -5.8, 12.0, true, VehicleStyle::Bike),
+        // Parked GTA Orange Muscle Car near Central Plaza East
+        (false, 1.0, 14.5, 16.0, true, VehicleStyle::Muscle),
         // Parked Police Interceptor near plaza north
         (false, 1.0, -16.0, -12.0, true, VehicleStyle::Police),
-        // Active Police Cruisers, Supercars, Motorcycles, Taxis & Sedans on 9x9 avenues
+        // Parked Fire Truck outside City Fire Station (96, -32)
+        (true, 1.0, 74.0, -32.0, true, VehicleStyle::Heavy),
+        // Parked Ambulance outside City Hospital (-32, 32)
+        (true, -1.0, -14.0, 32.0, true, VehicleStyle::Heavy),
+        // Active Police Cruisers, Supercars, Muscle Cars, Bikes, Taxis, Sedans & Buses on 9x9 avenues
         (true, 1.0, -64.0 + 4.8, -140.0, false, VehicleStyle::Police),
         (true, -1.0, -64.0 - 4.8, 120.0, false, VehicleStyle::Supercar),
         (true, 1.0, 64.0 + 4.8, -60.0, false, VehicleStyle::Sedan),
         (true, -1.0, 64.0 - 4.8, 140.0, false, VehicleStyle::Police),
-        (false, 1.0, -64.0 + 4.8, -100.0, false, VehicleStyle::Sedan),
+        (false, 1.0, -64.0 + 4.8, -100.0, false, VehicleStyle::Muscle),
         (false, -1.0, 64.0 - 4.8, 100.0, false, VehicleStyle::Bike),
         (true, 1.0, 128.0 + 4.8, -90.0, false, VehicleStyle::Police),
         (false, -1.0, -128.0 - 4.8, 90.0, false, VehicleStyle::Supercar),
         (true, -1.0, 0.0 + 4.8, 78.0, false, VehicleStyle::Sedan),
-        (true, 1.0, 192.0 + 4.8, -160.0, false, VehicleStyle::Supercar),
+        (true, 1.0, 192.0 + 4.8, -160.0, false, VehicleStyle::Muscle),
         (false, -1.0, 192.0 - 4.8, 150.0, false, VehicleStyle::Police),
-        (true, -1.0, -192.0 - 4.8, 180.0, false, VehicleStyle::Sedan),
+        (true, -1.0, -192.0 - 4.8, 180.0, false, VehicleStyle::Heavy),
         (false, 1.0, -192.0 + 4.8, -140.0, false, VehicleStyle::Bike),
+        (false, 1.0, 0.0 + 4.8, -72.0, false, VehicleStyle::Sedan),
+        // Interstate I-95 Ring Freeway, Central Bay Bridge & Airport Cruisers
+        (false, 1.0, -448.0 + 5.2, -260.0, false, VehicleStyle::Supercar),
+        (false, -1.0, 352.0 - 5.2, 220.0, false, VehicleStyle::Police),
+        (true, 1.0, -448.0 + 5.2, -140.0, false, VehicleStyle::Muscle),
+        (true, -1.0, 448.0 - 5.2, 160.0, false, VehicleStyle::Heavy),
+        (false, 1.0, 0.0 - 5.2, 310.0, false, VehicleStyle::Supercar),
+        (false, -1.0, 452.0, -140.0, true, VehicleStyle::Supercar),
     ];
 
     for (idx, &(axis_z, dir, lane_coord, start, parked, style)) in specs.iter().enumerate() {
@@ -772,9 +1480,11 @@ fn spawn_city_cars(
         };
 
         let (collider, mass) = match style {
-            VehicleStyle::Bike => (Collider::cuboid(0.85, 0.95, 2.35), Mass(320.0)),
-            VehicleStyle::Supercar => (Collider::cuboid(2.15, 0.95, 4.45), Mass(1150.0)),
-            _ => (Collider::cuboid(2.1, 1.1, 4.3), Mass(1200.0)),
+            VehicleStyle::Bike => (Collider::cuboid(0.95, 1.05, 2.25), Mass(320.0)),
+            VehicleStyle::Supercar => (Collider::cuboid(2.35, 1.05, 4.6), Mass(1150.0)),
+            VehicleStyle::Muscle => (Collider::cuboid(2.3, 1.15, 4.8), Mass(1320.0)),
+            VehicleStyle::Heavy => (Collider::cuboid(2.45, 1.85, 5.8), Mass(2600.0)),
+            _ => (Collider::cuboid(2.25, 1.2, 4.7), Mass(1250.0)),
         };
 
         commands
@@ -786,10 +1496,12 @@ fn spawn_city_cars(
                         0.0
                     } else {
                         match style {
-                            VehicleStyle::Police => 20.5,
-                            VehicleStyle::Supercar => 22.0,
-                            VehicleStyle::Bike => 18.5,
-                            VehicleStyle::Sedan => 14.0 + (idx % 3) as f32 * 2.5,
+                            VehicleStyle::Police => 21.0,
+                            VehicleStyle::Supercar => 23.0,
+                            VehicleStyle::Muscle => 20.0,
+                            VehicleStyle::Bike => 19.0,
+                            VehicleStyle::Heavy => 12.5,
+                            VehicleStyle::Sedan => 14.5 + (idx % 3) as f32 * 2.5,
                         }
                     },
                     lane_coord,
@@ -798,7 +1510,7 @@ fn spawn_city_cars(
                     is_police,
                     style,
                     driver_controlled: false,
-                    health: 100.0,
+                    health: if style == VehicleStyle::Heavy { 180.0 } else { 100.0 },
                 },
                 Transform::from_translation(pos).with_rotation(rot),
                 Visibility::Visible,
@@ -816,51 +1528,69 @@ fn spawn_city_cars(
                 VehicleStyle::Bike => {
                     car.spawn((
                         tracked_glb_scene_root(asset_server, tracked, GLB_CAR_BIKE),
-                        Transform::from_xyz(0.0, 0.06, 0.0).with_scale(Vec3::new(1.12, 1.18, 1.24)),
+                        Transform::from_xyz(0.0, -0.52, 0.0),
                     ));
                 }
                 VehicleStyle::Supercar => {
                     car.spawn((
                         tracked_glb_scene_root(asset_server, tracked, GLB_CAR_SUPERCAR),
-                        Transform::from_xyz(0.0, -0.58, 0.0).with_scale(Vec3::new(1.75, 1.40, 1.62)),
+                        Transform::from_xyz(0.0, -0.55, 0.0),
+                    ));
+                }
+                VehicleStyle::Muscle => {
+                    car.spawn((
+                        tracked_glb_scene_root(asset_server, tracked, GLB_CAR_MUSCLE),
+                        Transform::from_xyz(0.0, -0.56, 0.0),
                     ));
                 }
                 VehicleStyle::Police => {
                     car.spawn((
                         tracked_glb_scene_root(asset_server, tracked, GLB_CAR_POLICE),
-                        Transform::from_xyz(0.0, -0.62, 0.0).with_scale(Vec3::new(1.42, 1.35, 1.48)),
+                        Transform::from_xyz(0.0, -0.58, 0.0),
                     ));
                 }
-                VehicleStyle::Sedan => {
-                    let use_taxi = idx % 2 == 1;
-                    let (path, scale) = if use_taxi {
-                        (GLB_CAR_TAXI, Vec3::new(1.42, 1.32, 1.54))
-                    } else {
-                        (GLB_CAR_SEDAN, Vec3::new(1.42, 1.35, 1.62))
+                VehicleStyle::Heavy => {
+                    let path = match idx % 3 {
+                        0 => GLB_CAR_BUS,
+                        1 => GLB_CAR_FIRETRUCK,
+                        _ => GLB_CAR_AMBULANCE,
                     };
                     car.spawn((
                         tracked_glb_scene_root(asset_server, tracked, path),
-                        Transform::from_xyz(0.0, -0.62, 0.0).with_scale(scale),
+                        Transform::from_xyz(0.0, -0.60, 0.0),
+                    ));
+                }
+                VehicleStyle::Sedan => {
+                    let path = if idx % 2 == 1 {
+                        GLB_CAR_TAXI
+                    } else {
+                        GLB_CAR_SEDAN
+                    };
+                    car.spawn((
+                        tracked_glb_scene_root(asset_server, tracked, path),
+                        Transform::from_xyz(0.0, -0.58, 0.0),
                     ));
                 }
             });
     }
 
-    // 7. City People (Animated CC0 GLB Citizens + Armed Syndicate Hostile Guards)
+    // 7. City People (Animated CC0/MIT GTA Citizens + Realistic Armed Tactical SWAT Guards)
     let npc_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let hostile_marker_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(1.0, 0.22, 0.20),
         unlit: true,
         ..default()
     });
-    // Animation clip index 2 = Walk, index 3 = Sprint in Kenney CC0 Mini Characters
-    let (citizen_graph, citizen_walk, citizen_sprint) =
-        build_character_anim_graph(asset_server, graphs, GLB_CHAR_NPC, 2, Some(3));
-    let (guard_graph, guard_walk, guard_sprint) =
-        build_character_anim_graph(asset_server, graphs, GLB_CHAR_GUARD, 2, Some(3));
+    // Realistic PBR Soldier.glb variants for Citizens & SWAT Guards: 0=Idle, 3=Walk, 1=Run (1.83m, faces -Z)
+    let (citizen_m_graph, citizen_m_idle, citizen_m_walk, citizen_m_run, _) =
+        build_full_character_anim_graph(asset_server, graphs, GLB_CHAR_NPC, 0, Some(3), Some(1), None);
+    let (citizen_f_graph, citizen_f_idle, citizen_f_walk, citizen_f_run, _) =
+        build_full_character_anim_graph(asset_server, graphs, GLB_CHAR_NPC_FEMALE, 0, Some(3), Some(1), None);
+    let (guard_graph, guard_idle, guard_walk, guard_run, _) =
+        build_full_character_anim_graph(asset_server, graphs, GLB_CHAR_GUARD, 0, Some(3), Some(1), None);
 
     // (x, z, axis_z, dir, hostile)
-    let npc_specs: [(f32, f32, bool, f32, bool); 16] = [
+    let npc_specs: [(f32, f32, bool, f32, bool); 18] = [
         (-13.5, 18.0, true, 1.0, false),
         (13.5, -18.0, true, -1.0, false),
         (-22.0, -13.5, false, 1.0, false),
@@ -871,27 +1601,58 @@ fn spawn_city_cars(
         (-13.5, -54.0, true, -1.0, false),
         (76.0, 13.5, false, -1.0, false),
         (-76.0, -13.5, false, 1.0, false),
+        // Armed Tactical SWAT / Syndicate Guards around Police HQ, Bank, Gas Station & Plaza
         (36.0, 26.0, true, 1.0, true),
         (42.0, 32.0, false, -1.0, true),
         (-34.0, 28.0, true, -1.0, true),
         (-40.0, 34.0, false, 1.0, true),
-        (4.0, -38.0, false, 1.0, true),
+        (22.0, -84.0, false, 1.0, true),
+        (38.0, -82.0, true, -1.0, true),
+        (-22.0, 84.0, false, 1.0, true),
         (-26.0, -28.0, true, 1.0, true),
     ];
 
     for (i, &(nx, nz, axis_z, dir, hostile)) in npc_specs.iter().enumerate() {
         let home = Vec3::new(nx, 0.0, nz);
-        let (char_path, graph_handle, idle_node, run_node) = if hostile {
-            (GLB_CHAR_GUARD, guard_graph.clone(), guard_walk, guard_sprint)
-        } else {
-            (GLB_CHAR_NPC, citizen_graph.clone(), citizen_walk, citizen_sprint)
-        };
+        let is_female = !hostile && i % 2 == 1;
+        let (char_path, graph_handle, idle_node, walk_node, run_node, char_scale, yaw_fix) =
+            if hostile {
+                (
+                    GLB_CHAR_GUARD,
+                    guard_graph.clone(),
+                    guard_idle,
+                    guard_walk,
+                    guard_run,
+                    1.02_f32,
+                    0.0_f32,
+                )
+            } else if is_female {
+                (
+                    GLB_CHAR_NPC_FEMALE,
+                    citizen_f_graph.clone(),
+                    citizen_f_idle,
+                    citizen_f_walk,
+                    citizen_f_run,
+                    0.96_f32,
+                    0.0_f32,
+                )
+            } else {
+                (
+                    GLB_CHAR_NPC,
+                    citizen_m_graph.clone(),
+                    citizen_m_idle,
+                    citizen_m_walk,
+                    citizen_m_run,
+                    1.0_f32,
+                    0.0_f32,
+                )
+            };
         commands
             .spawn((
                 NpcCitizen {
                     hostile,
-                    health: if hostile { 85.0 } else { 40.0 },
-                    max_health: if hostile { 85.0 } else { 40.0 },
+                    health: if hostile { 90.0 } else { 40.0 },
+                    max_health: if hostile { 90.0 } else { 40.0 },
                     axis_z,
                     dir,
                     speed: if hostile { 3.2 } else { 2.4 + (i % 3) as f32 * 0.35 },
@@ -905,24 +1666,27 @@ fn spawn_city_cars(
                 Visibility::Visible,
             ))
             .with_children(|npc| {
-                // Rotate child .glb by PI so Kenney +Z forward matches Bevy NPC yaw convention
                 npc.spawn((
                     tracked_glb_scene_root(asset_server, tracked, char_path),
-                    Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::PI))
-                        .with_scale(Vec3::splat(2.55)),
+                    Transform::from_rotation(Quat::from_rotation_y(yaw_fix))
+                        .with_scale(Vec3::splat(char_scale)),
                     GlbCharacterAnim {
                         graph_handle,
                         idle_node,
+                        walk_node,
                         run_node,
-                        swing_node: None,
+                        jump_node: None,
+                        desired_state: CharAnimState::Walk,
+                        active_state: CharAnimState::Idle,
+                        player_entity: None,
                     },
                 ));
                 if hostile {
-                    // Compact glowing red target pip above armed Syndicate guards
+                    // Compact glowing red target pip above armed SWAT / Syndicate guards
                     npc.spawn((
                         Mesh3d(npc_cube.clone()),
                         MeshMaterial3d(hostile_marker_mat.clone()),
-                        Transform::from_xyz(0.0, 2.15, 0.0)
+                        Transform::from_xyz(0.0, 2.25, 0.0)
                             .with_scale(Vec3::new(0.22, 0.22, 0.22)),
                     ));
                 }
@@ -1128,21 +1892,21 @@ pub(crate) fn update_traffic_cars(
         if car.axis_z {
             vel.x = (car.lane_coord - pos.x) * 4.0;
             vel.z = car.dir * car.speed;
-            if pos.z > MAP_HALF_EXTENT - 10.0 {
-                pos.z = -(MAP_HALF_EXTENT - 10.0);
+            if pos.z > TRAFFIC_WRAP_EXTENT {
+                pos.z = -TRAFFIC_WRAP_EXTENT;
                 tf.translation = pos.0;
-            } else if pos.z < -(MAP_HALF_EXTENT - 10.0) {
-                pos.z = MAP_HALF_EXTENT - 10.0;
+            } else if pos.z < -TRAFFIC_WRAP_EXTENT {
+                pos.z = TRAFFIC_WRAP_EXTENT;
                 tf.translation = pos.0;
             }
         } else {
             vel.z = (car.lane_coord - pos.z) * 4.0;
             vel.x = car.dir * car.speed;
-            if pos.x > MAP_HALF_EXTENT - 10.0 {
-                pos.x = -(MAP_HALF_EXTENT - 10.0);
+            if pos.x > TRAFFIC_WRAP_EXTENT {
+                pos.x = -TRAFFIC_WRAP_EXTENT;
                 tf.translation = pos.0;
-            } else if pos.x < -(MAP_HALF_EXTENT - 10.0) {
-                pos.x = MAP_HALF_EXTENT - 10.0;
+            } else if pos.x < -TRAFFIC_WRAP_EXTENT {
+                pos.x = TRAFFIC_WRAP_EXTENT;
                 tf.translation = pos.0;
             }
         }
@@ -1320,3 +2084,135 @@ pub(crate) fn update_supply_pickups(
         }
     }
 }
+
+pub(crate) fn update_day_night_cycle(
+    time: Res<Time>,
+    mut cycle: ResMut<DayNightCycle>,
+    mut clear_color: Option<ResMut<ClearColor>>,
+    mut ambient: Option<ResMut<GlobalAmbientLight>>,
+    mut sun_q: Query<(&mut DirectionalLight, &mut Transform), With<SunLight>>,
+    mut fog_q: Query<&mut DistanceFog>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    // Gentle 4-minute GTA day/sunset/twilight cycle (never pitch black so streets stay playable)
+    cycle.time_of_day = (cycle.time_of_day + dt / 240.0) % 1.0;
+    let angle = cycle.time_of_day * std::f32::consts::TAU;
+    let sun_h = angle.sin(); // -1..1
+    let day_t = ((sun_h + 0.35) / 1.35).clamp(0.0, 1.0);
+    let sunset_t = (1.0 - (sun_h - 0.12).abs() * 3.2).clamp(0.0, 1.0);
+
+    let sun_pos = Vec3::new(angle.cos() * 160.0, sun_h.max(0.18) * 175.0, 95.0);
+    for (mut light, mut tf) in &mut sun_q {
+        *tf = Transform::from_translation(sun_pos).looking_at(Vec3::ZERO, Vec3::Y);
+        let r = 0.62 + 0.38 * day_t + 0.12 * sunset_t;
+        let g = 0.68 + 0.24 * day_t - 0.16 * sunset_t;
+        let b = 0.92 - 0.18 * day_t - 0.32 * sunset_t;
+        light.color = Color::srgb(r.clamp(0.35, 1.0), g.clamp(0.35, 0.96), b.clamp(0.32, 1.0));
+        light.illuminance = 10_500.0 + day_t * 20_500.0;
+    }
+
+    if let Some(ref mut amb) = ambient {
+        amb.brightness = 640.0 + day_t * 480.0;
+    }
+
+    let sky_r = (0.09 + day_t * 0.20 + sunset_t * 0.36).clamp(0.07, 0.72);
+    let sky_g = (0.13 + day_t * 0.31 + sunset_t * 0.16).clamp(0.10, 0.58);
+    let sky_b = (0.26 + day_t * 0.42 - sunset_t * 0.12).clamp(0.22, 0.76);
+    if let Some(ref mut cc) = clear_color {
+        cc.0 = Color::srgb(sky_r, sky_g, sky_b);
+    }
+    for mut fog in &mut fog_q {
+        fog.color = Color::srgba(
+            (sky_r + 0.12).min(0.85),
+            (sky_g + 0.10).min(0.76),
+            (sky_b + 0.08).min(0.84),
+            1.0,
+        );
+    }
+}
+
+pub(crate) fn update_service_zones(
+    time: Res<Time>,
+    session: Res<GameSession>,
+    mut vitals: ResMut<PlayerVitals>,
+    mut weapons: ResMut<WeaponLoadout>,
+    mut mission: ResMut<StoryMissionState>,
+    mut sfx: ResMut<SfxQueue>,
+    hero_q: Query<&Transform, With<Hero>>,
+    mut zones_q: Query<(&mut ServiceZone, &mut Transform), Without<Hero>>,
+) {
+    if session.phase != GamePhase::Playing {
+        return;
+    }
+    let dt = time.delta_secs();
+    let Ok(hero_tf) = hero_q.single() else {
+        return;
+    };
+
+    for (mut zone, mut tf) in &mut zones_q {
+        tf.rotate_y(dt * 1.4);
+        if zone.cooldown > 0.0 {
+            zone.cooldown = (zone.cooldown - dt).max(0.0);
+            continue;
+        }
+        let dist_sq = Vec2::new(
+            hero_tf.translation.x - tf.translation.x,
+            hero_tf.translation.z - tf.translation.z,
+        )
+        .length_squared();
+        if dist_sq > 16.0 {
+            continue;
+        }
+
+        match zone.kind {
+            ServiceKind::PayNSpray => {
+                let needs_service = vitals.wanted_stars > 0
+                    || vitals.health < vitals.max_health - 5.0
+                    || vitals.armor < vitals.max_armor - 5.0;
+                if needs_service && vitals.cash >= 250 {
+                    vitals.cash -= 250;
+                    vitals.wanted_stars = 0;
+                    vitals.wanted_heat = 0.0;
+                    vitals.health = vitals.max_health;
+                    vitals.armor = vitals.max_armor;
+                    zone.cooldown = 6.0;
+                    mission.banner_text = "PAY 'N' SPRAY — WANTED CLEARED & REPAIRED (-$250)".into();
+                    mission.banner_timer = 3.0;
+                    sfx.push(SfxEvent::MissionComplete);
+                }
+            }
+            ServiceKind::AmmuNation => {
+                if vitals.cash >= 200 {
+                    vitals.cash -= 200;
+                    weapons.refill_all();
+                    vitals.armor = vitals.max_armor;
+                    zone.cooldown = 6.0;
+                    mission.banner_text = "AMMU-NATION — FULL ARSENAL & ARMOR (-$200)".into();
+                    mission.banner_timer = 3.0;
+                    sfx.push(SfxEvent::Reload);
+                    sfx.push(SfxEvent::Pickup);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn update_explosive_barrels(
+    time: Res<Time>,
+    mut barrels_q: Query<(&mut ExplosiveBarrel, &mut Visibility)>,
+) {
+    let dt = time.delta_secs();
+    for (mut barrel, mut vis) in &mut barrels_q {
+        if barrel.exploded {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            barrel.respawn_timer -= dt;
+            if barrel.respawn_timer <= 0.0 {
+                barrel.exploded = false;
+                *vis = Visibility::Visible;
+            }
+        }
+    }
+}
+

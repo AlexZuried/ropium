@@ -43,6 +43,7 @@ export interface MinimapSnapshot {
   tanks: Array<{ x: number; z: number }>;
   cores: Array<{ x: number; z: number }>;
   hostiles: Array<{ x: number; z: number }>;
+  serviceZones: Array<{ x: number; z: number; kind: 'pay_n_spray' | 'ammu_nation' }>;
 }
 
 export interface TelemetrySnapshot {
@@ -144,6 +145,8 @@ export class RopeHeroEngine {
   private _tmpColor = new THREE.Color();
 
   private keyLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private dayPhase = 0.22; // Starts at warm Vice-City golden hour -> full day -> sunset -> neon night
 
   constructor(
     container: HTMLElement,
@@ -190,10 +193,10 @@ export class RopeHeroEngine {
     this.scene = new THREE.Scene();
     const horizonFogColor = 0x1b2d4b;
     this.scene.background = new THREE.Color(horizonFogColor);
-    this.scene.fog = new THREE.FogExp2(horizonFogColor, 0.0019);
+    this.scene.fog = new THREE.FogExp2(horizonFogColor, 0.00068);
 
     // Procedural GTA Golden-Hour / Twilight Atmospheric Sky Dome with glowing sun disc
-    const skyGeo = new THREE.SphereGeometry(760, 24, 16);
+    const skyGeo = new THREE.SphereGeometry(1750, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -237,7 +240,7 @@ export class RopeHeroEngine {
       68,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.2,
-      900
+      1950
     );
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -245,8 +248,8 @@ export class RopeHeroEngine {
     this.scene.environment = this.envRT.texture;
     pmrem.dispose();
 
-    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x263248, 1.15);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x263248, 1.15);
+    this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xffe3b8, 2.65);
     this.keyLight.position.copy(this._keyLightOffset);
@@ -762,9 +765,47 @@ export class RopeHeroEngine {
         this.city.cores,
         this.city.npcs,
         this.city.pickups,
+        this.city.barrels,
+        this.city.serviceZones,
         this.settings.drivingMode,
         dt
       );
+
+      // Dynamic GTA Day / Golden Sunset / Neon Night atmospheric cycle (~4 min full day)
+      this.dayPhase = (this.dayPhase + dt / 240) % 1.0;
+      const sunAngle = this.dayPhase * Math.PI * 2;
+      const sunElev = Math.sin(sunAngle); // -1..+1
+      const dayBlend = THREE.MathUtils.clamp((sunElev + 0.15) / 0.85, 0, 1);
+      const sunsetGlow = Math.max(0, 1 - Math.abs(sunElev - 0.12) * 3.4);
+
+      const skyMat = this.skyDome.material as THREE.ShaderMaterial;
+      skyMat.uniforms.uSunDir.value
+        .set(Math.cos(sunAngle) * 0.72, Math.max(0.06, sunElev * 0.8 + 0.12), 0.34)
+        .normalize();
+      skyMat.uniforms.uTopColor.value
+        .setRGB(
+          0.03 + dayBlend * 0.08,
+          0.05 + dayBlend * 0.24,
+          0.12 + dayBlend * 0.44
+        );
+      skyMat.uniforms.uMidColor.value
+        .setRGB(
+          0.07 + dayBlend * 0.16 + sunsetGlow * 0.22,
+          0.12 + dayBlend * 0.32 + sunsetGlow * 0.06,
+          0.24 + dayBlend * 0.42
+        );
+      skyMat.uniforms.uHorizonColor.value
+        .setRGB(
+          0.12 + dayBlend * 0.38 + sunsetGlow * 0.46,
+          0.14 + dayBlend * 0.38 + sunsetGlow * 0.2,
+          0.26 + dayBlend * 0.36
+        );
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.copy(skyMat.uniforms.uMidColor.value);
+      }
+      this.keyLight.intensity = 0.85 + dayBlend * 2.1;
+      this.keyLight.color.setRGB(1.0, 0.76 + dayBlend * 0.2, 0.56 + dayBlend * 0.32);
+      this.hemiLight.intensity = 0.55 + dayBlend * 0.75;
 
       // Snap camera behind vehicle immediately upon entering, or reset behind Starting Point on respawn
       if (this.physics.justEnteredVehicle) {
@@ -1145,6 +1186,11 @@ export class RopeHeroEngine {
             hostiles: this.city.npcs
               .filter((n) => n.hostile && n.respawnTimer <= 0)
               .map((n) => ({ x: n.position.x, z: n.position.z })),
+            serviceZones: this.city.serviceZones.map((z) => ({
+              x: z.position.x,
+              z: z.position.z,
+              kind: z.kind,
+            })),
           },
         });
       }
@@ -1174,6 +1220,7 @@ export class RopeHeroEngine {
     this.envRT.dispose();
     this.city.cancelAsyncLoads();
     this.city.disposables.forEach((d) => d.dispose());
+    this.heroRig.activeGlb?.mixer.stopAllAction();
     this.heroRig.disposables.forEach((d) => d.dispose());
 
     this.ropeMesh.geometry.dispose();

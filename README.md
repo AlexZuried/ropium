@@ -8,21 +8,21 @@
 
 ## Key Features
 
-- **Expanded 8×8 GTA Metropolis (580m × 580m)**:
-  - 9×9 paved 4-lane avenues with intersections, crosswalks, streetlights, central spawn plaza fountain, and 24 boulevard palm trees.
-  - **Iconic Landmarks**: Police HQ (`(32, 32)`), City Hospital (`(-32, 32)`), and Downtown Cinema (`(96, 32)`).
-  - **5 Distinct Districts**: Downtown skyscraper core, mid-ring suburban neighborhoods, outer commercial/industrial warehouses, 2 lush city parks (`(-96, -32)`, `(96, -96)`), 3 Helipad Yards, and 3 Armor Tank Depots.
-- **30 Bundled CC0 3D `.glb` Models (~10.8 MB total)**:
-  - Detailed low-to-medium poly 3D models for supercars, sedans, taxis, police cruisers, superbikes, helicopters, battle tanks, rigged citizens & syndicate guards, skyscrapers, landmarks, parks, and suburban homes — balanced for smooth mobile FPS and compact APK size.
+- **Massive 1.44 km × 1.44 km GTA Open-World Map — San Verano & Bay County (see `map.md`)**:
+  - **9 Distinct Districts**: Downtown San Verano, Vinecrest Hills, Oakwood Residential, Neon Strip & Entertainment, Golden Palm Beach & Del Verano Pier, Eastside Industrial, Port Verano Container Docks, San Verano International Airport (`Runway 09L/27R`, terminal, 3 hangars, 36m ATC tower), and Bay County Countryside & Alpine Peaks.
+  - **Complete Road, Highway, Bridge & Tunnel Network**: 9×9 paved urban avenues, Interstate `I-95` Ring Freeway, `I-10` Liberty Blvd, `US-1` Verano Pkwy, **5 Verano River Bridges** (including the flagship Central Bay Suspension Bridge), and the drivable **Kronos Mountain Tunnel** beneath Mount Kronos (`142m`) + Eagle Peak & Redrock Mesa overlooking Mirror Lake.
+  - **Professional GTA Bird's-Eye Cartographic Map & Radar**: Top-down terrain elevation contours, layered highway shields & street labels, district directory, zoom/pan controls, waypoint pinning, and fast-travel teleportation.
+  - **Iconic Landmarks & Interactive World Systems**: Central Bank (`(32, -96)`), Pay 'n' Spray (`(-16, 96)`), Ammu-Nation (`(16, -24)`), Police HQ, City Hospital, Cinema, Vice Grand Hotel, Fire HQ, Shopping Mall, Metropolis Stadium, 3 regional Helipads, 3 regional Armor Tank Depots, 12 shootable explosive barrels, and dynamic Day / Golden Sunset / Night lighting.
+- **52 Bundled Open-License GTA `.glb` Models (100% Bevy 0.20 & Three.js Compatible)**:
+  - Sourced from open GitHub repositories and pre-processed (`dequantize` + meshopt decode + root-centered real-world meters) so every `.glb` has zero unsupported extensions (`reqExt: []`) for native Bevy 0.20 + Android Vulkan and WebGL.
+  - **Vehicles**: Sleek supercar, muscle car, police cruiser, sedan, taxi, superbike, police Maverick helicopter, ambulance, firetruck, city bus, and armored battle tank.
+  - **Animated Characters & 3D Weapons**: 4 playable rigged heroes (`VEX`, `KIRA`, `BRUTUS`, `NOVA` with Idle/Walk/Sprint/Jump clips), realistic animated tactical SWAT guards (`Soldier.glb`), male/female pedestrians, and 3D held weapons (`pistol`, `smg`, `shotgun`, `railgun`).
 - **Real Asset Loading Screen**:
-  - Both the Bevy engine and WebGL preview track every map, vehicle, and character `.glb` asset (plus textures) on launch and hold the loading overlay until assets are ready (with an automatic offline failsafe).
-- **Physics, Rope Swinging & Vehicles**:
+  - Both the Bevy engine and WebGL preview track every map, vehicle, and character `.glb` asset on launch and hold the loading overlay until assets are ready.
+- **Physics, Rope Swinging, Driving & Combat**:
   - Elastic grapple-rope swinging onto skyscraper edges, sprint boost, jump, and shockwave ground slam.
-  - Enter & drive any street vehicle (supercar, superbike, police cruiser, sedan, taxi), pilot 3D helicopters with spinning rotors, or command armored battle tanks with firing shells.
-  - GTA-style mobile driving pedals (steer left/right, gas, brake/reverse) plus dual-stick touch HUD.
-- **Combat, Arsenal & Storylines**:
-  - 4 playable operatives, 4 firearms + rope grapple, ADS zoom, reload, health/armor pickups, 5-star wanted level, and 3 playable mission storylines.
-  - Dark & light hacker-terminal UI theme with interactive full-city minimap and fast-travel teleport.
+  - Auto-follow GTA driving camera, GTA mobile driving pedals (steer left/right, gas, brake/reverse), realistic multi-stage explosions, and procedural GTA sound effects (gunfire, explosions, sirens, tire screech, crashes, horn, engine).
+  - 3 landmark-tied GTA storylines (`CENTRAL BANK HEIST`, `STREET KING`, `CITY GUARDIAN`), 5-star wanted level, and starting-point respawn after WASTED.
 - **Android Stability & Diagnostics**:
   - Includes an in-app **Android Crash Reporter** (`CrashActivity` / panic hook) that captures `RustStdoutStderr`, `AndroidRuntime`, `DEBUG`, and `libc` logs automatically if a crash occurs.
   - Applies the upstream `wgpu-hal` Vulkan descriptor pool fragmentation fix (`gfx-rs/wgpu#10264` + `#10124`) for ARM Mali GPUs (e.g., OPPO Reno 7 / Mali-G68) and PowerVR compatibility.
@@ -61,13 +61,14 @@
 
 ```text
 .
+├── map.md                       # Master San Verano & Bay County GTA world blueprint
 ├── src/                         # React + Three.js WebGL preview
 │   ├── App.tsx                  # Loading screen, HUD, menus, theme toggle
-│   ├── components/              # Minimap, TouchControls, BevyDrawer
-│   └── game/                    # city.ts, glbLoader.ts, physics.ts, RopeHeroEngine.ts
-├── public/assets/models/        # WebGL .glb models & textures
+│   ├── components/              # Minimap (GTA cartographic atlas), TouchControls, BevyDrawer
+│   └── game/                    # worldMapData.ts, worldLandscapes.ts, city.ts, glbLoader.ts, physics.ts, RopeHeroEngine.ts
+├── public/assets/models/        # WebGL .glb models & textures (mirrored from Bevy)
 ├── bevy-rope-hero/              # Native Rust Bevy 0.20 + Avian3D 0.8 game
-│   ├── src/                     # lib.rs, city.rs, physics.rs, hero.rs, assets_loader.rs, ...
+│   ├── src/                     # lib.rs, city.rs, physics.rs, hero.rs, touch_controls.rs, ...
 │   ├── assets/models/           # Bundled Bevy .glb models & textures
 │   ├── android/                 # Android Gradle project + CrashActivity
 │   └── patches/                 # Upstream wgpu-hal Vulkan Mali patch
@@ -111,32 +112,23 @@ Replace any `.glb` file in **both** `bevy-rope-hero/assets/models/` and `public/
 
 | Category | Relative Path | Used For |
 | --- | --- | --- |
-| Vehicles | `cars/supercar.glb` | Hero & street supercars |
-| Vehicles | `cars/sedan.glb` | Civilian traffic sedans |
-| Vehicles | `cars/taxi.glb` | City taxis |
-| Vehicles | `cars/police.glb` | Police cruisers |
-| Vehicles | `cars/bike.glb` | Street superbikes |
-| Vehicles | `cars/helicopter.glb` | Flyable helipad aircraft |
-| Vehicles | `cars/tank.glb` | Armored battle tanks |
-| Characters | `characters/hero.glb` | Hero character model |
-| Characters | `characters/npc.glb` | Rigged strolling citizens |
-| Characters | `characters/guard.glb` | Rigged syndicate guards |
-| Landmarks | `maps/police_station.glb` | Downtown Police HQ `(32, 32)` |
-| Landmarks | `maps/hospital.glb` | City Hospital `(-32, 32)` |
-| Landmarks | `maps/cinema.glb` | Downtown Cinema `(96, 32)` |
-| Landmarks | `maps/fountain.glb` | Central Spawn Plaza fountain |
-| Nature | `maps/palm_tree.glb` | Boulevard palm trees |
-| Nature | `maps/suburban/park_trees.glb` | Lush city parks |
-| Buildings | `maps/skyscraper_a.glb` – `skyscraper_e.glb` | Downtown skyscrapers |
-| Buildings | `maps/downtown_highrise.glb`, `seafront_apt.glb` | High-rise & seafront towers |
-| Buildings | `maps/downtown_office.glb`, `street_shop.glb`, `warehouse.glb` | Commercial & industrial blocks |
-| Buildings | `maps/suburban/building_small_a.glb` – `c.glb`, `building_garage.glb` | Suburban houses & garages |
+| Vehicles | `cars/supercar.glb`, `cars/muscle.glb` | Hero supercars & street muscle cars |
+| Vehicles | `cars/sedan.glb`, `cars/taxi.glb`, `cars/police.glb` | Civilian traffic, taxis & police cruisers |
+| Vehicles | `cars/bike.glb`, `cars/helicopter.glb`, `cars/tank.glb` | Superbikes, Police Maverick & battle tanks |
+| Vehicles | `cars/ambulance.glb`, `cars/firetruck.glb`, `cars/bus.glb` | Heavy emergency & city transit fleet |
+| Characters | `characters/hero.glb`, `hero_kira.glb`, `hero_brutus.glb`, `hero_nova.glb` | 4 playable animated GTA operatives |
+| Characters | `characters/npc.glb`, `characters/npc_female.glb`, `characters/guard.glb` | Rigged citizens & SWAT tactical guards |
+| Weapons | `weapons/pistol.glb`, `smg.glb`, `shotgun.glb`, `railgun.glb` | 3D held firearms |
+| Landmarks | `maps/bank.glb`, `gas_station.glb`, `hotel.glb`, `fire_station.glb`, `shopping_mall.glb`, `stadium.glb` | Central Bank, Pay 'n' Spray, Vice Hotel, Fire HQ, Mall & Stadium |
+| Landmarks | `maps/police_station.glb`, `hospital.glb`, `cinema.glb`, `fountain.glb` | Police HQ, Hospital, Cinema & Spawn Fountain |
+| Street Props | `props/barrel.glb`, `semaforo.glb`, `poste_luz.glb`, `bus_stop.glb`, `hydrant.glb`, `bench.glb` | Explosive barrels & GTA street furniture |
+| Buildings | `maps/skyscraper_a.glb` – `e.glb`, `downtown_highrise.glb`, `seafront_apt.glb`, `suburban/*.glb` | Downtown, suburban & industrial blocks |
 
 ---
 
-## Asset Attribution
+## Asset Attribution (Open-Source GitHub Repositories)
 
-All bundled 3D `.glb` models and textures are **CC0 1.0 Public Domain**:
-- **Kenney** (`Car Kit`, `City Kit Commercial`, `Mini Characters`, `Starter-Kit-City-Builder`) — CC0 1.0
-- **Retro Urban Kit** (`downtown_highrise`, `downtown_office`, `seafront_apt`, `street_shop`, `warehouse`, `fountain`, `palm_tree`) — CC0 1.0
-- **Mint Free 3D Models** (`helicopter`, `tank`, `bike`, `police_station`, `hospital`, `cinema`) — CC0 1.0
+All bundled 3D `.glb` assets are realistic mid-poly PBR models (~8,000–20,000 triangles with Albedo, Normal, and MetallicRoughness maps) sourced from permissive open-source GitHub repositories and optimized/normalized (`reqExt: []`) for 100% Bevy 0.20 (Android Vulkan + WASM) and Three.js compatibility:
+- **`mintdotgg/free-3d-models`** (CC0 1.0) — Realistic mid-poly PBR vehicles (`supercar`, `muscle`, `police`, `sedan`, `taxi`, `bike`, `ambulance`, `firetruck`, `bus`, `helicopter`, `tank`), downtown skyscrapers, suburban houses, commercial/industrial blocks, all 9 GTA landmarks (`bank`, `gas_station`, `hotel`, `fire_station`, `shopping_mall`, `stadium`, `police_station`, `hospital`, `cinema`), coconut palms, oak park trees, and street props (`barrel`, `semaforo`, `poste_luz`, `bus_stop`, `hydrant`, `bench`).
+- **`mrdoob/three.js`** (MIT) — Realistic metallic armored playable heroes (`Xbot.glb` → `hero.glb`, `hero_kira.glb`, `hero_brutus.glb`, `hero_nova.glb` with 7 animation clips) and realistic PBR rigged tactical SWAT guards & citizens (`Soldier.glb` → `guard.glb`, `npc.glb`, `npc_female.glb` with Idle/Walk/Run clips).
+- **`andrewnakas/deadops-cleanroom`** (CC0) — 3D held firearms (`pistol.glb`, `smg.glb`, `shotgun.glb`, `railgun.glb`).
