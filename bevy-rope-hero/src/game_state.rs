@@ -1,4 +1,7 @@
+use bevy::asset::LoadState;
 use bevy::prelude::*;
+
+use crate::assets_loader::TrackedGlbAssets;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum GamePhase {
@@ -28,6 +31,7 @@ pub enum DrivingControlMode {
 pub struct GameSession {
     pub phase: GamePhase,
     pub load_progress: f32,
+    pub load_status: String,
     pub return_to_playing: bool,
 }
 
@@ -36,6 +40,7 @@ impl Default for GameSession {
         Self {
             phase: GamePhase::Loading,
             load_progress: 0.0,
+            load_status: "LOADING METROPOLIS, VEHICLES & CHARACTERS...".into(),
             return_to_playing: false,
         }
     }
@@ -563,12 +568,55 @@ pub(crate) fn tick_loading_and_vitals(
     mut mission: ResMut<StoryMissionState>,
     mut weapons: ResMut<WeaponLoadout>,
     selected_char: Res<SelectedCharacter>,
+    asset_server: Option<Res<AssetServer>>,
+    tracked: Option<ResMut<TrackedGlbAssets>>,
 ) {
     let dt = time.delta_secs().min(0.05);
 
     if session.phase == GamePhase::Loading {
-        session.load_progress = (session.load_progress + dt * 0.92).min(1.0);
-        if session.load_progress >= 1.0 {
+        let mut target_ratio = 1.0_f32;
+        let mut all_ready = true;
+        let mut loaded_count = 0_usize;
+        let mut total_count = 0_usize;
+
+        if let (Some(server), Some(mut tracker)) = (asset_server, tracked) {
+            tracker.elapsed += dt;
+            total_count = tracker.ids.len();
+            if total_count > 0 {
+                for &id in &tracker.ids {
+                    let is_done = server.is_loaded_with_dependencies(id)
+                        || matches!(server.get_load_state(id), Some(LoadState::Failed(_)));
+                    if is_done {
+                        loaded_count += 1;
+                    }
+                }
+                let raw_ratio = loaded_count as f32 / total_count as f32;
+                let timed_out = tracker.elapsed >= 12.0;
+                all_ready = loaded_count >= total_count || timed_out;
+                target_ratio = if all_ready { 1.0 } else { raw_ratio.min(0.96) };
+            }
+        }
+
+        let step = if all_ready { dt * 1.8 } else { dt * 0.95 };
+        if session.load_progress < target_ratio {
+            session.load_progress = (session.load_progress + step).min(target_ratio);
+        }
+
+        if total_count > 0 {
+            let stage = if session.load_progress < 0.35 {
+                "LOADING 8x8 GTA METROPOLIS"
+            } else if session.load_progress < 0.72 {
+                "LOADING VEHICLES, HELI & TANK"
+            } else if !all_ready {
+                "LOADING CHARACTERS & TEXTURES"
+            } else {
+                "WORLD READY"
+            };
+            session.load_status = format!("{stage} ({loaded_count}/{total_count})");
+        }
+
+        if all_ready && session.load_progress >= 0.995 {
+            session.load_progress = 1.0;
             session.phase = GamePhase::MainMenu;
         }
     }

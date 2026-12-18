@@ -30,6 +30,7 @@ import {
   type RopiumSettings,
   type StorylineId,
 } from './game/gameConfig';
+import type { AssetLoadProgress } from './game/glbLoader';
 import type { InputControls } from './game/physics';
 import { RopeHeroEngine, type TelemetrySnapshot } from './game/RopeHeroEngine';
 
@@ -79,7 +80,13 @@ export default function App() {
   });
 
   const [phase, setPhase] = useState<GamePhase>('loading');
-  const [loadProgress, setLoadProgress] = useState(0);
+  const [assetLoad, setAssetLoad] = useState<AssetLoadProgress>({
+    loaded: 0,
+    total: 1,
+    percent: 0,
+    stage: 'INIT // STREAMING 8×8 GTA METROPOLIS...',
+    done: false,
+  });
   const [settings, setSettings] = useState<RopiumSettings>(loadSavedSettings);
   const [selectedChar, setSelectedChar] = useState<CharacterId>('vex');
   const [selectedStory, setSelectedStory] = useState<StorylineId>('shadow_protocol');
@@ -149,20 +156,23 @@ export default function App() {
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
-  // Animate hacker boot loading sequence on launch
+  // Hold loading overlay until all map, vehicle, and character .glb models finish loading (with 12s offline failsafe)
   useEffect(() => {
     if (phase !== 'loading') return;
-    let progress = 0;
-    const timer = window.setInterval(() => {
-      progress = Math.min(100, progress + 7);
-      setLoadProgress(progress);
-      if (progress >= 100) {
-        window.clearInterval(timer);
-        window.setTimeout(() => setPhase('menu'), 180);
-      }
-    }, 55);
-    return () => window.clearInterval(timer);
-  }, [phase]);
+    if (assetLoad.done) {
+      const finishTimer = window.setTimeout(() => setPhase('menu'), 220);
+      return () => window.clearTimeout(finishTimer);
+    }
+    const failsafeTimer = window.setTimeout(() => {
+      setAssetLoad((prev) => ({
+        ...prev,
+        percent: 100,
+        stage: 'READY // METROPOLIS ONLINE',
+        done: true,
+      }));
+    }, 12000);
+    return () => window.clearTimeout(failsafeTimer);
+  }, [phase, assetLoad.done]);
 
   // Track browser fullscreen state
   useEffect(() => {
@@ -210,7 +220,8 @@ export default function App() {
       container,
       inputRef.current,
       (snap) => setTelemetry(snap),
-      (lost) => setContextLost(lost)
+      (lost) => setContextLost(lost),
+      (progress) => setAssetLoad(progress)
     );
     engine.applySettings(settings);
     engine.setMenuMode(true);
@@ -385,14 +396,8 @@ export default function App() {
   const hpPct = Math.max(0, Math.min(100, (telemetry.health / Math.max(1, telemetry.maxHealth)) * 100));
   const arPct = Math.max(0, Math.min(100, (telemetry.armor / Math.max(1, telemetry.maxArmor)) * 100));
 
-  const bootLog =
-    loadProgress < 25
-      ? 'INIT // KERNEL PHYSICS & COLLIDERS...'
-      : loadProgress < 55
-        ? 'LOAD // METROPOLIS GRID, TRAFFIC & SYNDICATE...'
-        : loadProgress < 85
-          ? 'SYNC // ARSENAL, AUDIO SYNTH & GTA PEDALS...'
-          : 'READY // ROPIUM SANDBOX ONLINE';
+  const loadProgress = assetLoad.percent;
+  const bootLog = assetLoad.stage;
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-950">
@@ -449,9 +454,9 @@ export default function App() {
             </p>
 
             <div className="mt-6">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>{bootLog}</span>
-                <span className="font-mono-tabular">{loadProgress}%</span>
+              <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                <span className="truncate">{bootLog}</span>
+                <span className="shrink-0 font-mono-tabular">{loadProgress}%</span>
               </div>
               <div
                 className={`mt-2 h-2.5 w-full overflow-hidden rounded-sm border ${
@@ -462,10 +467,16 @@ export default function App() {
               >
                 <div
                   style={{ width: `${loadProgress}%` }}
-                  className={`h-full transition-all duration-75 ${
+                  className={`h-full transition-all duration-150 ${
                     isDark ? 'bg-emerald-400' : 'bg-emerald-600'
                   }`}
                 />
+              </div>
+              <div className="mt-2 flex items-center justify-between text-[11px] opacity-75">
+                <span>STREAMING 3D MAP, VEHICLES &amp; CHARACTERS</span>
+                <span className="font-mono-tabular">
+                  {assetLoad.loaded} / {assetLoad.total} ASSETS
+                </span>
               </div>
             </div>
           </div>

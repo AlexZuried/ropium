@@ -13,6 +13,9 @@ VEHICLES (`cars/`)
   cars/taxi.glb           -> Yellow city taxis
   cars/police.glb         -> Police interceptors / chase cruisers
   cars/supercar.glb       -> Parked hero supercar & traffic supercars
+  cars/bike.glb           -> Street superbikes
+  cars/helicopter.glb     -> Flyable helipad helicopters
+  cars/tank.glb           -> Armored battle tanks
   cars/Textures/colormap.png -> Shared texture atlas (only needed if your .glb uses an external URI)
 
 CHARACTERS (`characters/`)
@@ -24,6 +27,11 @@ CHARACTERS (`characters/`)
 
 GTA CITY MAP & PROPS (`maps/`)
 ------------------------------
+  Iconic GTA Landmarks:
+    maps/police_station.glb -> Downtown Police HQ at (32, 32)
+    maps/hospital.glb       -> City Hospital at (-32, 32)
+    maps/cinema.glb         -> Downtown Cinema at (96, 32)
+
   Downtown Skyscrapers:
     maps/skyscraper_a.glb
     maps/skyscraper_b.glb
@@ -33,7 +41,15 @@ GTA CITY MAP & PROPS (`maps/`)
     maps/downtown_highrise.glb
     maps/seafront_apt.glb
 
-  Outer Shops & Warehouses:
+  Suburban District & City Parks (`maps/suburban/`):
+    maps/suburban/building_small_a.glb
+    maps/suburban/building_small_b.glb
+    maps/suburban/building_small_c.glb
+    maps/suburban/building_garage.glb
+    maps/suburban/park_trees.glb
+    maps/suburban/Textures/colormap.png
+
+  Outer Commercial & Industrial Blocks:
     maps/downtown_office.glb
     maps/street_shop.glb
     maps/warehouse.glb
@@ -50,5 +66,5 @@ GTA CITY MAP & PROPS (`maps/`)
 NOTES
 -----
 - Orientation: Vehicles and characters should face `+Z` forward with wheels/feet resting at `Y = 0`.
-- Keep individual `.glb` files small (50 KB - 500 KB) and embed textures when exporting from Blender (`glTF Binary (.glb)`) so Android APK size stays compact and mobile GPU FPS stays smooth.
-- Currently bundled assets are 100% CC0 1.0 Public Domain (Kenney Car Kit, Mini Characters, City Kit Commercial + Retro Town CC0, total 2.4 MB).
+- Keep individual `.glb` files compact (50 KB - 1.5 MB) and embed textures when exporting from Blender (`glTF Binary (.glb)`) so Android APK size stays reasonable and mobile GPU FPS stays smooth.
+- Currently bundled assets are 100% CC0 1.0 Public Domain (Kenney Car Kit, Mini Characters, City Kit Commercial, Starter-Kit-City-Builder + Retro Town CC0 + Mint CC0 Free 3D Models, ~10.8 MB total across 30 `.glb` files).

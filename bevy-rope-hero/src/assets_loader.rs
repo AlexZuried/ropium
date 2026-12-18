@@ -1,5 +1,7 @@
 use avian3d::prelude::*;
+use bevy::asset::UntypedAssetId;
 use bevy::prelude::*;
+use std::collections::HashSet;
 
 /// Standard drop-in `.glb` asset paths relative to `bevy-rope-hero/assets/`.
 /// Replace any file at these exact paths to swap models in both Android APK and GitHub Pages.
@@ -7,6 +9,9 @@ pub const GLB_CAR_SEDAN: &str = "models/cars/sedan.glb";
 pub const GLB_CAR_TAXI: &str = "models/cars/taxi.glb";
 pub const GLB_CAR_POLICE: &str = "models/cars/police.glb";
 pub const GLB_CAR_SUPERCAR: &str = "models/cars/supercar.glb";
+pub const GLB_CAR_BIKE: &str = "models/cars/bike.glb";
+pub const GLB_CAR_HELICOPTER: &str = "models/cars/helicopter.glb";
+pub const GLB_CAR_TANK: &str = "models/cars/tank.glb";
 
 #[allow(dead_code)]
 pub const GLB_CHAR_HERO: &str = "models/characters/hero.glb";
@@ -15,6 +20,11 @@ pub const GLB_CHAR_GUARD: &str = "models/characters/guard.glb";
 
 pub const GLB_MAP_FOUNTAIN: &str = "models/maps/fountain.glb";
 pub const GLB_MAP_PALM_TREE: &str = "models/maps/palm_tree.glb";
+pub const GLB_MAP_PARK_TREES: &str = "models/maps/suburban/park_trees.glb";
+
+pub const GLB_LANDMARK_POLICE: &str = "models/maps/police_station.glb";
+pub const GLB_LANDMARK_HOSPITAL: &str = "models/maps/hospital.glb";
+pub const GLB_LANDMARK_CINEMA: &str = "models/maps/cinema.glb";
 
 #[allow(dead_code)]
 pub const GLB_FULL_CITY_MAP: &str = "models/maps/city.glb";
@@ -83,6 +93,38 @@ pub const GLB_DOWNTOWN_BUILDINGS: [GlbBuildingSpec; 7] = [
     },
 ];
 
+/// Mid-ring suburban & commercial buildings (Kenney City Builder CC0)
+pub const GLB_SUBURBAN_BUILDINGS: [GlbBuildingSpec; 4] = [
+    GlbBuildingSpec {
+        path: "models/maps/suburban/building_small_a.glb",
+        raw_w: 1.0,
+        raw_h: 0.95,
+        raw_d: 1.0,
+        min_y: 0.0,
+    },
+    GlbBuildingSpec {
+        path: "models/maps/suburban/building_small_b.glb",
+        raw_w: 1.0,
+        raw_h: 1.626,
+        raw_d: 1.0,
+        min_y: 0.0,
+    },
+    GlbBuildingSpec {
+        path: "models/maps/suburban/building_small_c.glb",
+        raw_w: 1.0,
+        raw_h: 1.75,
+        raw_d: 1.0,
+        min_y: 0.0,
+    },
+    GlbBuildingSpec {
+        path: "models/maps/suburban/building_garage.glb",
+        raw_w: 1.0,
+        raw_h: 0.55,
+        raw_d: 1.0,
+        min_y: 0.0,
+    },
+];
+
 /// Outer commercial & industrial GTA district buildings (Retro Town CC0)
 pub const GLB_OUTER_BUILDINGS: [GlbBuildingSpec; 4] = [
     GlbBuildingSpec {
@@ -115,13 +157,31 @@ pub const GLB_OUTER_BUILDINGS: [GlbBuildingSpec; 4] = [
     },
 ];
 
+/// Tracks every unique `.glb` map, vehicle, and character handle so the ROPIUM loading screen
+/// stays up until all 3D models and their textures are loaded into memory.
+#[derive(Resource, Default)]
+pub struct TrackedGlbAssets {
+    pub ids: Vec<UntypedAssetId>,
+    seen: HashSet<UntypedAssetId>,
+    pub elapsed: f32,
+}
+
+impl TrackedGlbAssets {
+    pub fn track_id(&mut self, id: UntypedAssetId) {
+        if self.seen.insert(id) {
+            self.ids.push(id);
+        }
+    }
+}
+
 /// Plugin that automatically attaches AnimationGraphs to any spawned .glb character
-/// carrying a `GlbCharacterAnim` component.
+/// carrying a `GlbCharacterAnim` component and tracks `.glb` load readiness.
 pub struct GlbAssetsPlugin;
 
 impl Plugin for GlbAssetsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, start_added_glb_animations);
+        app.init_resource::<TrackedGlbAssets>()
+            .add_systems(Update, start_added_glb_animations);
     }
 }
 
@@ -143,7 +203,6 @@ fn start_added_glb_animations(
     mut new_players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
 ) {
     for (player_entity, mut player) in &mut new_players {
-        // Walk up the hierarchy to find the nearest GlbCharacterAnim config
         let mut cursor = player_entity;
         for _ in 0..8 {
             if let Ok(cfg) = anim_cfg_q.get(cursor) {
@@ -163,10 +222,22 @@ fn start_added_glb_animations(
 }
 
 /// Load a glTF/GLB default scene wrapped in `WorldAssetRoot` by relative asset path.
+#[allow(dead_code)]
 pub fn glb_scene_root(asset_server: &AssetServer, asset_path: &str) -> WorldAssetRoot {
     WorldAssetRoot(
         asset_server.load(GltfAssetLabel::Scene(0).from_asset(asset_path.to_string())),
     )
+}
+
+/// Load a glTF/GLB default scene and register its handle in `TrackedGlbAssets` for the loading screen.
+pub fn tracked_glb_scene_root(
+    asset_server: &AssetServer,
+    tracker: &mut TrackedGlbAssets,
+    asset_path: &str,
+) -> WorldAssetRoot {
+    let handle = asset_server.load(GltfAssetLabel::Scene(0).from_asset(asset_path.to_string()));
+    tracker.track_id(handle.id().untyped());
+    WorldAssetRoot(handle)
 }
 
 /// Build an AnimationGraph with one looping default clip (and optional sprint clip) for a `.glb` character.

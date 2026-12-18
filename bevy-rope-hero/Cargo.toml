@@ -22,6 +22,7 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_audio",
     "wav",
     "png",
+    "jpeg",
 ] }
 avian3d = "0.8"
 

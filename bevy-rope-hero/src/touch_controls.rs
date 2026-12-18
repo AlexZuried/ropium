@@ -878,7 +878,7 @@ fn spawn_touch_hud(mut commands: Commands) {
                 TextColor(Color::srgb(0.14, 0.98, 0.64)),
             ));
             root.spawn((
-                Text::new("[ BOOTING OPEN-WORLD SANDBOX KERNEL ]"),
+                Text::new("[ STREAMING 3D METROPOLIS, VEHICLES & CHARACTERS ]"),
                 TextFont::from_font_size(12.0),
                 TextColor(Color::srgb(0.58, 0.78, 0.74)),
             ));
@@ -2194,9 +2194,11 @@ pub(crate) fn update_vitals_and_menus_hud(
 
     for (kind, mut text) in &mut texts_q {
         let next: Option<String> = match kind {
-            HudTextKind::LoadingPct => {
-                Some(format!("LOADING {:.0}%", (session.load_progress * 100.0).clamp(0.0, 100.0)))
-            }
+            HudTextKind::LoadingPct => Some(format!(
+                "{} — {:.0}%",
+                session.load_status,
+                (session.load_progress * 100.0).clamp(0.0, 100.0)
+            )),
             HudTextKind::MenuChar => Some(format!("AGENT: {} — {}", profile.name, profile.codename)),
             HudTextKind::MenuStory => Some(format!("STORY: {}", mission.storyline.title())),
             HudTextKind::MenuTheme => Some(format!("THEME: {theme_lbl}")),

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GameAudio } from './audio';
 import { buildCityWorld, MAP_HALF_EXTENT, type CityWorld } from './city';
+import type { AssetLoadProgress } from './glbLoader';
 import {
   DEFAULT_SETTINGS,
   getCharacterProfile,
@@ -141,7 +142,8 @@ export class RopeHeroEngine {
     container: HTMLElement,
     input: InputControls,
     onTelemetry: (snap: TelemetrySnapshot) => void,
-    onContextLost: (lost: boolean) => void
+    onContextLost: (lost: boolean) => void,
+    onAssetProgress?: (progress: AssetLoadProgress) => void
   ) {
     this.container = container;
     this.input = input;
@@ -181,13 +183,13 @@ export class RopeHeroEngine {
     this.scene = new THREE.Scene();
     const skyColor = 0x101d35;
     this.scene.background = new THREE.Color(skyColor);
-    this.scene.fog = new THREE.FogExp2(skyColor, 0.0032);
+    this.scene.fog = new THREE.FogExp2(skyColor, 0.0024);
 
     this.camera = new THREE.PerspectiveCamera(
       68,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.2,
-      650
+      850
     );
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -219,7 +221,7 @@ export class RopeHeroEngine {
     this.scene.add(rimLight);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.city = buildCityWorld(maxAniso, this.isSoftwareGl);
+    this.city = buildCityWorld(maxAniso, this.isSoftwareGl, onAssetProgress);
     this.scene.add(this.city.root);
 
     this.buildingFootprints = this.city.colliders.map((b) => ({
