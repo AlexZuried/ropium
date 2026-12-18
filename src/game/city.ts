@@ -254,6 +254,7 @@ export function buildCityWorld(
     colliders,
     disposables,
     isSoftwareGl,
+    maxAnisotropy,
     isCancelled: () => cancelled,
     trackAssetLoad,
     roadMat: roadMatZ,

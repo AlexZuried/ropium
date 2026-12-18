@@ -210,115 +210,180 @@ pub fn classify_hud_touch(
     TouchZoneHit::Look
 }
 
-/// Generates a crisp 384x384 bird's-eye GTA cartographic atlas texture of San Verano & Bay County
-/// (Pacific Ocean, Golden Palm Beach, Del Verano Pier, Bay County Countryside, Mountain Contours,
-/// Verano River & Mirror Lake, Airport Runway 09L/27R, Port Verano Docks, I-95 Ring Freeway & Avenues).
+/// Evaluates continuous ridged mountain elevation at world (wx, wz) for hillshaded Bevy GTA atlas.
+fn sample_bevy_atlas_elev(wx: f32, wz: f32) -> f32 {
+    let peaks: [(f32, f32, f32, f32); 5] = [
+        (-260.0, -525.0, 145.0, 136.0),
+        (-425.0, -535.0, 112.0, 108.0),
+        (220.0, -545.0, 106.0, 84.0),
+        (465.0, -515.0, 92.0, 72.0),
+        (-135.0, -575.0, 82.0, 64.0),
+    ];
+    let mut h = 0.0_f32;
+    let ridge_n = 1.0 - ((wx * 0.022 + wz * 0.017).sin() * (wx * 0.015 - wz * 0.026).cos()).abs();
+    let detail_n = ((wx * 0.045 - wz * 0.038).sin() * 0.5 + 0.5) * 0.25;
+    for &(mx, mz, mr, mh) in &peaks {
+        let r2 = ((wx - mx) / mr).powi(2) + ((wz - mz) / (mr * 0.85)).powi(2);
+        if r2 < 1.25 {
+            let f = (1.0 - r2 / 1.25).max(0.0);
+            let s = f * f * (3.0 - 2.0 * f);
+            h = h.max(mh * s * (0.64 + ridge_n * 0.34 + detail_n));
+        }
+    }
+    if wz < -340.0 {
+        let north_w = ((-340.0 - wz) / 140.0).clamp(0.0, 1.0);
+        let hill = (((wx * 0.012).sin() * (wz * 0.014).cos() + 0.4).max(0.0)) * 22.0 * north_w;
+        h = h.max(hill);
+    }
+    let lx = (wx + 55.0) / 96.0;
+    let lz = (wz + 515.0) / 56.0;
+    let lr = (lx * lx + lz * lz).sqrt();
+    if lr < 1.0 {
+        h *= ((lr - 0.72) / 0.28).max(0.0);
+    }
+    let rd = (wx - 348.0).abs();
+    if rd < 44.0 {
+        h *= ((rd - 26.0) / 18.0).max(0.0);
+    }
+    h
+}
+
+/// Generates a crisp 384x384 NW-lit hillshaded GTA bird's-eye cartographic atlas texture
+/// (Pacific Ocean bathymetry, Golden Palm Beach, Del Verano Pier, hillshaded Sierra Kronos mountains,
+/// Verano River & Mirror Lake, Airport Runway 09L/27R, Port Docks, I-95 Ring Freeway & Avenues).
 fn create_gta_atlas_image() -> Image {
     let size = 384_u32;
     let mut data = vec![0_u8; (size * size * 4) as usize];
     let half = size as f32 * 0.5;
     let inv_half = (MAP_HALF_EXTENT * (98.0 / 88.0)) / half;
+    let cell_w = inv_half * 2.0;
 
-    let peaks: [(f32, f32, f32); 5] = [
-        (-260.0, -525.0, 128.0),
-        (-425.0, -535.0, 98.0),
-        (220.0, -545.0, 94.0),
-        (465.0, -515.0, 80.0),
-        (-135.0, -575.0, 70.0),
-    ];
+    let mut elev = vec![0.0_f32; (size * size) as usize];
+    for py in 0..size {
+        let wz = (py as f32 - half) * inv_half;
+        for px in 0..size {
+            let wx = (px as f32 - half) * inv_half;
+            elev[(py * size + px) as usize] = sample_bevy_atlas_elev(wx, wz);
+        }
+    }
 
     for py in 0..size {
         let wz = (py as f32 - half) * inv_half;
         for px in 0..size {
             let wx = (px as f32 - half) * inv_half;
+            let e_idx = (py * size + px) as usize;
+            let h = elev[e_idx];
 
             // Default: deep Pacific Ocean bathymetry
-            let mut col: [u8; 3] = [18, 48, 78];
+            let dist_c = (wx * wx + wz * wz).sqrt() / 1020.0;
+            let mut col: [u8; 3] = [
+                (26.0 - dist_c * 10.0).clamp(12.0, 32.0) as u8,
+                (68.0 - dist_c * 22.0).clamp(38.0, 76.0) as u8,
+                (104.0 - dist_c * 28.0).clamp(64.0, 114.0) as u8,
+            ];
 
-            // Coastal shallows halo
-            let in_island = wx >= -555.0 && wx <= 618.0 && wz >= -610.0 && wz <= 565.0;
-            let in_shallows = wx >= -588.0 && wx <= 646.0 && wz >= -638.0 && wz <= 595.0;
+            let coast_n = ((wx * 0.018).sin() + (wz * 0.021).cos()) * 12.0;
+            let in_island = wx >= -555.0 + coast_n
+                && wx <= 618.0 + coast_n * 0.6
+                && wz >= -610.0 + coast_n * 0.6
+                && wz <= 565.0 + coast_n * 0.5;
+            let in_shallows = wx >= -592.0 + coast_n
+                && wx <= 650.0 + coast_n * 0.6
+                && wz >= -642.0 + coast_n * 0.6
+                && wz <= 598.0 + coast_n * 0.5;
             if in_shallows && !in_island {
-                col = [26, 76, 108];
+                col = [42, 102, 138];
             }
 
             if in_island {
-                // Base urban/suburban tarmac & blocks
-                col = [58, 66, 76];
+                // NW-lit directional hillshading normal
+                let hl = elev[(py * size + px.saturating_sub(1)) as usize];
+                let hr = elev[(py * size + (px + 1).min(size - 1)) as usize];
+                let hu = elev[(py.saturating_sub(1) * size + px) as usize];
+                let hd = elev[((py + 1).min(size - 1) * size + px) as usize];
+                let nx = -(hr - hl) / cell_w;
+                let nz = -(hd - hu) / cell_w;
+                let inv_len = 1.0 / (nx * nx + 1.0 + nz * nz).sqrt();
+                let ndotl = ((nx * -0.62 + 0.56 + nz * -0.55) * inv_len).max(0.28);
+                let shade = 0.64 + ndotl * 0.54;
+                let grain = (((px.wrapping_mul(374761393) ^ py.wrapping_mul(668265263)) & 0x1f) as f32 - 16.0) * 0.45;
 
-                // Bay County Countryside & Foothills (North)
-                if wz < -345.0 {
-                    col = [68, 92, 60];
+                // Desaturated realistic satellite/atlas biome base
+                let (mut r, mut g, mut b) = if wz < -345.0 {
+                    (104.0_f32, 122.0_f32, 88.0_f32)
                 } else if wx < -455.0 && wz < 385.0 {
-                    // Golden Palm Beach sand
-                    col = [214, 192, 142];
+                    (206.0, 186.0, 140.0)
                 } else if wx >= 374.0 && wz < 335.0 {
-                    // Eastside Industrial zone
-                    col = [74, 72, 70];
+                    (112.0, 116.0, 122.0)
                 } else if wz >= 375.0 && wx < 220.0 {
-                    // San Verano International Airport tarmac
-                    col = [88, 94, 102];
+                    (102.0, 108.0, 116.0)
                 } else if wx >= 385.0 && wz >= 335.0 {
-                    // Port Verano Container Docks
-                    col = [80, 84, 90];
+                    (106.0, 110.0, 118.0)
                 } else if (wx + 96.0).abs() < 22.0 && (wz + 32.0).abs() < 22.0
                     || (wx - 96.0).abs() < 22.0 && (wz + 96.0).abs() < 22.0
                 {
-                    // Downtown City Parks
-                    col = [62, 118, 68];
-                }
+                    (96.0, 134.0, 82.0)
+                } else {
+                    (132.0, 138.0, 146.0)
+                };
 
-                // Subtle downtown building block shading inside the 8x8 urban core
+                // Subtle downtown building block footprints
                 if wx.abs() < 268.0 && wz.abs() < 268.0 {
                     let gx = ((wx + 320.0) % 64.0) - 32.0;
                     let gz = ((wz + 320.0) % 64.0) - 32.0;
                     if gx.abs() < 16.0 && gz.abs() < 16.0 {
-                        col = [
-                            col[0].saturating_add(16),
-                            col[1].saturating_add(18),
-                            col[2].saturating_add(20),
-                        ];
+                        r -= 16.0;
+                        g -= 16.0;
+                        b -= 14.0;
                     }
                 }
 
-                // Mountain elevation contour rings
-                for &(mx, mz, mr) in &peaks {
-                    let d = ((wx - mx).powi(2) + (wz - mz).powi(2)).sqrt();
-                    if d < mr {
-                        let elev = 1.0 - d / mr;
-                        if elev > 0.72 {
-                            col = [184, 190, 196];
-                        } else if elev > 0.42 {
-                            col = [118, 112, 100];
-                        } else {
-                            col = [84, 104, 72];
-                        }
-                        // Crisp topographic contour ring lines
-                        if ((d % 22.0) < 2.2) && d > 12.0 {
-                            col = [
-                                col[0].saturating_sub(24),
-                                col[1].saturating_sub(24),
-                                col[2].saturating_sub(20),
-                            ];
-                        }
+                // Elevation strata (granite cliffs & alpine snow)
+                if h > 16.0 {
+                    if h > 88.0 {
+                        let t = ((h - 88.0) / 36.0).clamp(0.0, 1.0);
+                        r = r * (1.0 - t) + 212.0 * t;
+                        g = g * (1.0 - t) + 216.0 * t;
+                        b = b * (1.0 - t) + 220.0 * t;
+                    } else {
+                        let t = ((h - 16.0) / 52.0).clamp(0.0, 1.0);
+                        r = r * (1.0 - t) + 138.0 * t;
+                        g = g * (1.0 - t) + 134.0 * t;
+                        b = b * (1.0 - t) + 126.0 * t;
                     }
                 }
+
+                r = r * shade + grain;
+                g = g * shade + grain;
+                b = b * shade + grain;
+
+                // Subtle topographic contour isolines every 24m
+                if h > 16.0 && (h % 24.0) < 1.5 {
+                    r *= 0.84;
+                    g *= 0.84;
+                    b *= 0.84;
+                }
+                col = [
+                    r.clamp(20.0, 240.0) as u8,
+                    g.clamp(24.0, 242.0) as u8,
+                    b.clamp(24.0, 244.0) as u8,
+                ];
 
                 // Mirror Lake (-55, -515)
                 let lx = (wx + 55.0) / 82.0;
                 let lz = (wz + 515.0) / 44.0;
                 if lx * lx + lz * lz <= 1.0 {
-                    col = [30, 96, 138];
+                    col = [36, 102, 144];
                 }
 
                 // Verano River channel (X = 348, width 52m)
                 if (wx - 348.0).abs() <= 26.0 {
-                    col = [28, 92, 134];
+                    col = [34, 98, 140];
                 }
 
                 // Airport Runway 09L/27R (Z = 488, X = -410..150)
                 if wx >= -410.0 && wx <= 150.0 && (wz - 488.0).abs() <= 17.0 {
-                    col = [34, 38, 44];
+                    col = [36, 40, 46];
                     if (wz - 488.0).abs() <= 2.2 && (((wx + 410.0) as i32 / 18) % 2 == 0) {
                         col = [235, 240, 246];
                     }
@@ -327,19 +392,21 @@ fn create_gta_atlas_image() -> Image {
 
             // Del Verano Pier jutting into Pacific
             if wx >= -658.0 && wx <= -525.0 && (wz - 64.0).abs() <= 8.5 {
-                col = [156, 118, 76];
+                col = [152, 118, 80];
             }
 
-            // Urban Avenue Grid (9x9 avenues at -256..256 step 64)
+            // Urban Avenue Grid (9x9 avenues at -256..256 step 64) with dark casing
             if wx.abs() <= 270.0 && wz.abs() <= 270.0 {
                 let near_x = ((wx + 320.0) % 64.0).min(64.0 - ((wx + 320.0) % 64.0));
                 let near_z = ((wz + 320.0) % 64.0).min(64.0 - ((wz + 320.0) % 64.0));
-                if near_x < 4.5 || near_z < 4.5 {
-                    col = [196, 204, 214];
+                if near_x < 4.2 || near_z < 4.2 {
+                    col = [236, 240, 244];
+                } else if near_x < 6.4 || near_z < 6.4 {
+                    col = [68, 76, 86];
                 }
             }
 
-            // Interstate I-95 Ring Freeway, I-10 Liberty Blvd, US-1 Verano Pkwy & Connectors (Amber-Gold)
+            // Interstate I-95 Ring Freeway, I-10 Liberty Blvd, US-1 Verano Pkwy & Connectors
             let on_i95_ns = ((wx + 448.0).abs() < 6.5 || (wx - 448.0).abs() < 6.5)
                 && wz >= -454.0
                 && wz <= 358.0;
@@ -358,21 +425,19 @@ fn create_gta_atlas_image() -> Image {
                 || ((wx - 448.0).abs() < 5.5 && wz >= 352.0 && wz <= 540.0);
 
             if on_i95_ns || on_i95_ew || on_main_arterial || on_connector {
-                // Dashed styling inside Kronos Mountain Tunnel
-                let in_tunnel =
-                    (wz + 448.0).abs() < 6.5 && wx >= -335.0 && wx <= -185.0;
+                let in_tunnel = (wz + 448.0).abs() < 6.5 && wx >= -335.0 && wx <= -185.0;
                 if in_tunnel {
                     if ((wx as i32).abs() / 12) % 2 == 0 {
-                        col = [235, 198, 108];
+                        col = [232, 186, 84];
                     } else {
-                        col = [86, 82, 74];
+                        col = [78, 76, 70];
                     }
                 } else {
-                    col = [238, 178, 54];
+                    col = [228, 158, 48];
                 }
             }
             if on_bridge {
-                col = [250, 206, 88];
+                col = [244, 192, 74];
             }
 
             let idx = ((py * size + px) * 4) as usize;

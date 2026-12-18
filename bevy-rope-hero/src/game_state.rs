@@ -89,10 +89,6 @@ pub struct CharacterProfile {
     pub max_health: f32,
     pub max_armor: f32,
     pub vehicle_mult: f32,
-    pub armor_color: Color,
-    pub suit_color: Color,
-    pub accent_color: Color,
-    pub cape_color: Color,
 }
 
 impl CharacterId {
@@ -114,10 +110,6 @@ impl CharacterId {
                 max_health: 100.0,
                 max_armor: 100.0,
                 vehicle_mult: 1.0,
-                armor_color: Color::srgb(0.14, 0.38, 0.86),
-                suit_color: Color::srgb(0.08, 0.11, 0.20),
-                accent_color: Color::srgb(0.22, 0.92, 1.0),
-                cape_color: Color::srgb(0.82, 0.12, 0.15),
             },
             CharacterId::Kira => CharacterProfile {
                 name: "KIRA",
@@ -126,10 +118,6 @@ impl CharacterId {
                 max_health: 95.0,
                 max_armor: 85.0,
                 vehicle_mult: 1.05,
-                armor_color: Color::srgb(0.06, 0.58, 0.42),
-                suit_color: Color::srgb(0.05, 0.08, 0.10),
-                accent_color: Color::srgb(0.16, 1.0, 0.64),
-                cape_color: Color::srgb(0.04, 0.24, 0.20),
             },
             CharacterId::Brutus => CharacterProfile {
                 name: "BRUTUS",
@@ -138,10 +126,6 @@ impl CharacterId {
                 max_health: 150.0,
                 max_armor: 140.0,
                 vehicle_mult: 1.0,
-                armor_color: Color::srgb(0.26, 0.29, 0.34),
-                suit_color: Color::srgb(0.12, 0.13, 0.16),
-                accent_color: Color::srgb(0.98, 0.62, 0.10),
-                cape_color: Color::srgb(0.22, 0.14, 0.08),
             },
             CharacterId::Nova => CharacterProfile {
                 name: "NOVA",
@@ -150,10 +134,6 @@ impl CharacterId {
                 max_health: 100.0,
                 max_armor: 90.0,
                 vehicle_mult: 1.25,
-                armor_color: Color::srgb(0.86, 0.14, 0.22),
-                suit_color: Color::srgb(0.90, 0.92, 0.96),
-                accent_color: Color::srgb(1.0, 0.82, 0.16),
-                cape_color: Color::srgb(0.10, 0.12, 0.18),
             },
         }
     }

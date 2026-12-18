@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { MinimapSnapshot } from '../game/RopeHeroEngine';
+import { tileFbm } from '../game/textures';
 import {
   AIRPORT_SPEC,
   DEL_VERANO_PIER,
@@ -64,10 +65,46 @@ function drawPoly(ctx: CanvasRenderingContext2D, pts: Array<[number, number]>) {
   ctx.closePath();
 }
 
+/** Evaluates continuous elevation DEM for realistic NW-lit hillshaded GTA cartography */
+function sampleAtlasElevation(wx: number, wz: number): number {
+  let h = 0;
+  for (const peak of MOUNTAIN_PEAKS) {
+    const dx = (wx - peak.x) / (peak.radiusX * 1.2);
+    const dz = (wz - peak.z) / (peak.radiusZ * 1.2);
+    const r2 = dx * dx + dz * dz;
+    if (r2 < 1.35) {
+      const f = Math.max(0, 1 - r2 / 1.35);
+      const s = f * f * (3 - 2 * f);
+      const u = (wx + 800) / 1600;
+      const v = (wz + 800) / 1600;
+      const n1 = 1 - Math.abs(tileFbm(u, v, 8, 4, 73) * 2 - 1);
+      const n2 = tileFbm(u * 2.2, v * 2.2, 16, 3, 199);
+      h = Math.max(h, peak.height * s * (0.62 + n1 * 0.44 + (n2 - 0.5) * 0.24));
+    }
+  }
+  // Gentle rolling foothills across Bay County & Vinecrest Hills
+  if (wz < -200 && Math.abs(wx) < 570) {
+    const u = (wx + 720) / 1440;
+    const v = (wz + 720) / 1440;
+    const n = tileFbm(u, v, 6, 3, 313);
+    const northWeight = Math.min(1, Math.max(0, (-200 - wz) / 220));
+    h = Math.max(h, Math.max(0, n - 0.36) * 34 * northWeight);
+  }
+  // Carve flat around Mirror Lake & Verano River
+  const ldx = (wx - MIRROR_LAKE.x) / (MIRROR_LAKE.radiusX + 26);
+  const ldz = (wz - MIRROR_LAKE.z) / (MIRROR_LAKE.radiusZ + 22);
+  const lakeR = Math.hypot(ldx, ldz);
+  if (lakeR < 1) h *= Math.max(0, (lakeR - 0.7) / 0.3);
+  const riverD = Math.abs(wx - 348);
+  if (riverD < 48) h *= Math.max(0, (riverD - 28) / 20);
+  return h;
+}
+
 /**
- * Renders the static, high-detail GTA bird's-eye cartographic terrain, coastline,
- * elevation contours, river, lake, airport runway, port docks, road hierarchy,
- * bridges, tunnel, and building footprints onto an offscreen 1024×1024 canvas.
+ * Renders the static, high-detail GTA V-style bird's-eye shaded-relief cartographic atlas:
+ * 512×512 NW-lit hillshaded DEM topography, organic coastal bathymetry, weathered biome textures,
+ * contour isolines, Verano River, Mirror Lake, Airport Runway 09L/27R, Port docks, shaded
+ * building extrusions, layered road casings, bridges, and Kronos Mountain Tunnel.
  */
 function buildStaticAtlasCanvas(
   buildings: Array<{ x: number; z: number; w: number; d: number }>
@@ -80,12 +117,23 @@ function buildStaticAtlasCanvas(
 
   const s = ATLAS_SCALE;
 
-  // 1. Deep Pacific Ocean with bathymetry depth bands
-  ctx.fillStyle = '#1b476d';
+  // 1. Deep Pacific Ocean Bathymetry + Nautical Graticule
+  const oceanGrad = ctx.createRadialGradient(
+    ATLAS_HALF,
+    ATLAS_HALF,
+    ATLAS_PX * 0.18,
+    ATLAS_HALF,
+    ATLAS_HALF,
+    ATLAS_PX * 0.72
+  );
+  oceanGrad.addColorStop(0, '#1e5078');
+  oceanGrad.addColorStop(0.6, '#163f63');
+  oceanGrad.addColorStop(1, '#102e4b');
+  ctx.fillStyle = oceanGrad;
   ctx.fillRect(0, 0, ATLAS_PX, ATLAS_PX);
 
   // Subtle nautical coordinate graticule on ocean
-  ctx.strokeStyle = 'rgba(186, 224, 248, 0.07)';
+  ctx.strokeStyle = 'rgba(186, 224, 248, 0.065)';
   ctx.lineWidth = 1;
   for (let g = -640; g <= 640; g += 128) {
     const p = wxToAtlas(g);
@@ -99,87 +147,177 @@ function buildStaticAtlasCanvas(
     ctx.stroke();
   }
 
-  // Coastal shallow water halo around island
+  // Coastal bathymetry depth shelves around the island
   drawPoly(ctx, MAIN_ISLAND_OUTLINE);
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = 'rgba(72, 146, 192, 0.42)';
-  ctx.lineWidth = 54 * s;
+  ctx.strokeStyle = 'rgba(54, 122, 166, 0.34)';
+  ctx.lineWidth = 76 * s;
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(104, 178, 218, 0.48)';
-  ctx.lineWidth = 24 * s;
+  ctx.strokeStyle = 'rgba(78, 152, 194, 0.44)';
+  ctx.lineWidth = 34 * s;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(136, 198, 226, 0.42)';
+  ctx.lineWidth = 10 * s;
   ctx.stroke();
 
-  // 2. Main Island Base Landmass (Countryside Meadow)
-  drawPoly(ctx, MAIN_ISLAND_OUTLINE);
-  ctx.fillStyle = '#89a476';
-  ctx.fill();
+  // 2. Rasterize Real 512×512 NW-Lit Hillshaded Relief Terrain & Organic Biomes
+  const demSize = 512;
+  const demCanvas = document.createElement('canvas');
+  demCanvas.width = demSize;
+  demCanvas.height = demSize;
+  const demCtx = demCanvas.getContext('2d')!;
+  const demImg = demCtx.createImageData(demSize, demSize);
+  const dd = demImg.data;
 
-  // Clip terrain biomes neatly inside island outline
+  // Precompute elevation grid for crisp central-difference hillshading normals
+  const elevGrid = new Float32Array(demSize * demSize);
+  for (let py = 0; py < demSize; py++) {
+    const wz = ((py + 0.5) / demSize - 0.5) * WORLD_HALF_EXTENT * 2;
+    for (let px = 0; px < demSize; px++) {
+      const wx = ((px + 0.5) / demSize - 0.5) * WORLD_HALF_EXTENT * 2;
+      elevGrid[py * demSize + px] = sampleAtlasElevation(wx, wz);
+    }
+  }
+
+  // NW Sunlight vector for realistic cartographic relief shadows (standard USGS / GTA V lighting)
+  const sunX = -0.62;
+  const sunY = 0.56;
+  const sunZ = -0.55;
+  const cellWorld = (WORLD_HALF_EXTENT * 2) / demSize;
+
+  for (let py = 0; py < demSize; py++) {
+    const wz = ((py + 0.5) / demSize - 0.5) * WORLD_HALF_EXTENT * 2;
+    for (let px = 0; px < demSize; px++) {
+      const wx = ((px + 0.5) / demSize - 0.5) * WORLD_HALF_EXTENT * 2;
+      const idx = py * demSize + px;
+      const h = elevGrid[idx];
+
+      // Central difference terrain normal
+      const hL = elevGrid[py * demSize + Math.max(0, px - 1)];
+      const hR = elevGrid[py * demSize + Math.min(demSize - 1, px + 1)];
+      const hU = elevGrid[Math.max(0, py - 1) * demSize + px];
+      const hD = elevGrid[Math.min(demSize - 1, py + 1) * demSize + px];
+      const dzdx = (hR - hL) / (cellWorld * 2);
+      const dzdy = (hD - hU) / (cellWorld * 2);
+      const nx = -dzdx;
+      const ny = 1.0;
+      const nz = -dzdy;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      const ndotl = Math.max(0.28, (nx * sunX + ny * sunY + nz * sunZ) * invLen);
+      const shade = 0.62 + ndotl * 0.58;
+
+      const u = (wx + 720) / 1440;
+      const v = (wz + 720) / 1440;
+      const micro = (tileFbm(u, v, 24, 3, 557) - 0.5) * 18;
+      const macro = tileFbm(u, v, 6, 3, 617);
+
+      // Smooth natural biome base color (realistic desaturated satellite/atlas tones)
+      let r = 136;
+      let g = 148;
+      let b = 122;
+
+      // Urban metropolitan core (Downtown, Neon Strip, Oakwood, Vinecrest)
+      const urbanMaskX = Math.max(0, Math.min(1, (315 - Math.abs(wx + 48)) / 55));
+      const urbanMaskZ = Math.max(0, Math.min(1, (315 - Math.abs(wz + 12)) / 55));
+      const urbanW = urbanMaskX * urbanMaskZ;
+      if (urbanW > 0) {
+        const isNorthSuburb = wz < -160;
+        const ur = isNorthSuburb ? 148 : 144;
+        const ug = isNorthSuburb ? 156 : 149;
+        const ub = isNorthSuburb ? 139 : 156;
+        r = r * (1 - urbanW) + ur * urbanW;
+        g = g * (1 - urbanW) + ug * urbanW;
+        b = b * (1 - urbanW) + ub * urbanW;
+      }
+
+      // Eastside Industrial & Port Verano concrete peninsula
+      if (wx > 372 && wz > -360 && wz < 545) {
+        r = 126 + (macro - 0.5) * 14;
+        g = 130 + (macro - 0.5) * 14;
+        b = 136 + (macro - 0.5) * 14;
+      }
+      // San Verano International Airport tarmac apron
+      if (wz > 352 && wx > -410 && wx < 318) {
+        r = 112;
+        g = 118;
+        b = 126;
+      }
+      // Northern Bay County chaparral & alpine foothills
+      if (wz < -335) {
+        const northT = Math.min(1, (-335 - wz) / 48);
+        const cr = 112 + macro * 26;
+        const cg = 132 + macro * 20;
+        const cb = 96 + macro * 14;
+        r = r * (1 - northT) + cr * northT;
+        g = g * (1 - northT) + cg * northT;
+        b = b * (1 - northT) + cb * northT;
+      }
+
+      // Mountain elevation strata & alpine ridges
+      if (h > 8) {
+        const slope = 1 - ny * invLen;
+        if (h > 86) {
+          const snowT = Math.min(1, (h - 86) / 38);
+          r = r * (1 - snowT) + 216 * snowT;
+          g = g * (1 - snowT) + 220 * snowT;
+          b = b * (1 - snowT) + 222 * snowT;
+        } else if (h > 28) {
+          const rockT = Math.min(1, (h - 28) / 42);
+          r = r * (1 - rockT) + 148 * rockT;
+          g = g * (1 - rockT) + 146 * rockT;
+          b = b * (1 - rockT) + 138 * rockT;
+        }
+        if (slope > 0.16) {
+          const cliffT = Math.min(1, (slope - 0.16) / 0.25);
+          r = r * (1 - cliffT) + 124 * cliffT;
+          g = g * (1 - cliffT) + 120 * cliffT;
+          b = b * (1 - cliffT) + 114 * cliffT;
+        }
+      }
+
+      // Apply directional hillshade + fine terrain micro-grain
+      r = r * shade + micro;
+      g = g * shade + micro;
+      b = b * shade + micro;
+
+      // Crisp subtle topographic elevation contour lines every 22m
+      if (h > 14 && h % 22 < 1.35) {
+        r *= 0.84;
+        g *= 0.84;
+        b *= 0.84;
+      }
+
+      const o = idx * 4;
+      dd[o] = Math.max(24, Math.min(240, r));
+      dd[o + 1] = Math.max(28, Math.min(242, g));
+      dd[o + 2] = Math.max(28, Math.min(244, b));
+      dd[o + 3] = 255;
+    }
+  }
+  demCtx.putImageData(demImg, 0, 0);
+
+  // Clip the realistic hillshaded terrain cleanly inside the San Verano coastline
   ctx.save();
   drawPoly(ctx, MAIN_ISLAND_OUTLINE);
   ctx.clip();
+  ctx.drawImage(demCanvas, 0, 0, ATLAS_PX, ATLAS_PX);
 
-  // Subtle natural terrain texture dither (deterministic, zero flicker)
-  ctx.fillStyle = 'rgba(42, 62, 34, 0.055)';
-  for (let i = 0; i < 420; i++) {
-    const rx = ((i * 2654435761) % 1024 + 1024) % 1024;
-    const ry = ((i * 1597334677) % 1024 + 1024) % 1024;
-    const rad = 10 + (i % 18);
-    ctx.beginPath();
-    ctx.arc(rx, ry, rad, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // District biome land zones
-  for (const d of DISTRICTS) {
-    if (d.id === 'bay_countryside') continue;
-    ctx.fillStyle = d.mapFill;
-    ctx.fillRect(
-      wxToAtlas(d.minX),
-      wzToAtlas(d.minZ),
-      (d.maxX - d.minX) * s,
-      (d.maxZ - d.minZ) * s
-    );
-  }
-
-  // Golden Palm Beach sandy shoreline
+  // Golden Palm Beach sandy shoreline with soft wet-sand edge
   drawPoly(ctx, GOLDEN_BEACH_POLY);
-  ctx.fillStyle = '#e5d2a1';
+  ctx.fillStyle = '#d7c294';
   ctx.fill();
-  ctx.strokeStyle = '#c8b37e';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(164, 140, 96, 0.72)';
+  ctx.lineWidth = 2;
   ctx.stroke();
 
   // City green parks (Downtown West, Oakwood Central, Neon Park)
-  ctx.fillStyle = '#7da66c';
+  ctx.fillStyle = 'rgba(104, 144, 88, 0.88)';
   for (const [px, pz] of [
     [-96, -32],
     [96, -224],
     [-288, -96],
   ]) {
     ctx.fillRect(wxToAtlas(px - 22), wzToAtlas(pz - 22), 44 * s, 44 * s);
-  }
-
-  // 3. Mountain Topographic Elevation Contours (Mount Kronos, Eagle Peak, Sierra Ridge)
-  for (const peak of MOUNTAIN_PEAKS) {
-    const cx = wxToAtlas(peak.x);
-    const cy = wzToAtlas(peak.z);
-    const strata = [
-      { mult: 1.0, fill: '#718d61', stroke: 'rgba(42,58,38,0.34)' },
-      { mult: 0.78, fill: '#7c8773', stroke: 'rgba(42,50,42,0.38)' },
-      { mult: 0.56, fill: '#92988b', stroke: 'rgba(42,48,44,0.42)' },
-      { mult: 0.34, fill: '#b0b3a8', stroke: 'rgba(55,60,55,0.46)' },
-      { mult: 0.16, fill: '#cbcdc5', stroke: 'rgba(70,74,70,0.42)' },
-    ];
-    for (const st of strata) {
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, peak.radiusX * st.mult * s, peak.radiusZ * st.mult * s, -0.12, 0, Math.PI * 2);
-      ctx.fillStyle = st.fill;
-      ctx.fill();
-      ctx.strokeStyle = st.stroke;
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-    }
   }
 
   // 4. Verano River & Mirror Lake

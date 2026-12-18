@@ -394,7 +394,7 @@ pub(crate) fn update_third_person_camera(
 
     let aiming = session.phase == GamePhase::Playing
         && vehicle.entity.is_none()
-        && weapons.aim_held;
+        && (weapons.aim_held || (input.aim_held && weapons.active.is_gun()));
 
     let (dist, lift, pivot_y, side_offset) = if aiming {
         (5.4, 0.48, 1.38, 0.95)
@@ -422,8 +422,17 @@ pub(crate) fn update_third_person_camera(
 
     let alpha = 1.0 - (-16.0 * dt).exp();
     let shake_off = shake.map(|s| s.offset()).unwrap_or(Vec3::ZERO);
-    cam_tf.translation = cam_tf.translation.lerp(desired_pos, alpha) + shake_off;
-    cam_tf.look_at(target_pivot + shake_off * 0.35, Vec3::Y);
+    if cam_tf.translation.distance_squared(desired_pos) > 400.0 {
+        cam_tf.translation = desired_pos + shake_off;
+    } else {
+        cam_tf.translation = cam_tf.translation.lerp(desired_pos, alpha) + shake_off;
+    }
+    if aiming {
+        let aim_point = cam_tf.translation + rot * Vec3::new(0.0, 0.0, -40.0);
+        cam_tf.look_at(aim_point + shake_off * 0.35, Vec3::Y);
+    } else {
+        cam_tf.look_at(target_pivot + shake_off * 0.35, Vec3::Y);
+    }
 
     if let Projection::Perspective(ref mut perspective) = *proj {
         let speed = hero_vel.length();

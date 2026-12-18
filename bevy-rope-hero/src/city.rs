@@ -264,6 +264,7 @@ fn build_metropolis_world(
         &mut tracked,
         &mut meshes,
         &mut materials,
+        &mut images,
         unit_cube.clone(),
         helipad_cyl.clone(),
     );
@@ -850,9 +851,53 @@ fn build_metropolis_world(
     ));
 }
 
+/// Deterministic tileable 128x128 organic surface texture generator for Bevy PBR terrain materials
+/// (ocean waves, wind-rippled sand, chaparral grass, striated cliff rock, weathered concrete).
+fn create_surface_noise_image(
+    base: [u8; 3],
+    delta: [i16; 3],
+    strata_strength: f32,
+    seed: u32,
+) -> Image {
+    let size = 128_u32;
+    let mut data = vec![0_u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 / size as f32 * std::f32::consts::TAU;
+            let fy = y as f32 / size as f32 * std::f32::consts::TAU;
+            let wave1 = (fx * 2.0 + fy * 1.0 + seed as f32 * 0.7).sin() * 0.5 + 0.5;
+            let wave2 = (fx * 5.0 - fy * 4.0 + seed as f32 * 1.9).cos() * 0.5 + 0.5;
+            let h = x.wrapping_mul(374761393)
+                ^ y.wrapping_mul(668265263)
+                ^ seed.wrapping_mul(1442695041);
+            let grain = ((h ^ (h >> 13)).wrapping_mul(1274126177) & 0xff) as f32 / 255.0;
+            let strata = ((fy * 6.0 + wave1 * 2.2).sin().abs()) * strata_strength;
+            let t = (wave1 * 0.38 + wave2 * 0.28 + grain * 0.34 + strata - 0.5).clamp(-0.6, 0.6);
+
+            let idx = ((y * size + x) * 4) as usize;
+            for c in 0..3 {
+                let v = (base[c] as i16 + (delta[c] as f32 * t) as i16).clamp(8, 248);
+                data[idx + c] = v as u8;
+            }
+            data[idx + 3] = 255;
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
 /// Builds the 1.44 km x 1.44 km San Verano & Bay County macro-geography:
-/// Pacific Ocean, Golden Palm Beach & Del Verano Pier, Bay County Countryside & Mirror Lake,
-/// Mount Kronos + 4 regional peaks, drivable Kronos Mountain Tunnel, Verano River & 5 bridges
+/// Wave-textured Pacific Ocean, Golden Palm Beach & Del Verano Pier, Bay County Countryside & Mirror Lake,
+/// Multi-crag Sierra Kronos Mountain Range, drivable Kronos Mountain Tunnel, Verano River & 5 bridges
 /// (including the Central Bay Suspension Bridge), San Verano International Airport,
 /// Port Verano Container Docks, and Eastside Industrial & regional vehicle depots.
 #[allow(clippy::too_many_arguments)]
@@ -862,73 +907,86 @@ fn build_san_verano_macro_landscape(
     tracked: &mut TrackedGlbAssets,
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
+    images: &mut ResMut<Assets<Image>>,
     unit_cube: Handle<Mesh>,
     helipad_cyl: Handle<Mesh>,
 ) {
-    // 1. Pacific Ocean & Turquoise Shallows (unlit for fast Mali/PowerVR rendering)
+    // 1. Procedural PBR Terrain Textures (zero extra draw calls, Mali/PowerVR friendly)
+    let ocean_tex = images.add(create_surface_noise_image([14, 52, 84], [18, 32, 38], 0.14, 11));
+    let water_tex = images.add(create_surface_noise_image([22, 80, 114], [22, 34, 36], 0.16, 23));
+    let sand_tex = images.add(create_surface_noise_image([198, 178, 134], [28, 24, 20], 0.12, 37));
+    let grass_tex = images.add(create_surface_noise_image([74, 96, 58], [32, 36, 22], 0.08, 53));
+    let rock_tex = images.add(create_surface_noise_image([102, 98, 90], [42, 40, 36], 0.28, 71));
+    let concrete_tex = images.add(create_surface_noise_image([84, 90, 98], [22, 22, 24], 0.06, 89));
+
     let ocean_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.05, 0.20, 0.34),
-        unlit: true,
+        base_color_texture: Some(ocean_tex),
+        perceptual_roughness: 0.22,
+        metallic: 0.35,
         ..default()
     });
     let water_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.09, 0.34, 0.50),
-        unlit: true,
+        base_color_texture: Some(water_tex),
+        perceptual_roughness: 0.18,
+        metallic: 0.38,
         ..default()
     });
     let sand_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.84, 0.74, 0.54),
+        base_color_texture: Some(sand_tex),
         perceptual_roughness: 0.94,
         ..default()
     });
     let grass_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.20, 0.36, 0.18),
+        base_color_texture: Some(grass_tex),
         perceptual_roughness: 0.95,
         ..default()
     });
     let rock_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.36, 0.34, 0.30),
+        base_color_texture: Some(rock_tex),
         perceptual_roughness: 0.92,
         ..default()
     });
     let snow_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.86, 0.90, 0.94),
-        perceptual_roughness: 0.80,
+        base_color: Color::srgb(0.84, 0.87, 0.90),
+        perceptual_roughness: 0.84,
         ..default()
     });
     let concrete_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.30, 0.34, 0.40),
+        base_color_texture: Some(concrete_tex),
         perceptual_roughness: 0.88,
         ..default()
     });
     let pier_wood_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.45, 0.31, 0.19),
-        perceptual_roughness: 0.85,
+        base_color: Color::srgb(0.42, 0.31, 0.21),
+        perceptual_roughness: 0.88,
         ..default()
     });
     let bridge_red_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.76, 0.21, 0.16),
-        perceptual_roughness: 0.52,
+        base_color: Color::srgb(0.64, 0.22, 0.16),
+        perceptual_roughness: 0.50,
+        metallic: 0.55,
         ..default()
     });
     let dark_metal_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.10, 0.13, 0.17),
-        perceptual_roughness: 0.65,
+        base_color: Color::srgb(0.11, 0.14, 0.18),
+        perceptual_roughness: 0.62,
+        metallic: 0.45,
         ..default()
     });
     let runway_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.15, 0.17, 0.20),
-        unlit: true,
+        base_color: Color::srgb(0.16, 0.18, 0.21),
+        perceptual_roughness: 0.86,
         ..default()
     });
     let stripe_white_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.95, 0.96, 0.98),
+        base_color: Color::srgb(0.92, 0.94, 0.96),
         unlit: true,
         ..default()
     });
     let glass_cyan_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.28, 0.78, 0.94),
-        unlit: true,
+        base_color: Color::srgb(0.18, 0.34, 0.44),
+        perceptual_roughness: 0.14,
+        metallic: 0.85,
         ..default()
     });
     let sodium_glow_mat = materials.add(StandardMaterial {
@@ -937,12 +995,12 @@ fn build_san_verano_macro_landscape(
         ..default()
     });
     let heli_pad_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.10, 0.80, 0.52),
+        base_color: Color::srgb(0.10, 0.76, 0.48),
         unlit: true,
         ..default()
     });
     let tank_pad_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.90, 0.58, 0.10),
+        base_color: Color::srgb(0.84, 0.54, 0.12),
         unlit: true,
         ..default()
     });
@@ -1008,33 +1066,49 @@ fn build_san_verano_macro_landscape(
         Transform::from_xyz(-55.0, 0.06, -515.0).with_scale(Vec3::new(82.0, 1.0, 44.0)),
     ));
 
-    // 4. Five Multi-Strata Rocky Mountains (Mount Kronos, Eagle Peak, Redrock Mesa, North Ridge, Cedar Bluff)
-    let cone_mesh = meshes.add(Cone::new(1.0, 1.0));
+    // 4. Multi-Crag Rugged Sierra Kronos Mountain Massifs (asymmetric ridges + granite buttresses)
+    let crag_mesh = meshes.add(Cone::new(1.0, 1.0));
     let peaks: [(f32, f32, f32, f32, bool); 5] = [
-        (-260.0, -525.0, 125.0, 136.0, true),  // Mount Kronos (offset slightly north of Kronos Tunnel at Z=-448)
-        (-425.0, -535.0, 96.0, 108.0, true),   // Eagle Peak
-        (220.0, -545.0, 92.0, 82.0, false),    // Redrock Mesa
-        (465.0, -515.0, 78.0, 70.0, false),    // North Ridge
-        (-135.0, -575.0, 68.0, 62.0, false),   // Cedar Bluff
+        (-260.0, -535.0, 132.0, 136.0, true),  // Mount Kronos
+        (-425.0, -540.0, 102.0, 108.0, true),  // Eagle Peak
+        (220.0, -548.0, 96.0, 84.0, false),    // Redrock Mesa
+        (465.0, -518.0, 84.0, 72.0, false),    // North Ridge
+        (-135.0, -575.0, 74.0, 64.0, false),   // Cedar Bluff
     ];
-    for &(px, pz, rad, h, snow) in &peaks {
+    for (idx, &(px, pz, rad, h, snow)) in peaks.iter().enumerate() {
+        let yaw = idx as f32 * 0.72;
+        // Wide forested talus apron
         commands.spawn((
-            Mesh3d(cone_mesh.clone()),
+            Mesh3d(crag_mesh.clone()),
             MeshMaterial3d(grass_mat.clone()),
-            Transform::from_xyz(px, h * 0.28, pz).with_scale(Vec3::new(rad, h * 0.56, rad)),
+            Transform::from_xyz(px, h * 0.22, pz)
+                .with_rotation(Quat::from_rotation_y(yaw))
+                .with_scale(Vec3::new(rad * 1.15, h * 0.44, rad * 0.92)),
         ));
+        // Main weathered granite crag & two asymmetric flank ridges for natural alpine silhouette
         commands.spawn((
-            Mesh3d(cone_mesh.clone()),
+            Mesh3d(crag_mesh.clone()),
             MeshMaterial3d(rock_mat.clone()),
-            Transform::from_xyz(px, h * 0.54, pz)
-                .with_scale(Vec3::new(rad * 0.68, h * 0.72, rad * 0.68)),
+            Transform::from_xyz(px, h * 0.48, pz)
+                .with_rotation(Quat::from_rotation_y(yaw + 0.4))
+                .with_scale(Vec3::new(rad * 0.74, h * 0.88, rad * 0.62)),
         ));
+        for &(ox, oz, s_rad, s_h) in &[(-0.36_f32, 0.14_f32, 0.56_f32, 0.62_f32), (0.34, -0.16, 0.52, 0.58)] {
+            commands.spawn((
+                Mesh3d(crag_mesh.clone()),
+                MeshMaterial3d(rock_mat.clone()),
+                Transform::from_xyz(px + rad * ox, h * s_h * 0.45, pz + rad * oz)
+                    .with_rotation(Quat::from_rotation_y(yaw - ox * 2.0))
+                    .with_scale(Vec3::new(rad * s_rad, h * s_h, rad * (s_rad * 0.82))),
+            ));
+        }
         if snow {
             commands.spawn((
-                Mesh3d(cone_mesh.clone()),
+                Mesh3d(crag_mesh.clone()),
                 MeshMaterial3d(snow_mat.clone()),
-                Transform::from_xyz(px, h * 0.86, pz)
-                    .with_scale(Vec3::new(rad * 0.28, h * 0.28, rad * 0.28)),
+                Transform::from_xyz(px, h * 0.84, pz)
+                    .with_rotation(Quat::from_rotation_y(yaw + 0.4))
+                    .with_scale(Vec3::new(rad * 0.26, h * 0.26, rad * 0.22)),
             ));
         }
     }
@@ -1053,7 +1127,7 @@ fn build_san_verano_macro_landscape(
             Collider::cuboid(1.0, 1.0, 1.0),
         ));
     }
-    // Tunnel ceiling vault & rock overburden hill
+    // Tunnel ceiling vault & rocky ridge overburden
     commands.spawn((
         Mesh3d(unit_cube.clone()),
         MeshMaterial3d(concrete_mat.clone()),
@@ -1062,9 +1136,9 @@ fn build_san_verano_macro_landscape(
         Collider::cuboid(1.0, 1.0, 1.0),
     ));
     commands.spawn((
-        Mesh3d(cone_mesh.clone()),
-        MeshMaterial3d(rock_mat.clone()),
-        Transform::from_xyz(tunnel_cx, 30.0, tunnel_z).with_scale(Vec3::new(72.0, 38.0, 38.0)),
+        Mesh3d(crag_mesh),
+        MeshMaterial3d(rock_mat),
+        Transform::from_xyz(tunnel_cx, 28.0, tunnel_z).with_scale(Vec3::new(76.0, 34.0, 34.0)),
     ));
     // Tunnel overhead sodium lamps
     for li in 0..5 {

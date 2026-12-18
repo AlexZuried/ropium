@@ -1110,19 +1110,21 @@ pub(crate) fn fire_hero_weapon(
         let mut best_dist = world_hit.map(|h| h.distance).unwrap_or(range);
         let mut hit_npc: Option<Entity> = None;
 
-        // Crisp ray-capsule check against alive Citizens & Hostile Guards
+        // Crisp ray-capsule check against alive Citizens & Hostile Guards (full vertical body 0.15m..1.75m)
         for (npc_ent, npc, npc_tf) in &npcs_q {
             if npc.respawn_timer > 0.0 {
                 continue;
             }
-            let npc_center = npc_tf.translation + Vec3::Y * 0.95;
-            let to_npc = npc_center - muzzle;
-            let proj = to_npc.dot(aim_vec);
+            let base = npc_tf.translation;
+            let to_base = base + Vec3::Y * 0.95 - muzzle;
+            let proj = to_base.dot(aim_vec);
             if proj > 0.4 && proj < best_dist {
-                let perp = to_npc - aim_vec * proj;
+                let ray_pt = muzzle + aim_vec * proj;
+                let clamped_y = ray_pt.y.clamp(base.y + 0.15, base.y + 1.75);
+                let capsule_pt = Vec3::new(base.x, clamped_y, base.z);
                 let assist_bonus = if settings.aim_assist { 0.24 } else { 0.0 };
                 let hit_radius = (if weapons.aim_held { 0.78 } else { 0.94 }) + assist_bonus;
-                if perp.length_squared() <= hit_radius * hit_radius {
+                if (ray_pt - capsule_pt).length_squared() <= hit_radius * hit_radius {
                     best_dist = proj;
                     hit_npc = Some(npc_ent);
                 }
