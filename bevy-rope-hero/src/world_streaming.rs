@@ -2,9 +2,12 @@ use avian3d::prelude::Position;
 use bevy::prelude::*;
 
 use crate::hero::{Hero, HeroCamera};
+use crate::world_map::RegionId;
 
 /// Distance from the current GPU origin before floating-origin rebasing triggers (meters).
 pub const FLOATING_ORIGIN_REBASE_DISTANCE: f32 = 2_048.0;
+/// Radius in which city traffic and NPC behavior run at full fidelity.
+pub const ACTIVE_SIMULATION_RADIUS_M: f32 = 1_800.0;
 
 /// Tracks cumulative render-space offset so 24 km global coordinates remain precise on 32-bit GPUs.
 #[derive(Resource, Default, Debug, Clone, Copy)]
@@ -30,6 +33,101 @@ pub struct WorldChunk {
     pub detailed: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RegionLifecycleState {
+    #[default]
+    Unloaded,
+    Loading,
+    Active,
+    Unloading,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionStreamRecord {
+    pub id: RegionId,
+    pub state: RegionLifecycleState,
+    pub resident_meshes: u32,
+    pub resident_colliders: u32,
+}
+
+/// Runtime region ownership registry. Records describe streamed ECS/physics payloads,
+/// not the authoritative surface-query data, which remains available while unloaded.
+#[derive(Resource, Default)]
+pub struct RegionStreamingRegistry {
+    pub records: Vec<RegionStreamRecord>,
+    pub transition_count: u64,
+}
+
+pub fn next_region_lifecycle_state(
+    current: RegionLifecycleState,
+    distance_m: f32,
+    load_radius_m: f32,
+    unload_radius_m: f32,
+) -> Option<RegionLifecycleState> {
+    match current {
+        RegionLifecycleState::Unloaded if distance_m <= load_radius_m => {
+            Some(RegionLifecycleState::Loading)
+        }
+        RegionLifecycleState::Loading if distance_m <= unload_radius_m => {
+            Some(RegionLifecycleState::Active)
+        }
+        RegionLifecycleState::Loading => Some(RegionLifecycleState::Unloaded),
+        RegionLifecycleState::Active if distance_m > unload_radius_m => {
+            Some(RegionLifecycleState::Unloading)
+        }
+        RegionLifecycleState::Unloading if distance_m <= unload_radius_m => {
+            Some(RegionLifecycleState::Active)
+        }
+        RegionLifecycleState::Unloading => Some(RegionLifecycleState::Unloaded),
+        RegionLifecycleState::Unloaded | RegionLifecycleState::Active => None,
+    }
+}
+
+impl RegionStreamingRegistry {
+    pub fn state(&self, id: RegionId) -> RegionLifecycleState {
+        self.records
+            .iter()
+            .find(|record| record.id == id)
+            .map_or(RegionLifecycleState::Unloaded, |record| record.state)
+    }
+
+    pub fn transition(&mut self, id: RegionId, state: RegionLifecycleState) {
+        if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
+            if record.state != state {
+                record.state = state;
+                self.transition_count = self.transition_count.saturating_add(1);
+            }
+        } else {
+            self.records.push(RegionStreamRecord {
+                id,
+                state,
+                resident_meshes: 0,
+                resident_colliders: 0,
+            });
+            self.transition_count = self.transition_count.saturating_add(1);
+        }
+    }
+
+    pub fn set_resident_counts(&mut self, id: RegionId, meshes: u32, colliders: u32) {
+        if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
+            record.resident_meshes = meshes;
+            record.resident_colliders = colliders;
+        }
+    }
+}
+
+/// Bounded counters suitable for native/WASM diagnostics. Memory bytes are intentionally
+/// omitted until the target backend exposes a comparable measurement.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldStreamingMetrics {
+    pub active_regions: u32,
+    pub resident_region_meshes: u32,
+    pub resident_region_colliders: u32,
+    pub visible_detail_chunks: u32,
+    pub visible_lod_chunks: u32,
+    pub transition_count: u64,
+}
+
 /// Periodic timer throttling chunk visibility updates to reduce CPU churn on mobile.
 #[derive(Resource)]
 pub struct ChunkStreamTimer(pub Timer);
@@ -46,6 +144,8 @@ impl Plugin for WorldStreamingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FloatingOrigin>()
             .init_resource::<ChunkStreamTimer>()
+            .init_resource::<RegionStreamingRegistry>()
+            .init_resource::<WorldStreamingMetrics>()
             .add_systems(Update, (rebase_floating_origin, update_world_chunks));
     }
 }
@@ -115,6 +215,8 @@ pub fn update_world_chunks(
     time: Res<Time>,
     mut timer: ResMut<ChunkStreamTimer>,
     origin: Res<FloatingOrigin>,
+    registry: Res<RegionStreamingRegistry>,
+    mut metrics: ResMut<WorldStreamingMetrics>,
     hero_q: Query<&Transform, With<Hero>>,
     mut chunks_q: Query<(&mut WorldChunk, &mut Visibility)>,
 ) {
@@ -127,6 +229,8 @@ pub fn update_world_chunks(
     let (gx, gz) = origin.to_global_xz(hero_tf.translation.x, hero_tf.translation.z);
     let hero_global = Vec2::new(gx, gz);
 
+    let mut visible_detail_chunks = 0;
+    let mut visible_lod_chunks = 0;
     for (mut chunk, mut vis) in &mut chunks_q {
         let dist = hero_global.distance(chunk.center);
         let enter_r = chunk.stream_radius;
@@ -152,5 +256,98 @@ pub fn update_world_chunks(
         if *vis != target {
             *vis = target;
         }
+        if *vis == Visibility::Visible {
+            if chunk.is_lod {
+                visible_lod_chunks += 1;
+            } else {
+                visible_detail_chunks += 1;
+            }
+        }
+    }
+
+    metrics.active_regions = registry
+        .records
+        .iter()
+        .filter(|record| record.state == RegionLifecycleState::Active)
+        .count() as u32;
+    metrics.resident_region_meshes = registry.records.iter().map(|r| r.resident_meshes).sum();
+    metrics.resident_region_colliders = registry.records.iter().map(|r| r.resident_colliders).sum();
+    metrics.visible_detail_chunks = visible_detail_chunks;
+    metrics.visible_lod_chunks = visible_lod_chunks;
+    metrics.transition_count = registry.transition_count;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_lifecycle_uses_separate_enter_exit_radii_to_prevent_churn() {
+        let load = 2_200.0;
+        let unload = 2_800.0;
+        assert_eq!(
+            next_region_lifecycle_state(RegionLifecycleState::Unloaded, load, load, unload),
+            Some(RegionLifecycleState::Loading)
+        );
+        assert_eq!(
+            next_region_lifecycle_state(RegionLifecycleState::Unloaded, load + 1.0, load, unload),
+            None
+        );
+        assert_eq!(
+            next_region_lifecycle_state(RegionLifecycleState::Active, unload, load, unload),
+            None
+        );
+        assert_eq!(
+            next_region_lifecycle_state(RegionLifecycleState::Active, unload + 1.0, load, unload),
+            Some(RegionLifecycleState::Unloading)
+        );
+        assert_eq!(
+            next_region_lifecycle_state(RegionLifecycleState::Unloading, unload, load, unload),
+            Some(RegionLifecycleState::Active)
+        );
+        assert_eq!(
+            next_region_lifecycle_state(RegionLifecycleState::Unloading, unload + 1.0, load, unload),
+            Some(RegionLifecycleState::Unloaded)
+        );
+    }
+
+    #[test]
+    fn streaming_registry_tracks_separate_redrock_tile_lifecycles() {
+        let coast = RegionId::RedrockCoastalFoothills;
+        let dunes = RegionId::RedrockDuneTest;
+        let mut registry = RegionStreamingRegistry::default();
+
+        registry.transition(coast, RegionLifecycleState::Loading);
+        registry.transition(dunes, RegionLifecycleState::Loading);
+        registry.transition(dunes, RegionLifecycleState::Active);
+
+        assert_eq!(registry.state(coast), RegionLifecycleState::Loading);
+        assert_eq!(registry.state(dunes), RegionLifecycleState::Active);
+        assert_eq!(registry.transition_count, 3);
+    }
+
+    #[test]
+    fn streaming_registry_tracks_lifecycle_counts_and_avoids_duplicate_transitions() {
+        let id = RegionId::RedrockCoastalFoothills;
+        let mut registry = RegionStreamingRegistry::default();
+        assert_eq!(registry.state(id), RegionLifecycleState::Unloaded);
+
+        registry.transition(id, RegionLifecycleState::Loading);
+        registry.transition(id, RegionLifecycleState::Active);
+        registry.set_resident_counts(id, 3, 1);
+        registry.transition(id, RegionLifecycleState::Active);
+
+        assert_eq!(registry.state(id), RegionLifecycleState::Active);
+        assert_eq!(registry.transition_count, 2);
+        assert_eq!(registry.records[0].resident_meshes, 3);
+        assert_eq!(registry.records[0].resident_colliders, 1);
+
+        registry.transition(id, RegionLifecycleState::Unloading);
+        registry.set_resident_counts(id, 0, 0);
+        registry.transition(id, RegionLifecycleState::Unloaded);
+        assert_eq!(registry.state(id), RegionLifecycleState::Unloaded);
+        assert_eq!(registry.transition_count, 4);
+        assert_eq!(registry.records[0].resident_meshes, 0);
+        assert_eq!(registry.records[0].resident_colliders, 0);
     }
 }

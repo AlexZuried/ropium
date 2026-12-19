@@ -221,6 +221,7 @@ export class RopeHeroEngine {
   private frameId = 0;
   private elapsedTime = 0;
   private disposed = false;
+  private renderSuspended = false;
   private paused = false;
   private telemetryTimer = 0;
   private onTelemetry: (snap: TelemetrySnapshot) => void;
@@ -930,6 +931,19 @@ export class RopeHeroEngine {
     this.input.aimHeld = false;
   }
 
+  public setRenderSuspended(suspended: boolean) {
+    if (this.renderSuspended === suspended) return;
+    this.renderSuspended = suspended;
+    if (suspended) {
+      if (this.isSoftwareGl) return; // let the pending GPU-fence poll release its sync object
+      cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+      return;
+    }
+    this.clock.getDelta();
+    this.tick();
+  }
+
   public setPaused(paused: boolean) {
     this.paused = paused;
     if (!paused) {
@@ -1057,7 +1071,10 @@ export class RopeHeroEngine {
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
     const poll = () => {
-      if (this.disposed) return;
+      if (this.disposed || this.renderSuspended) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (state === gl.UNSIGNALED) {
         this.frameId = window.setTimeout(poll, 5);
@@ -1205,7 +1222,7 @@ export class RopeHeroEngine {
   }
 
   private tick = () => {
-    if (this.disposed || document.hidden) return;
+    if (this.disposed || this.renderSuspended || document.hidden) return;
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.05);
     this.elapsedTime += dt;

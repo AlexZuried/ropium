@@ -9,6 +9,7 @@ import {
   Gamepad2,
   Gift,
   HelpCircle,
+  Map as MapIcon,
   MapPin,
   Settings,
   ShoppingBag,
@@ -76,14 +77,21 @@ export function HomeScreen({
                 Welcome back, {account?.displayName ?? 'Operator'} · {activeChar.name}
               </p>
               <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl text-balance">
-                San Verano Open World
+                Build a world of your own
               </h1>
               <p className="text-sm text-slate-200">
-                24 km across downtown, Mojave Desert, Sierra Mountains, coastal waters, and 5 islands.
+                A 24 km world blueprint spanning the city, desert, alpine ranges, open water, and island chains. Explore first, then make it yours.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <PlayNowButton label="Play Now" onClick={onPlayNow} size="lg" />
+              <button
+                type="button"
+                onClick={() => onNavigate('world')}
+                className="h-12 rounded-xl border border-cyan-300/50 bg-cyan-400/15 px-5 text-sm font-semibold text-cyan-100 hover:bg-cyan-400/25 cursor-pointer whitespace-nowrap"
+              >
+                World Atlas &amp; Explorer
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigate('lobby')}
@@ -267,6 +275,7 @@ const MENU_DIRECTORY: {
   desc: string;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
+  { id: 'world', label: 'World Atlas', desc: 'Explore regions and choose an entry point', icon: MapIcon },
   { id: 'lobby', label: 'Game Lobby', desc: 'Pick operative, drop zone & loadout', icon: Users },
   { id: 'games', label: 'Game Modes', desc: 'Campaign, Sandbox, Naval & Desert', icon: Gamepad2 },
   { id: 'levels', label: 'Level Select', desc: '9 storyline stages with star ratings', icon: Flag },

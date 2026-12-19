@@ -14,6 +14,7 @@ use crate::game_state::{
 };
 use crate::hero::{Hero, HeroCamera};
 use crate::touch_controls::TouchInputState;
+use crate::world_data::validate_player_spawn;
 use crate::world_streaming::FloatingOrigin;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,6 +200,13 @@ pub(crate) fn process_map_teleport(
     let Some(dest) = waypoint.pending_teleport.take() else {
         return;
     };
+
+    // The map may display the full design envelope, but fast travel is only
+    // accepted where the authoritative surface query can provide safe ground.
+    if validate_player_spawn(dest.x, dest.y).is_err() {
+        waypoint.target = None;
+        return;
+    }
 
     if let Some(ent) = active_vehicle.entity.take() {
         if let Ok(mut car) = cars_q.get_mut(ent) {

@@ -49,6 +49,7 @@ import {
   MainMenuScreen,
 } from './components/screens/PlayScreens';
 import { TouchControls } from './components/TouchControls';
+import { WorldAtlasScreen } from './components/screens/WorldAtlasScreen';
 import {
   DEFAULT_SETTINGS,
   getCharacterProfile,
@@ -449,6 +450,12 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setMenuMode(!isPlaying);
   }, [isPlaying]);
+
+  useEffect(() => {
+    // The character card has its own low-resolution GLB renderer. Stop the larger
+    // world renderer behind that menu so mobile devices do not run two scenes at once.
+    engineRef.current?.setRenderSuspended(screen === 'world');
+  }, [screen]);
 
   useEffect(() => {
     engineRef.current?.setPaused(overlayBlocking);
@@ -1222,6 +1229,7 @@ export default function App() {
 
   const shellScreens: AppScreen[] = [
     'home',
+    'world',
     'menu',
     'lobby',
     'games',
@@ -1299,6 +1307,14 @@ export default function App() {
               onNavigate={setScreen}
               onPlayNow={() => launchSandbox()}
               onLaunchMode={handleLaunchMode}
+            />
+          )}
+
+          {screen === 'world' && (
+            <WorldAtlasScreen
+              selectedCharacter={selectedChar}
+              onSelectCharacter={selectCharacter}
+              onEnterWorld={(spawn) => launchSandbox(spawn)}
             />
           )}
 

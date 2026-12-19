@@ -8,9 +8,13 @@ The runtimes duplicate gameplay and world data today. New game systems should ta
 
 ---
 
-## Key Features
+## Prototype feature inventory (availability varies by runtime)
 
-- **Massive 1.44 km × 1.44 km GTA Open-World Map — San Verano & Bay County (see `map.md`)**:
+The items below are design and prototype inventory, not a guarantee that each feature is implemented in Bevy or verified on a device. The browser prototype has its own map/simulation data; it is not connected to the Bevy world manifest.
+
+**Current Bevy coverage status:** the 24 km × 24 km envelope is a design boundary, not a playable-area claim. The manifest records a 1.46 km × 1.46 km central ground plane, baseline desert/Sierra ground planes, and two separated 1.2 km × 1.2 km generated Redrock terrain/collision test tiles: a coast/foothill slice and an interior dune tile. Neither tile nor their region-to-geometry agreement has been traversal-verified; they do not establish a continuous traversable world, and most of the desert and all of the Sierra remain flat baselines. Rail/buildable-area queries report unavailable. See [`roadmap.md`](roadmap.md) for pending checks.
+
+- **24 km world design blueprint — partial Bevy surface coverage (see `map.md`)**:
   - **9 Distinct Districts**: Downtown San Verano, Vinecrest Hills, Oakwood Residential, Neon Strip & Entertainment, Golden Palm Beach & Del Verano Pier, Eastside Industrial, Port Verano Container Docks, San Verano International Airport (`Runway 09L/27R`, terminal, 3 hangars, 36m ATC tower), and Bay County Countryside & Alpine Peaks.
   - **Complete Road, Highway, Bridge & Tunnel Network**: 9×9 paved urban avenues, Interstate `I-95` Ring Freeway, `I-10` Liberty Blvd, `US-1` Verano Pkwy, **5 Verano River Bridges** (including the flagship Central Bay Suspension Bridge), and the drivable **Kronos Mountain Tunnel** beneath Mount Kronos (`142m`) + Eagle Peak & Redrock Mesa overlooking Mirror Lake.
   - **Professional GTA Bird's-Eye Cartographic Map & Radar**: Top-down terrain elevation contours, layered highway shields & street labels, district directory, zoom/pan controls, waypoint pinning, and fast-travel teleportation.
@@ -66,7 +70,7 @@ The runtimes duplicate gameplay and world data today. New game systems should ta
 ├── map.md                       # Master San Verano & Bay County GTA world blueprint
 ├── src/                         # React + Three.js WebGL preview
 │   ├── App.tsx                  # Loading screen, HUD, menus, theme toggle
-│   ├── components/              # Minimap (GTA cartographic atlas), TouchControls, BevyDrawer
+│   ├── components/              # World Atlas/character picker, gameplay Minimap, touch controls & menus
 │   └── game/                    # worldMapData.ts, worldLandscapes.ts, city.ts, glbLoader.ts, physics.ts, RopeHeroEngine.ts
 ├── public/assets/models/        # WebGL .glb models & textures (mirrored from Bevy)
 ├── bevy-rope-hero/              # Native Rust Bevy 0.20 + Avian3D 0.8 game

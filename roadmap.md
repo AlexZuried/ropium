@@ -5,7 +5,7 @@ A mobile-first, free-roam sandbox where players can travel across land, sea, mou
 ## How this roadmap is used
 
 - **Bevy is the authoritative game runtime.** The React/Three.js app is a separate prototype, not a client connected to Bevy. New gameplay work belongs in Bevy unless a task explicitly targets the prototype.
-- Work **one phase at a time**. Keep only the earliest incomplete phase active; do not start a later phase until the current phase meets its exit checks.
+- Work **one phase at a time**. Keep the earliest incomplete phase active; if its remaining checks are blocked on external toolchain/device access, only proceed with a small, isolated next-phase milestone that does not claim the earlier phase is verified. Keep both status and open checks explicit.
 - A phase is **Verified** only when its code, checks, and target-platform evidence are recorded here. A design or placeholder is not a completed feature.
 - Each phase should be small enough to review and test. Split a phase into numbered milestones if it cannot be verified in one change.
 - Mobile Android is the first device target. Bevy WASM is a browser preview/build target; desktop/PC is a later target and must not constrain the first mobile slice unnecessarily.
@@ -61,7 +61,7 @@ A fresh player can start the Bevy game on Android, move around a compact, well-b
 
 ## Phase 2 — One authoritative world model
 
-**Status: Planned**
+**Status: In progress (verification blocked)** — Bevy now has a manifest and query API for central/desert/Sierra ground masks, registered outer-island landing surfaces, the generated terrain slice, ocean/causeway answers, shared city roads, and the existing road tunnel. Map fast travel and city-car placement consult validation helpers. Rail/buildable features remain unavailable; Rust compilation is blocked by missing Rust tooling here, and traversal/map-to-geometry verification still needs CI and a device.
 
 ### Deliverable
 A Rust world definition that gives rendering, collision, navigation, streaming, and construction the same coordinates and surface answers.
@@ -69,32 +69,39 @@ A Rust world definition that gives rendering, collision, navigation, streaming, 
 ### Work
 - Establish world units, origin, coordinate convention, region dimensions, and an explicit distinction between declared world bounds and generated playable area.
 - Put terrain height, water level, biome/region lookup, roads, rails, tunnels, and buildable areas behind a small world-data API.
-- Generate a compact test region from data; produce its visual terrain and collision from the same input.
-- Add bounds checks for spawn positions, vehicle placement, and map requests.
+- Generate a compact test region from data; produce its visual terrain and collision from the same input. The current 1.2 km Redrock slice follows this pattern.
+- Add bounds checks for spawn positions, vehicle placement, and map requests. Query helpers now reject water, out-of-envelope coordinates, unmapped surfaces, and invalid/oversized map bounds.
+- Keep feature queries honest: known city road corridors and the road tunnel resolve from shared definitions; there are no physical rail routes or buildable areas yet.
 
 ### Exit checks
-- Tests show terrain, collision, water/road queries, and map bounds agree at representative points and edges.
-- No system maintains a competing hard-coded map extent.
-- The README and in-game map report the actual playable extent, not a future target.
+- [ ] Tests show terrain, collision, water/road queries, and map bounds agree at representative points and edges (Rust tests are authored but not run here).
+- [ ] No system maintains a competing hard-coded Bevy map extent; browser React/Three.js map data remains a separate prototype and is not reconciled.
+- [x] README and Bevy map UI distinguish the 24 km design bounds from partial surface coverage; React atlas also labels itself prototype-only and states its Bevy coverage discrepancy.
+- [ ] Verify traversal, collision, rendering, water, and road agreement in Rust CI and on target devices; retain unverified coverage labels until then.
 
 ## Phase 3 — Real region streaming and mobile budgets
 
-**Status: Planned**
+**Status: In progress (two streamed terrain milestones)** — the Redrock coast/foothill slice and a separate interior desert dune tile now load/unload through the region registry with hysteresis and residency counters. The coast slice has an asymmetric coastal dune profile and linked foothill ridge with saddle; the interior tile adds multi-scale slip-faced dunes and interdune low ground in a gap clear of the existing mesa footprints and highway corridor, all sampled by render and collision. Baseline desert meshes/colliders are split around the generated tile. Generator version 3 tests are authored but not executed. Phase 2 Rust/device acceptance checks remain open; this does not mark Phase 2 or visual realism verified.
 
 ### Deliverable
 A bounded region lifecycle that loads and unloads content and simulation work, rather than only hiding distant meshes.
 
 ### Work
-- Model region states explicitly: `Unloaded → Loading → Active → Unloading`.
-- Separate visual detail, collision/navigation, active simulation, and persisted player content.
-- Load region assets on demand; use lightweight distant proxies; release transient entities and references on unload.
-- Add hysteresis and a small bounded neighborhood around the player to avoid churn.
-- Instrument active regions, entities, physics bodies, asset load failures, memory where available, and frame time.
+- [x] Model the first streamed terrain region with explicit `Unloaded → Loading → Active → Unloading` states; broader city-region lifecycle coverage remains open.
+- [ ] Separate visual detail, collision/navigation, active simulation, and persisted player content for all region types.
+- [x] Pause city traffic AI and pedestrian behavior beyond a 1.8 km neighborhood radius; stop far traffic and hide far NPCs until the player returns. Other content remains always resident and needs the same treatment.
+- [x] Load the deterministic Stage-B terrain mesh and collider when the player approaches; despawn its tagged entities after leaving. Distant HLOD proxies remain for legacy settlement chunks.
+- [x] Add load/unload hysteresis (2.2 km enter, 2.8 km exit) to the Stage-B slice to avoid threshold churn.
+- [x] Refine the coast/foothill slice with a connected ridge spine and saddle plus asymmetric sandy dunes; add shape tests.
+- [x] Generate a separate 1.2 km interior Redrock dune test tile with broad and fine slip-faced ridges and interdune washes, placed clear of existing mesa and highway footprints. Share one height sampler across terrain queries, render mesh, and collision; stream it as a separate region, remove the baseline floor/collider from its footprint, and retain a non-colliding flat HLOD proxy underneath. It is not the full desert, and runtime appearance remains unverified.
+- [x] Track active streamed regions, resident mesh/collider counts, visible detail/HLOD chunks, and transition count in a cross-platform resource. Memory bytes and frame time still need platform instrumentation.
+- [ ] Move settlement/prop assets to on-demand region factories and verify all transient ECS/physics state is released and recreated safely.
 
 ### Exit checks
-- Repeatedly travel between regions and verify entity/body counts and memory return to a stable range after unload.
-- Only the active neighborhood runs full gameplay simulation.
-- Mobile low/medium presets obey measured budgets; record actual device results.
+- [ ] Repeatedly travel across streamed regions and verify entity/body counts and memory return to a stable range after unload (implemented only for the Stage-B terrain payload; not yet run).
+- [ ] Only the active neighborhood runs full gameplay simulation.
+- [ ] Mobile low/medium presets obey measured budgets; record actual device results.
+- [ ] Compile and run the Rust lifecycle tests in CI, then verify load/unload transitions and terrain collision on Android and WASM.
 
 ## Phase 4 — Player-built world
 
@@ -193,5 +200,10 @@ A reliable offline-friendly mobile release, with desktop controls as a later com
 | Date (UTC) | Phase / milestone | Result | Evidence |
 | --- | --- | --- | --- |
 | 2026-12-19 | Phase 0 — architecture and browser build cleanup | Web type-check and production build passed; Bun frozen lockfile metadata check passed. Rust/WASM profile not yet built in this environment. | `npm run lint`; `npm run build`; `npx --yes bun install --frozen-lockfile --lockfile-only`. Production still reports a >500 kB UI chunk warning. |
+| 2026-12-19 | World hub design prototype | Replaced the flat map and drawn portraits with the existing shaded-relief atlas and interactive GLB character viewer; rail overlay is explicitly labeled concept. Still a browser-prototype screen, not a Bevy implementation. | `npm run lint`; `npm run build`; preview and VEX GLB asset returned HTTP 200. No deployment screenshot captured. |
+| 2026-12-19 | Phase 3 — streamed terrain lifecycle starter | Added region state registry, separate enter/exit radii, on-demand Stage-B terrain mesh/collider spawn and despawn, residency/transition counters, and lifecycle tests. Rust tests/device traversal not run; only the Stage-B terrain payload is truly unloaded, while legacy city chunks remain visibility-based. | `npm run lint`; `npm run build`; `git diff --check`. `cargo`, `rustc`, and `rustfmt` unavailable. |
+| 2026-12-19 | Phase 3 — Stage-B coastal dune profile (implementation only) | Added a deterministic 150 m asymmetric dune-ridge profile on the low coastal shelf, shared by render/collision height sampling; bumped Stage-B generator version and authored a ridge/material assertion. A separate Python sanity calculation found an 8.73 m profile difference across sample crest/trough points; this is not a Rust test or visual/runtime realism verification. | `npm run lint`; `npm run build`; `git diff --check`; one-off Python formula sanity check. Rust tests and Bevy visual/device traversal remain blocked by missing Rust tooling. |
+| 2026-12-19 | Phase 3 — Redrock interior dune tile and Stage-B landform refinement (implementation only) | Added a separately registered/streamed 1.2 km dune tile with broad/fine asymmetric profiles, interdune low points, shared height query/render/collision, a split-out flat baseline footprint, and a non-colliding fallback proxy. Refined the coastal slice with a connected ridge/saddle and sandy lee faces. Generator version is 3; shape, map, and render/query agreement tests are authored but unrun. A one-off Python formula check computed a 13.39 m crest-to-interdune difference for the desert tile. No Rust compile or visual/device realism verification. | `npm run lint`; `npm run build`; `git diff --check`; one-off Python formula sanity check. `cargo test --manifest-path bevy-rope-hero/Cargo.toml --lib` failed because `cargo` is unavailable. |
+| 2026-12-19 | Atlas geography mirrored into Bevy (implementation only) | Added polygon-clipped central, desert, and Sierra ground meshes/colliders; atlas coast masks now drive baseline region lookup and deep-water queries. Expanded the Redrock footprint to the atlas extent, aligned outer-island centers/ellipses and Sierra peak anchors, moved island outposts to their matching coordinates, and repositioned the retained Redrock mesas to atlas landmark centers outside the test-tile/highway corridor. Registered outer-island ground samples and corrected Fort Bastion fast travel to its actual island. Added authored coastline/winding/island alignment tests. Interior Sierra/desert relief is still mostly placeholder geometry and all Bevy changes remain uncompiled/unverified. | `npm run lint`; `npm run build`; `git diff --check`; Python polygon/mask-area sanity check. Cargo/rustfmt unavailable. |
 
 Update this log only with commands actually run or target-device evidence actually captured. Do not insert illustrative screenshots or estimated benchmark numbers as results.

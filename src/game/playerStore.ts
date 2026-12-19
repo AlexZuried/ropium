@@ -24,6 +24,7 @@ export type AppScreen =
   | 'onboarding'
   | 'auth'
   | 'home'
+  | 'world'
   | 'menu'
   | 'lobby'
   | 'games'

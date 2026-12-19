@@ -1,5 +1,6 @@
 use avian3d::prelude::*;
 use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -18,49 +19,62 @@ use crate::assets_loader::{
 };
 use crate::audio::{SfxEvent, SfxQueue};
 use crate::game_state::{
-    BulletTracer, GamePhase, GameSession, PlayerVitals, StoryMissionState, WeaponLoadout,
+    BulletTracer, GamePhase, GameSession, GameSettings, GraphicsQuality, PlayerVitals,
+    StoryMissionState, WeaponLoadout,
 };
 use crate::hero::Hero;
 use crate::physics::ActiveVehicle;
-use crate::world_streaming::{FloatingOrigin, WorldChunk};
+use crate::world_data::{
+    AIRPORT_CONNECTOR_CENTER, CITY_HIGHWAY_EW_CENTER_X, CITY_HIGHWAY_EW_LENGTH_M,
+    CITY_HIGHWAY_EW_WIDTH_M, CITY_HIGHWAY_EW_ZS, CITY_HIGHWAY_NS_CENTER_Z,
+    CITY_HIGHWAY_NS_LENGTH_M, CITY_HIGHWAY_NS_WIDTH_M, CITY_HIGHWAY_NS_XS,
+    CONNECTOR_LENGTH_M, CONNECTOR_WIDTH_M, DOWNTOWN_AVENUE_COORDS, DOWNTOWN_AVENUE_LENGTH_M,
+    KRONOS_ROAD_TUNNEL, PORT_CONNECTOR_CENTER,
+    REDROCK_CAUSEWAY_BOUNDS, validate_vehicle_placement,
+};
+use crate::world_map::{
+    atlas_mainland_contains, atlas_polygon_contains, AtlasIsland, RegionId,
+    ATLAS_OUTER_ISLANDS, REDROCK_DESERT_FLOOR_SEGMENTS,
+    REDROCK_MAINLAND_OUTLINE, SAN_VERANO_MAINLAND_OUTLINE,
+    SIERRA_BASE_BOUNDS, SIERRA_MAINLAND_OUTLINE, WorldBounds, WorldMapManifest,
+    WORLD_DESIGN_HALF_EXTENT_M, WORLD_WATER_LEVEL_M,
+};
+use crate::world_terrain::sample_generated_surface;
+use crate::world_streaming::{ACTIVE_SIMULATION_RADIUS_M, FloatingOrigin, WorldChunk};
 
-pub const MAP_HALF_EXTENT: f32 = 12_000.0;
+pub const MAP_HALF_EXTENT: f32 = WORLD_DESIGN_HALF_EXTENT_M;
 pub const RADAR_HALF_EXTENT: f32 = 720.0;
-pub const WATER_LEVEL_OCEAN: f32 = -0.35;
+pub const WATER_LEVEL_OCEAN: f32 = WORLD_WATER_LEVEL_M;
 const TRAFFIC_WRAP_EXTENT: f32 = 438.0;
 
-pub const OUTER_ISLAND_SPECS: [(&str, f32, f32, f32, f32); 5] = [
-    ("PALM ATOLL", -4600.0, 2600.0, 950.0, 18.0),
-    ("LIGHTHOUSE CAY", -2200.0, 5200.0, 620.0, 32.0),
-    ("OBSIDIAN ISLE", 4900.0, 4800.0, 1100.0, 135.0),
-    ("EMERALD REEF", -6200.0, -3400.0, 820.0, 54.0),
-    ("FORT BASTION", 1900.0, -6800.0, 760.0, 28.0),
-];
+fn atlas_island_peak_height(island: &AtlasIsland) -> f32 {
+    match island.id {
+        RegionId::PalmAtoll => 42.0,
+        RegionId::LighthouseCay => 74.0,
+        RegionId::ObsidianIsle => 290.0,
+        RegionId::EmeraldReef => 118.0,
+        RegionId::FortBastion => 88.0,
+        _ => 0.0,
+    }
+}
 
 /// Returns true when `(x, z)` is over open ocean outside San Verano, the desert causeway/peninsula,
 /// the northern Sierra highlands, and all 5 outer Pacific islands.
 pub fn is_in_deep_water(x: f32, z: f32) -> bool {
-    // San Verano core city mainland
-    if (-555.0..=600.0).contains(&x) && (-610.0..=565.0).contains(&z) {
+    if let Some(surface) = sample_generated_surface(x, z) {
+        return surface.height_m <= surface.water_level_m;
+    }
+
+    // Follow the atlas coastlines rather than treating the three mainland bounding boxes
+    // as land. The desert causeway is a separate narrow bridge across open water.
+    if atlas_mainland_contains(x, z) || REDROCK_CAUSEWAY_BOUNDS.contains_xz(x, z) {
         return false;
     }
-    // Redrock Desert Causeway Bridge
-    if (550.0..=1140.0).contains(&x) && z.abs() <= 14.0 {
-        return false;
-    }
-    // Redrock Mojave Desert peninsula (East)
-    if (1110.0..=6400.0).contains(&x) && (-2100.0..=2600.0).contains(&z) {
-        return false;
-    }
-    // Northern Sierra Alpine Range
-    if (-4400.0..=3600.0).contains(&x) && (-8200.0..=-600.0).contains(&z) {
-        return false;
-    }
-    // Outer Pacific Islands
-    for &(_, ix, iz, rad, _) in &OUTER_ISLAND_SPECS {
-        let dx = x - ix;
-        let dz = z - iz;
-        if dx * dx + dz * dz <= rad * rad {
+    // Outer Pacific Islands use the same ellipse records as region/surface queries.
+    for island in &ATLAS_OUTER_ISLANDS {
+        let dx = (x - island.center_x) / island.radius_x;
+        let dz = (z - island.center_z) / island.radius_z;
+        if dx * dx + dz * dz <= 1.0 {
             return false;
         }
     }
@@ -251,6 +265,76 @@ fn create_road_image() -> Image {
     )
 }
 
+/// Build a coarse, collidable landmass from the same coastline polygon used by atlas queries.
+/// Grid filtering prevents rectangular floor slabs from filling the ocean around the islands.
+fn build_atlas_landmass_mesh(
+    bounds: WorldBounds,
+    coastline: &[[f32; 2]],
+    cell_size_m: f32,
+    excluded: &[WorldBounds],
+) -> (Mesh, Vec<Vec3>, Vec<[u32; 3]>, Vec3) {
+    let columns = (bounds.width() / cell_size_m).ceil() as usize;
+    let rows = (bounds.depth() / cell_size_m).ceil() as usize;
+    let step_x = bounds.width() / columns as f32;
+    let step_z = bounds.depth() / rows as f32;
+    let center = Vec3::new(
+        (bounds.min_x + bounds.max_x) * 0.5,
+        0.0,
+        (bounds.min_z + bounds.max_z) * 0.5,
+    );
+    let mut positions = Vec::with_capacity((columns + 1) * (rows + 1));
+    let mut normals = Vec::with_capacity((columns + 1) * (rows + 1));
+    let mut uvs = Vec::with_capacity((columns + 1) * (rows + 1));
+    let mut collider_vertices = Vec::with_capacity((columns + 1) * (rows + 1));
+
+    for row in 0..=rows {
+        let z = bounds.min_z + row as f32 * step_z;
+        for column in 0..=columns {
+            let x = bounds.min_x + column as f32 * step_x;
+            let local = Vec3::new(x - center.x, 0.0, z - center.z);
+            positions.push(local.to_array());
+            normals.push(Vec3::Y.to_array());
+            uvs.push([x / 48.0, z / 48.0]);
+            collider_vertices.push(local);
+        }
+    }
+
+    let mut triangles = Vec::with_capacity(columns * rows * 2);
+    for row in 0..rows {
+        for column in 0..columns {
+            let x0 = bounds.min_x + column as f32 * step_x;
+            let x1 = x0 + step_x;
+            let z0 = bounds.min_z + row as f32 * step_z;
+            let z1 = z0 + step_z;
+            let i00 = (row * (columns + 1) + column) as u32;
+            let i10 = i00 + 1;
+            let i01 = i00 + (columns + 1) as u32;
+            let i11 = i01 + 1;
+            let candidates = [[i00, i01, i10], [i10, i01, i11]];
+            let centroids = [
+                ((x0 + x0 + x1) / 3.0, (z0 + z1 + z0) / 3.0),
+                ((x1 + x0 + x1) / 3.0, (z0 + z1 + z1) / 3.0),
+            ];
+            for (triangle, (cx, cz)) in candidates.into_iter().zip(centroids) {
+                if atlas_polygon_contains(cx, cz, coastline)
+                    && !excluded.iter().any(|hole| hole.contains_xz(cx, cz))
+                {
+                    triangles.push(triangle);
+                }
+            }
+        }
+    }
+
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(
+        triangles.iter().flat_map(|triangle| triangle.iter().copied()).collect(),
+    ));
+    (mesh, collider_vertices, triangles, center)
+}
+
 fn build_metropolis_world(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -260,12 +344,13 @@ fn build_metropolis_world(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut score: ResMut<CoreScore>,
+    map_manifest: Res<WorldMapManifest>,
 ) {
     // Shared unit cuboid mesh for pads, crates, rotors, and pickups
     let unit_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let helipad_cyl = meshes.add(Cylinder::new(12.0, 0.12));
 
-    // Crisp California coastal daylight sun + soft sky fill (shadowless for Android Mali/PowerVR safety)
+    // Main sun casts optional real-time shadows in High quality; Balanced/Performance keep the mobile-safe no-shadow path.
     commands.spawn((
         SunLight,
         DirectionalLight {
@@ -286,17 +371,25 @@ fn build_metropolis_world(
         Transform::from_xyz(-120.0, 110.0, -105.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    // Full 1,440m x 1,440m San Verano & Bay County solid terrain floor (top at y = 0.0)
+    // Central bootstrap ground uses the atlas mainland coastline instead of a square pad.
+    // Coverage remains limited to this central region; the 24 km atlas is not all generated terrain.
+    let (mainland_mesh, mainland_vertices, mainland_triangles, mainland_center) =
+        build_atlas_landmass_mesh(
+            map_manifest.central_bootstrap_region.bounds,
+            &SAN_VERANO_MAINLAND_OUTLINE,
+            24.0,
+            &[],
+        );
     commands.spawn((
-        Mesh3d(unit_cube.clone()),
+        Mesh3d(meshes.add(mainland_mesh)),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.11, 0.14, 0.19),
             unlit: true,
             ..default()
         })),
-        Transform::from_xyz(0.0, -1.0, 0.0).with_scale(Vec3::new(1460.0, 2.0, 1460.0)),
+        Transform::from_translation(mainland_center),
         RigidBody::Static,
-        Collider::cuboid(1.0, 1.0, 1.0),
+        Collider::trimesh(mainland_vertices, mainland_triangles),
     ));
 
     // Grand GTA San Verano & Bay County macro-geography (Ocean, Beach, Pier, River, Bridges,
@@ -320,21 +413,39 @@ fn build_metropolis_world(
         ..default()
     });
 
-    let avenue_coords = [
-        -256.0_f32, -192.0, -128.0, -64.0, 0.0, 64.0, 128.0, 192.0, 256.0,
-    ];
-    let road_plane = meshes.add(Plane3d::default().mesh().size(20.0, 610.0));
+    // A readable street hierarchy: central boulevards, wider district avenues, and narrower
+    // local streets. Keep every corridor within the existing 24 m block-to-block gap.
+    let avenue_width = |coordinate: f32| {
+        let distance = coordinate.abs();
+        if distance == 0.0 || distance == 128.0 {
+            24.0
+        } else if distance == 256.0 {
+            20.0
+        } else {
+            14.0
+        }
+    };
 
-    for &ax in &avenue_coords {
+    for &ax in &DOWNTOWN_AVENUE_COORDS {
+        let road_plane = meshes.add(
+            Plane3d::default()
+                .mesh()
+                .size(avenue_width(ax), DOWNTOWN_AVENUE_LENGTH_M),
+        );
         commands.spawn((
-            Mesh3d(road_plane.clone()),
+            Mesh3d(road_plane),
             MeshMaterial3d(road_mat.clone()),
             Transform::from_xyz(ax, 0.04, 0.0),
         ));
     }
-    for &az in &avenue_coords {
+    for &az in &DOWNTOWN_AVENUE_COORDS {
+        let road_plane = meshes.add(
+            Plane3d::default()
+                .mesh()
+                .size(avenue_width(az), DOWNTOWN_AVENUE_LENGTH_M),
+        );
         commands.spawn((
-            Mesh3d(road_plane.clone()),
+            Mesh3d(road_plane),
             MeshMaterial3d(road_mat.clone()),
             Transform::from_xyz(0.0, 0.05, az)
                 .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
@@ -342,34 +453,50 @@ fn build_metropolis_world(
     }
 
     // Extended I-10 Liberty Blvd (Z = 0) & US-1 Verano Pkwy (X = 0) plus I-95 Ring Freeway
-    let hwy_long_ns = meshes.add(Plane3d::default().mesh().size(24.0, 824.0));
-    let hwy_long_ew = meshes.add(Plane3d::default().mesh().size(24.0, 924.0));
-    for &hx in &[-448.0_f32, 0.0, 448.0] {
+    let hwy_long_ns = meshes.add(
+        Plane3d::default()
+            .mesh()
+            .size(CITY_HIGHWAY_NS_WIDTH_M, CITY_HIGHWAY_NS_LENGTH_M),
+    );
+    let hwy_long_ew = meshes.add(
+        Plane3d::default()
+            .mesh()
+            .size(CITY_HIGHWAY_EW_WIDTH_M, CITY_HIGHWAY_EW_LENGTH_M),
+    );
+    for &hx in &CITY_HIGHWAY_NS_XS {
         commands.spawn((
             Mesh3d(hwy_long_ns.clone()),
             MeshMaterial3d(road_mat.clone()),
-            Transform::from_xyz(hx, 0.045, -48.0),
+            Transform::from_xyz(hx, 0.045, CITY_HIGHWAY_NS_CENTER_Z),
         ));
     }
-    for &hz in &[-448.0_f32, 0.0, 352.0] {
+    for &hz in &CITY_HIGHWAY_EW_ZS {
         commands.spawn((
             Mesh3d(hwy_long_ew.clone()),
             MeshMaterial3d(road_mat.clone()),
-            Transform::from_xyz(0.0, 0.055, hz)
+            Transform::from_xyz(CITY_HIGHWAY_EW_CENTER_X, 0.055, hz)
                 .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
         ));
     }
     // Airport Connector (X = -192, Z = 256..488) & Port Causeway (X = 448, Z = 352..540)
-    let connector_plane = meshes.add(Plane3d::default().mesh().size(20.0, 240.0));
+    let connector_plane = meshes.add(
+        Plane3d::default()
+            .mesh()
+            .size(CONNECTOR_WIDTH_M, CONNECTOR_LENGTH_M),
+    );
     commands.spawn((
         Mesh3d(connector_plane.clone()),
         MeshMaterial3d(road_mat.clone()),
-        Transform::from_xyz(-192.0, 0.05, 372.0),
+        Transform::from_xyz(
+            AIRPORT_CONNECTOR_CENTER.x,
+            0.05,
+            AIRPORT_CONNECTOR_CENTER.y,
+        ),
     ));
     commands.spawn((
         Mesh3d(connector_plane),
         MeshMaterial3d(road_mat.clone()),
-        Transform::from_xyz(448.0, 0.05, 446.0),
+        Transform::from_xyz(PORT_CONNECTOR_CENTER.x, 0.05, PORT_CONNECTOR_CENTER.y),
     ));
 
     // Central Starting Point Roundabout Plaza at (0, 0)
@@ -638,19 +765,30 @@ fn build_metropolis_world(
                 )
             };
 
-            let width = 18.0 + (hash % 8) as f32;
-            let depth = 18.0 + ((hash / 7) % 8) as f32;
+            // Break the repeated centered-box silhouette: keep each parcel inside its 40 m block,
+            // but vary its frontage and setback deterministically. The CBD gets broader footprints;
+            // the outer belt stays smaller, leaving believable service lanes and side yards.
+            let (width, depth) = if ring < 150.0 {
+                (25.0 + (hash % 6) as f32, 24.0 + ((hash / 7) % 6) as f32)
+            } else if ring < 210.0 {
+                (22.0 + (hash % 6) as f32, 21.0 + ((hash / 7) % 7) as f32)
+            } else {
+                (23.0 + (hash % 6) as f32, 20.0 + ((hash / 7) % 7) as f32)
+            };
+            let lot_x = bx + (((hash >> 5) % 7) as f32 - 3.0) * 0.9;
+            let lot_z = bz + (((hash >> 9) % 7) as f32 - 3.0) * 0.9;
+            let quarter_turn = (hash % 4) as usize;
+            let rot_y = quarter_turn as f32 * std::f32::consts::FRAC_PI_2;
 
-            // Static lightweight cuboid physics collider matching the .glb building footprint
+            // Static lightweight cuboid physics collider matching the rotated .glb footprint
             commands.spawn((
-                Transform::from_xyz(bx, 0.24 + height * 0.5, bz),
+                Transform::from_xyz(lot_x, 0.24 + height * 0.5, lot_z)
+                    .with_rotation(Quat::from_rotation_y(rot_y)),
                 RigidBody::Static,
                 Collider::cuboid(width, height, depth),
             ));
 
             // CC0 GTA .glb building visual mesh
-            let quarter_turn = (hash % 4) as usize;
-            let rot_y = quarter_turn as f32 * std::f32::consts::FRAC_PI_2;
             let (fit_w, fit_d) = if quarter_turn % 2 == 1 {
                 (depth, width)
             } else {
@@ -663,7 +801,7 @@ fn build_metropolis_world(
 
             commands.spawn((
                 tracked_glb_scene_root(&asset_server, &mut tracked, spec.path),
-                Transform::from_xyz(bx, base_y, bz)
+                Transform::from_xyz(lot_x, base_y, lot_z)
                     .with_rotation(Quat::from_rotation_y(rot_y))
                     .with_scale(Vec3::new(scale_x, scale_y, scale_z)),
             ));
@@ -1060,12 +1198,21 @@ fn build_san_verano_macro_landscape(
     commands.spawn((
         Mesh3d(unit_cube.clone()),
         MeshMaterial3d(concrete_mat.clone()),
-        Transform::from_xyz(840.0, -0.5, 0.0).with_scale(Vec3::new(580.0, 1.0, 26.0)),
+        Transform::from_xyz(
+            (REDROCK_CAUSEWAY_BOUNDS.min_x + REDROCK_CAUSEWAY_BOUNDS.max_x) * 0.5,
+            -0.5,
+            (REDROCK_CAUSEWAY_BOUNDS.min_z + REDROCK_CAUSEWAY_BOUNDS.max_z) * 0.5,
+        )
+        .with_scale(Vec3::new(
+            REDROCK_CAUSEWAY_BOUNDS.width(),
+            1.0,
+            REDROCK_CAUSEWAY_BOUNDS.depth(),
+        )),
         RigidBody::Static,
         Collider::cuboid(1.0, 1.0, 1.0),
     ));
 
-    // Redrock Mojave Desert Peninsula (East, X = 1110..6400, Z = -2100..2600)
+    // Redrock Mojave Desert Peninsula follows the atlas coastline (X = 1060..8250, Z = -2450..3850).
     let desert_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.76, 0.56, 0.36),
         perceptual_roughness: 0.96,
@@ -1076,13 +1223,24 @@ fn build_san_verano_macro_landscape(
         perceptual_roughness: 0.94,
         ..default()
     });
-    commands.spawn((
-        Mesh3d(unit_cube.clone()),
-        MeshMaterial3d(desert_mat),
-        Transform::from_xyz(3755.0, -0.5, 250.0).with_scale(Vec3::new(5290.0, 1.0, 4700.0)),
-        RigidBody::Static,
-        Collider::cuboid(1.0, 1.0, 1.0),
-    ));
+    // Atlas-coastline desert floor, split around the coastal foothill and dune test tiles.
+    // Cells outside the Redrock peninsula polygon are omitted, so the flat baseline no longer
+    // paints or collides with ocean at the corners of its bounding box.
+    for segment in REDROCK_DESERT_FLOOR_SEGMENTS {
+        let (segment_mesh, vertices, triangles, center) = build_atlas_landmass_mesh(
+            segment,
+            &REDROCK_MAINLAND_OUTLINE,
+            48.0,
+            &[],
+        );
+        commands.spawn((
+            Mesh3d(meshes.add(segment_mesh)),
+            MeshMaterial3d(desert_mat.clone()),
+            Transform::from_translation(center),
+            RigidBody::Static,
+            Collider::trimesh(vertices, triangles),
+        ));
+    }
     // Mojave Interstate + Desert Oasis Airstrip
     commands.spawn((
         Mesh3d(unit_cube.clone()),
@@ -1094,11 +1252,12 @@ fn build_san_verano_macro_landscape(
         MeshMaterial3d(runway_mat.clone()),
         Transform::from_xyz(2450.0, 0.08, 85.0).with_scale(Vec3::new(520.0, 0.08, 32.0)),
     ));
-    // Redrock Sandstone Mesas
+    // Redrock mesas use matching atlas centers/extents (selected around the tested dune tile
+    // and Mojave highway so those authored traversal corridors remain unobstructed).
     for &(mx, mz, mw, mh, md) in &[
-        (2850.0_f32, -880.0_f32, 520.0_f32, 74.0_f32, 420.0_f32),
-        (4300.0, 620.0, 640.0, 96.0, 500.0),
-        (5100.0, -1100.0, 580.0, 88.0, 460.0),
+        (5_200.0_f32, 1_650.0_f32, 1_520.0_f32, 142.0_f32, 920.0_f32), // Scorpion Ridge
+        (2_650.0, 2_450.0, 1_160.0, 112.0, 1_080.0),                  // Dustbowl Spire
+        (6_400.0, 650.0, 1_640.0, 190.0, 1_440.0),                    // Sunburst Canyon Bluff
     ] {
         commands.spawn((
             Mesh3d(unit_cube.clone()),
@@ -1109,64 +1268,77 @@ fn build_san_verano_macro_landscape(
         ));
     }
 
-    // Northern Sierra Alpine Range (Z = -8200..-600, peaks up to 440m)
+    // Sierra's baseline follows the atlas peninsula outline; the old 8 km rectangle
+    // filled large wedges of Pacific Ocean with walkable ground.
+    let (sierra_mesh, sierra_vertices, sierra_triangles, sierra_center) =
+        build_atlas_landmass_mesh(SIERRA_BASE_BOUNDS, &SIERRA_MAINLAND_OUTLINE, 64.0, &[]);
     commands.spawn((
-        Mesh3d(unit_cube.clone()),
+        Mesh3d(meshes.add(sierra_mesh)),
         MeshMaterial3d(grass_mat.clone()),
-        Transform::from_xyz(-400.0, -0.5, -4400.0).with_scale(Vec3::new(8000.0, 1.0, 7600.0)),
+        Transform::from_translation(sierra_center),
         RigidBody::Static,
-        Collider::cuboid(1.0, 1.0, 1.0),
+        Collider::trimesh(sierra_vertices, sierra_triangles),
     ));
     let sierra_cone = meshes.add(Cone::new(1.0, 1.0));
-    for &(px, pz, rad, h) in &[
-        (-2100.0_f32, -3200.0_f32, 950.0_f32, 340.0_f32),
-        (-250.0, -4900.0, 1200.0, 440.0),
-        (1850.0, -3900.0, 1000.0, 380.0),
-        (-3100.0, -6100.0, 880.0, 310.0),
+    // Principal massif anchors match the atlas `SIERRA_PEAKS` world coordinates.
+    for &(px, pz, radius_x, radius_z, h) in &[
+        (-1_650.0_f32, -4_200.0_f32, 1_550.0_f32, 1_280.0_f32, 460.0_f32),
+        (1_150.0, -3_950.0, 1_450.0, 1_180.0, 395.0),
+        (-280.0, -6_100.0, 1_750.0, 1_250.0, 340.0),
+        (-2_850.0, -2_650.0, 1_120.0, 980.0, 265.0),
+        (2_450.0, -2_500.0, 1_220.0, 1_050.0, 310.0),
     ] {
         commands.spawn((
             Mesh3d(sierra_cone.clone()),
             MeshMaterial3d(rock_mat.clone()),
-            Transform::from_xyz(px, h * 0.5, pz).with_scale(Vec3::new(rad, h, rad)),
+            Transform::from_xyz(px, h * 0.5, pz).with_scale(Vec3::new(radius_x, h, radius_z)),
         ));
         commands.spawn((
             Mesh3d(sierra_cone.clone()),
             MeshMaterial3d(snow_mat.clone()),
-            Transform::from_xyz(px, h * 0.84, pz).with_scale(Vec3::new(rad * 0.34, h * 0.34, rad * 0.34)),
+            Transform::from_xyz(px, h * 0.84, pz).with_scale(Vec3::new(
+                radius_x * 0.34,
+                h * 0.34,
+                radius_z * 0.34,
+            )),
         ));
     }
 
     // 5 Outer Pacific Islands (walkable/landable discs + Lighthouse Cay beacon)
     let island_cyl = meshes.add(Cylinder::new(1.0, 1.0));
-    for &(name, ix, iz, rad, peak_h) in &OUTER_ISLAND_SPECS {
-        let top_mat = if name == "OBSIDIAN ISLE" {
-            rock_mat.clone()
-        } else if name == "FORT BASTION" {
-            concrete_mat.clone()
-        } else {
-            grass_mat.clone()
+    for island in &ATLAS_OUTER_ISLANDS {
+        let ix = island.center_x;
+        let iz = island.center_z;
+        let radius_x = island.radius_x;
+        let radius_z = island.radius_z;
+        let peak_h = atlas_island_peak_height(island);
+        let top_mat = match island.id {
+            RegionId::ObsidianIsle => rock_mat.clone(),
+            RegionId::FortBastion => concrete_mat.clone(),
+            _ => grass_mat.clone(),
         };
         commands.spawn((
             Mesh3d(island_cyl.clone()),
             MeshMaterial3d(sand_mat.clone()),
-            Transform::from_xyz(ix, -0.2, iz).with_scale(Vec3::new(rad, 1.4, rad)),
+            Transform::from_xyz(ix, -0.7, iz).with_scale(Vec3::new(radius_x, 1.4, radius_z)),
             RigidBody::Static,
             Collider::cylinder(1.0, 1.0),
         ));
         commands.spawn((
             Mesh3d(island_cyl.clone()),
             MeshMaterial3d(top_mat),
-            Transform::from_xyz(ix, 0.5, iz).with_scale(Vec3::new(rad * 0.82, 1.2, rad * 0.82)),
+            Transform::from_xyz(ix, 0.02, iz)
+                .with_scale(Vec3::new(radius_x * 0.82, 0.04, radius_z * 0.82)),
         ));
         if peak_h > 40.0 {
             commands.spawn((
                 Mesh3d(sierra_cone.clone()),
                 MeshMaterial3d(rock_mat.clone()),
                 Transform::from_xyz(ix, peak_h * 0.5, iz)
-                    .with_scale(Vec3::new(rad * 0.38, peak_h, rad * 0.38)),
+                    .with_scale(Vec3::new(radius_x * 0.38, peak_h, radius_z * 0.38)),
             ));
         }
-        if name == "LIGHTHOUSE CAY" {
+        if island.id == RegionId::LighthouseCay {
             commands.spawn((
                 Mesh3d(meshes.add(Cylinder::new(3.5, 42.0))),
                 MeshMaterial3d(stripe_white_mat.clone()),
@@ -1464,13 +1636,13 @@ fn build_san_verano_macro_landscape(
         });
 
     // E. Outer Island Settlements (Lighthouse Cay Dock, Obsidian Bandit Camp, Palm Atoll Cabanas, Fort Bastion Radar)
-    spawn_hlod(commands, -2200.0, 0.8, 5200.0, 2200.0, 38.0, 16.0, 38.0, stripe_white_mat.clone());
+    spawn_hlod(commands, -2350.0, 0.8, 3200.0, 2200.0, 38.0, 16.0, 38.0, stripe_white_mat.clone());
     commands
         .spawn((
             Transform::default(),
             Visibility::Hidden,
             WorldChunk {
-                center: Vec2::new(-2200.0, 5200.0),
+                center: Vec2::new(-2350.0, 3200.0),
                 stream_radius: 2200.0,
                 is_lod: false,
                 detailed: false,
@@ -1480,26 +1652,26 @@ fn build_san_verano_macro_landscape(
             p.spawn((
                 Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(stripe_white_mat.clone()),
-                Transform::from_xyz(-2182.0, 3.5, 5210.0).with_scale(Vec3::new(14.0, 5.2, 10.0)),
+                Transform::from_xyz(-2332.0, 3.5, 3210.0).with_scale(Vec3::new(14.0, 5.2, 10.0)),
                 RigidBody::Static,
                 Collider::cuboid(1.0, 1.0, 1.0),
             ));
             p.spawn((
                 Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(pier_wood_mat.clone()),
-                Transform::from_xyz(-1650.0, 0.75, 5200.0).with_scale(Vec3::new(46.0, 0.8, 8.5)),
+                Transform::from_xyz(-1800.0, 0.75, 3200.0).with_scale(Vec3::new(46.0, 0.8, 8.5)),
                 RigidBody::Static,
                 Collider::cuboid(1.0, 1.0, 1.0),
             ));
         });
 
-    spawn_hlod(commands, 5020.0, 1.0, 4720.0, 2200.0, 52.0, 14.0, 48.0, settle_timber.clone());
+    spawn_hlod(commands, -6400.0, 1.0, 4200.0, 2200.0, 52.0, 14.0, 48.0, settle_timber.clone());
     commands
         .spawn((
             Transform::default(),
             Visibility::Hidden,
             WorldChunk {
-                center: Vec2::new(5020.0, 4720.0),
+                center: Vec2::new(-6400.0, 4200.0),
                 stream_radius: 2200.0,
                 is_lod: false,
                 detailed: false,
@@ -1509,7 +1681,7 @@ fn build_san_verano_macro_landscape(
             p.spawn((
                 Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(settle_timber.clone()),
-                Transform::from_xyz(5020.0, 6.5, 4720.0).with_scale(Vec3::new(4.8, 11.0, 4.8)),
+                Transform::from_xyz(-6400.0, 6.5, 4200.0).with_scale(Vec3::new(4.8, 11.0, 4.8)),
                 RigidBody::Static,
                 Collider::cuboid(1.0, 1.0, 1.0),
             ));
@@ -1517,24 +1689,24 @@ fn build_san_verano_macro_landscape(
                 p.spawn((
                     Mesh3d(sierra_cone.clone()),
                     MeshMaterial3d(settle_canvas.clone()),
-                    Transform::from_xyz(5020.0 + dx, 3.0, 4720.0 + dz)
+                    Transform::from_xyz(-6400.0 + dx, 3.0, 4200.0 + dz)
                         .with_scale(Vec3::new(6.8, 4.2, 6.8)),
                 ));
             }
             p.spawn((
                 Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(settle_beacon_red.clone()),
-                Transform::from_xyz(5020.0, 1.8, 4734.0).with_scale(Vec3::splat(2.0)),
+                Transform::from_xyz(-6400.0, 1.8, 4214.0).with_scale(Vec3::splat(2.0)),
             ));
         });
 
-    spawn_hlod(commands, -4600.0, 0.8, 2600.0, 2100.0, 50.0, 8.0, 36.0, settle_canvas.clone());
+    spawn_hlod(commands, -3400.0, 0.8, -750.0, 2100.0, 50.0, 8.0, 36.0, settle_canvas.clone());
     commands
         .spawn((
             Transform::default(),
             Visibility::Hidden,
             WorldChunk {
-                center: Vec2::new(-4600.0, 2600.0),
+                center: Vec2::new(-3400.0, -750.0),
                 stream_radius: 2100.0,
                 is_lod: false,
                 detailed: false,
@@ -1544,7 +1716,7 @@ fn build_san_verano_macro_landscape(
             p.spawn((
                 Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(pier_wood_mat.clone()),
-                Transform::from_xyz(-3780.0, 0.7, 2600.0).with_scale(Vec3::new(44.0, 0.7, 7.5)),
+                Transform::from_xyz(-2580.0, 0.7, -750.0).with_scale(Vec3::new(44.0, 0.7, 7.5)),
                 RigidBody::Static,
                 Collider::cuboid(1.0, 1.0, 1.0),
             ));
@@ -1552,25 +1724,25 @@ fn build_san_verano_macro_landscape(
                 p.spawn((
                     Mesh3d(unit_cube.clone()),
                     MeshMaterial3d(settle_timber.clone()),
-                    Transform::from_xyz(-4600.0 + i as f32 * 16.0, 2.8, 2618.0)
+                    Transform::from_xyz(-3400.0 + i as f32 * 16.0, 2.8, -732.0)
                         .with_scale(Vec3::new(6.8, 3.6, 6.8)),
                 ));
                 p.spawn((
                     Mesh3d(sierra_cone.clone()),
                     MeshMaterial3d(settle_canvas.clone()),
-                    Transform::from_xyz(-4600.0 + i as f32 * 16.0, 6.0, 2618.0)
+                    Transform::from_xyz(-3400.0 + i as f32 * 16.0, 6.0, -732.0)
                         .with_scale(Vec3::new(6.2, 3.2, 6.2)),
                 ));
             }
         });
 
-    spawn_hlod(commands, 1900.0, 1.5, -6800.0, 2300.0, 56.0, 18.0, 42.0, settle_steel.clone());
+    spawn_hlod(commands, 2200.0, 1.5, 6800.0, 2300.0, 56.0, 18.0, 42.0, settle_steel.clone());
     commands
         .spawn((
             Transform::default(),
             Visibility::Hidden,
             WorldChunk {
-                center: Vec2::new(1900.0, -6800.0),
+                center: Vec2::new(2200.0, 6800.0),
                 stream_radius: 2300.0,
                 is_lod: false,
                 detailed: false,
@@ -1580,19 +1752,19 @@ fn build_san_verano_macro_landscape(
             p.spawn((
                 Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(concrete_mat.clone()),
-                Transform::from_xyz(1900.0, 5.2, -6800.0).with_scale(Vec3::new(28.0, 7.5, 22.0)),
+                Transform::from_xyz(2200.0, 5.2, 6800.0).with_scale(Vec3::new(28.0, 7.5, 22.0)),
                 RigidBody::Static,
                 Collider::cuboid(1.0, 1.0, 1.0),
             ));
             p.spawn((
                 Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(settle_steel.clone()),
-                Transform::from_xyz(1900.0, 14.5, -6800.0).with_scale(Vec3::new(2.4, 11.0, 2.4)),
+                Transform::from_xyz(2200.0, 14.5, 6800.0).with_scale(Vec3::new(2.4, 11.0, 2.4)),
             ));
             p.spawn((
                 Mesh3d(unit_cube.clone()),
                 MeshMaterial3d(stripe_white_mat.clone()),
-                Transform::from_xyz(1900.0, 20.4, -6800.0)
+                Transform::from_xyz(2200.0, 20.4, 6800.0)
                     .with_rotation(Quat::from_rotation_x(0.72))
                     .with_scale(Vec3::new(12.0, 12.0, 1.8)),
             ));
@@ -1692,15 +1864,24 @@ fn build_san_verano_macro_landscape(
     }
 
     // 5. Drivable Kronos Mountain Tunnel (X = -335..-185, Z = -448)
-    let tunnel_len = 150.0_f32;
-    let tunnel_cx = -260.0_f32;
-    let tunnel_z = -448.0_f32;
-    for &dz in &[-13.5_f32, 13.5_f32] {
+    let tunnel = KRONOS_ROAD_TUNNEL;
+    let tunnel_len = tunnel.length_m;
+    let tunnel_cx = tunnel.center.x;
+    let tunnel_z = tunnel.center.y;
+    for dz in [-tunnel.wall_offset_m, tunnel.wall_offset_m] {
         commands.spawn((
             Mesh3d(unit_cube.clone()),
             MeshMaterial3d(concrete_mat.clone()),
-            Transform::from_xyz(tunnel_cx, 5.5, tunnel_z + dz)
-                .with_scale(Vec3::new(tunnel_len, 11.0, 2.2)),
+            Transform::from_xyz(
+                tunnel_cx,
+                tunnel.wall_height_m * 0.5,
+                tunnel_z + dz,
+            )
+            .with_scale(Vec3::new(
+                tunnel_len,
+                tunnel.wall_height_m,
+                tunnel.wall_thickness_m,
+            )),
             RigidBody::Static,
             Collider::cuboid(1.0, 1.0, 1.0),
         ));
@@ -1709,7 +1890,11 @@ fn build_san_verano_macro_landscape(
     commands.spawn((
         Mesh3d(unit_cube.clone()),
         MeshMaterial3d(concrete_mat.clone()),
-        Transform::from_xyz(tunnel_cx, 11.4, tunnel_z).with_scale(Vec3::new(tunnel_len, 1.6, 29.5)),
+        Transform::from_xyz(tunnel_cx, tunnel.ceiling_center_y_m, tunnel_z).with_scale(Vec3::new(
+            tunnel_len,
+            tunnel.ceiling_thickness_m,
+            2.0 * (tunnel.wall_offset_m + tunnel.wall_thickness_m * 0.5),
+        )),
         RigidBody::Static,
         Collider::cuboid(1.0, 1.0, 1.0),
     ));
@@ -1720,11 +1905,12 @@ fn build_san_verano_macro_landscape(
     ));
     // Tunnel overhead sodium lamps
     for li in 0..5 {
-        let lx = -320.0 + li as f32 * 30.0;
+        let lx = tunnel_cx - tunnel_len * 0.4 + li as f32 * tunnel_len * 0.2;
         commands.spawn((
             Mesh3d(unit_cube.clone()),
             MeshMaterial3d(sodium_glow_mat.clone()),
-            Transform::from_xyz(lx, 10.4, tunnel_z).with_scale(Vec3::new(3.2, 0.3, 1.4)),
+            Transform::from_xyz(lx, tunnel.wall_height_m - 0.6, tunnel_z)
+                .with_scale(Vec3::new(3.2, 0.3, 1.4)),
         ));
     }
 
@@ -2161,6 +2347,9 @@ fn spawn_city_cars(
         } else {
             Vec3::new(start, 0.68, lane_coord)
         };
+        if validate_vehicle_placement(pos.x, pos.z).is_err() {
+            continue;
+        }
         let rot = if axis_z {
             if dir >= 0.0 {
                 Quat::IDENTITY
@@ -2451,14 +2640,26 @@ pub(crate) fn update_traffic_cars(
 ) {
     let dt = time.delta_secs();
     let wanted_stars = vitals.wanted_stars;
-    let mut hero_ref = if active_vehicle.entity.is_none() {
-        hero_q.single_mut().ok()
-    } else {
-        None
-    };
+    let mut hero_ref = hero_q.single_mut().ok();
     let hero_world_pos = hero_ref.as_ref().map(|(p, _)| p.0);
+    if active_vehicle.entity.is_some() {
+        hero_ref = None;
+    }
 
     for (mut car, mut pos, mut rot, mut tf, mut vel, mut ang_vel) in &mut query {
+        if let Some(hero_pos) = hero_world_pos {
+            let dx = hero_pos.x - pos.x;
+            let dz = hero_pos.z - pos.z;
+            if dx * dx + dz * dz > ACTIVE_SIMULATION_RADIUS_M * ACTIVE_SIMULATION_RADIUS_M {
+                if !car.driver_controlled {
+                    vel.x = 0.0;
+                    vel.z = 0.0;
+                    ang_vel.0 = Vec3::ZERO;
+                }
+                continue;
+            }
+        }
+
         // Hard road floor guard: cars can NEVER sink or get slammed through the asphalt road
         if pos.y < 0.62 {
             pos.y = 0.62;
@@ -2673,6 +2874,17 @@ pub(crate) fn update_citizens_and_hostiles(
     let mut redeploy_idx = 0_usize;
 
     for (mut npc, mut tf, mut vis) in &mut npcs_q {
+        if let Some(hp) = hero_pos {
+            let dx = hp.x - tf.translation.x;
+            let dz = hp.z - tf.translation.z;
+            if dx * dx + dz * dz > ACTIVE_SIMULATION_RADIUS_M * ACTIVE_SIMULATION_RADIUS_M {
+                if *vis != Visibility::Hidden {
+                    *vis = Visibility::Hidden;
+                }
+                continue;
+            }
+        }
+
         if npc.health <= 0.0 {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
@@ -2822,6 +3034,7 @@ pub(crate) fn update_supply_pickups(
 
 pub(crate) fn update_day_night_cycle(
     time: Res<Time>,
+    settings: Res<GameSettings>,
     mut cycle: ResMut<DayNightCycle>,
     mut clear_color: Option<ResMut<ClearColor>>,
     mut ambient: Option<ResMut<GlobalAmbientLight>>,
@@ -2839,6 +3052,7 @@ pub(crate) fn update_day_night_cycle(
     let sun_pos = Vec3::new(angle.cos() * 160.0, sun_h.max(0.18) * 175.0, 95.0);
     for (mut light, mut tf) in &mut sun_q {
         *tf = Transform::from_translation(sun_pos).looking_at(Vec3::ZERO, Vec3::Y);
+        light.shadow_maps_enabled = settings.graphics_quality == GraphicsQuality::High;
         let r = 0.62 + 0.38 * day_t + 0.12 * sunset_t;
         let g = 0.68 + 0.24 * day_t - 0.16 * sunset_t;
         let b = 0.92 - 0.18 * day_t - 0.32 * sunset_t;
@@ -2947,6 +3161,50 @@ pub(crate) fn update_explosive_barrels(
                 barrel.exploded = false;
                 *vis = Visibility::Visible;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod atlas_alignment_tests {
+    use super::*;
+
+    #[test]
+    fn coastline_floor_mesh_uses_upward_triangles_inside_the_atlas_outline() {
+        let (_mesh, vertices, triangles, center) = build_atlas_landmass_mesh(
+            WorldBounds::square(730.0),
+            &SAN_VERANO_MAINLAND_OUTLINE,
+            24.0,
+            &[],
+        );
+        assert!(!triangles.is_empty());
+        for [a, b, c] in triangles {
+            let edge_a = vertices[b as usize] - vertices[a as usize];
+            let edge_b = vertices[c as usize] - vertices[a as usize];
+            assert!(edge_a.cross(edge_b).y > 0.0);
+            let centroid =
+                (vertices[a as usize] + vertices[b as usize] + vertices[c as usize]) / 3.0;
+            assert!(atlas_polygon_contains(
+                centroid.x + center.x,
+                centroid.z + center.z,
+                &SAN_VERANO_MAINLAND_OUTLINE,
+            ));
+        }
+    }
+
+    #[test]
+    fn island_meshes_and_surface_queries_share_atlas_footprints() {
+        for island in &ATLAS_OUTER_ISLANDS {
+            assert!(!is_in_deep_water(island.center_x, island.center_z));
+            assert!(is_in_deep_water(island.center_x + island.radius_x + 1.0, island.center_z));
+            assert!(is_in_deep_water(island.center_x, island.center_z + island.radius_z + 1.0));
+
+            let sample = crate::world_data::sample_world_surface(island.center_x, island.center_z)
+                .expect("registered island center should have a ground sample");
+            assert_eq!(sample.region, Some(island.id));
+            assert_eq!(sample.biome, crate::world_data::SurfaceBiome::IslandGround);
+            assert_eq!(sample.height_m, 0.0);
+            assert!(atlas_island_peak_height(island) > 0.0);
         }
     }
 }

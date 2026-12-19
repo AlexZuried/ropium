@@ -54,6 +54,19 @@ type MapClickMode = 'waypoint' | 'teleport';
 const ATLAS_PX = 1024;
 const ATLAS_SCALE = ATLAS_PX / (WORLD_HALF_EXTENT * 2);
 const ATLAS_HALF = ATLAS_PX / 2;
+let atlasArtworkPromise: Promise<HTMLImageElement | null> | null = null;
+
+export function loadWorldAtlasArtwork(): Promise<HTMLImageElement | null> {
+  if (!atlasArtworkPromise) {
+    atlasArtworkPromise = new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => resolve(null);
+      image.src = '/images/san-verano-atlas-terrain.webp';
+    });
+  }
+  return atlasArtworkPromise;
+}
 
 const wxToAtlas = (wx: number) => ATLAS_HALF + wx * ATLAS_SCALE;
 const wzToAtlas = (wz: number) => ATLAS_HALF + wz * ATLAS_SCALE;
@@ -79,8 +92,9 @@ function sampleAtlasElevation(wx: number, wz: number): number {
  * contour isolines, Verano River, Mirror Lake, Airport Runway 09L/27R, Port docks, shaded
  * building extrusions, layered road casings, bridges, and Kronos Mountain Tunnel.
  */
-function buildStaticAtlasCanvas(
-  buildings: Array<{ x: number; z: number; w: number; d: number }>
+export function buildStaticAtlasCanvas(
+  buildings: Array<{ x: number; z: number; w: number; d: number }>,
+  artwork: HTMLImageElement | null = null
 ): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = ATLAS_PX;
@@ -318,6 +332,14 @@ function buildStaticAtlasCanvas(
   }
   ctx.clip();
   ctx.drawImage(demCanvas, 0, 0, ATLAS_PX, ATLAS_PX);
+  if (artwork) {
+    // Blend the generated world-art plate into the existing data-driven land mask.
+    // The vector roads, rivers, POIs, and labels are drawn afterward and remain authoritative.
+    ctx.save();
+    ctx.globalAlpha = 0.48;
+    ctx.drawImage(artwork, 0, 0, ATLAS_PX, ATLAS_PX);
+    ctx.restore();
+  }
 
   // Golden Palm Beach sandy shoreline with soft wet-sand edge
   drawPoly(ctx, GOLDEN_BEACH_POLY);
@@ -580,6 +602,7 @@ export const Minimap: React.FC<MinimapProps> = ({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showLabels, setShowLabels] = useState<boolean>(true);
   const [showPois, setShowPois] = useState<boolean>(true);
+  const [mapArtwork, setMapArtwork] = useState<HTMLImageElement | null>(null);
   const dragRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -594,11 +617,21 @@ export const Minimap: React.FC<MinimapProps> = ({
     [data.heroX, data.heroZ]
   );
 
-  // Cache static cartographic atlas whenever building footprints initialize
+  useEffect(() => {
+    let mounted = true;
+    void loadWorldAtlasArtwork().then((image) => {
+      if (mounted) setMapArtwork(image);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Cache the data-driven atlas and regenerate once the terrain artwork is ready.
   const atlasCanvas = useMemo(
-    () => buildStaticAtlasCanvas(data.buildings),
+    () => buildStaticAtlasCanvas(data.buildings, mapArtwork),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data.buildings.length]
+    [data.buildings.length, mapArtwork]
   );
 
   // ── 1. CIRCULAR HUD RADAR (Rotating GTA Cartographic View) ─────────────────
@@ -773,10 +806,12 @@ export const Minimap: React.FC<MinimapProps> = ({
     ctx.fillStyle = '#1b476d';
     ctx.fillRect(0, 0, viewSize, viewSize);
 
-    // Draw pre-rendered high-resolution cartographic terrain + roads
+    // Use the generated realistic terrain plate in the expanded atlas while keeping
+    // all coordinate-driven roads, POIs, region markers and labels on top. The compact
+    // radar continues to use the blended data-driven atlas for legibility.
     const imgSpan = WORLD_HALF_EXTENT * 2 * scale;
     ctx.drawImage(
-      atlasCanvas,
+      mapArtwork ?? atlasCanvas,
       toX(-WORLD_HALF_EXTENT),
       toY(-WORLD_HALF_EXTENT),
       imgSpan,
@@ -787,7 +822,9 @@ export const Minimap: React.FC<MinimapProps> = ({
     if (showLabels) {
       ctx.save();
       for (const st of STREET_LABELS) {
+        const isUrbanStreetLabel = Math.abs(st.x) <= 850 && Math.abs(st.z) <= 800;
         if (st.tier === 'avenue' && zoom < 1.15) continue;
+        if (zoom < 4.5 && isUrbanStreetLabel) continue;
         const sx = toX(st.x);
         const sy = toY(st.z);
         if (sx < -60 || sx > viewSize + 60 || sy < -60 || sy > viewSize + 60) continue;
@@ -853,7 +890,7 @@ export const Minimap: React.FC<MinimapProps> = ({
 
       // Major District Titles (Clean GTA Cartographic Typography)
       for (const d of DISTRICTS) {
-        if (zoom < 3.5 && !['downtown', 'redrock_desert', 'sierra_mountains', 'palm_atoll', 'obsidian_isle', 'emerald_reef', 'fort_bastion'].includes(d.id)) {
+        if (zoom < 4.5 && !['downtown', 'redrock_desert', 'sierra_mountains', 'palm_atoll', 'obsidian_isle', 'emerald_reef', 'fort_bastion'].includes(d.id)) {
           continue;
         }
         const dx = toX(d.labelX);
@@ -914,6 +951,11 @@ export const Minimap: React.FC<MinimapProps> = ({
     // Crisp GTA POI Symbols
     if (showPois) {
       for (const poi of MAP_POIS) {
+        // The overview is a 24 km view: city services collapse into an unreadable knot
+        // around San Verano. Keep remote landmarks visible, reveal local POIs as the player zooms in.
+        const isUrbanPoi = Math.abs(poi.x) <= 850 && Math.abs(poi.z) <= 800;
+        if (zoom < 3.5 && isUrbanPoi) continue;
+
         const px = toX(poi.x);
         const py = toY(poi.z);
         if (px < -20 || px > viewSize + 20 || py < -20 || py > viewSize + 20) continue;
@@ -937,7 +979,7 @@ export const Minimap: React.FC<MinimapProps> = ({
         ctx.textBaseline = 'middle';
         ctx.fillText(poi.symbol, px, py + 0.5);
 
-        if (zoom >= 1.6) {
+        if (zoom >= 4.5) {
           ctx.font = '600 8.5px ui-sans-serif, system-ui, sans-serif';
           ctx.lineWidth = 2.6;
           ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
