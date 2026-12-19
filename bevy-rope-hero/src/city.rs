@@ -1242,7 +1242,7 @@ fn build_san_verano_macro_landscape(
     };
 
     // A. Dustwater Junction — Redrock Desert Town (2450, -35)
-    spawn_hlod(&mut commands, 2450.0, 0.5, -35.0, 1950.0, 95.0, 12.0, 65.0, settle_stucco.clone());
+    spawn_hlod(commands, 2450.0, 0.5, -35.0, 1950.0, 95.0, 12.0, 65.0, settle_stucco.clone());
     commands
         .spawn((
             Transform::default(),
@@ -1314,7 +1314,7 @@ fn build_san_verano_macro_landscape(
         });
 
     // B. Mojave Solar Array (3100, -420) & Redrock Canyon Arch Bridge (3650, 0)
-    spawn_hlod(&mut commands, 3100.0, 0.5, -420.0, 2100.0, 120.0, 5.0, 84.0, settle_solar.clone());
+    spawn_hlod(commands, 3100.0, 0.5, -420.0, 2100.0, 120.0, 5.0, 84.0, settle_solar.clone());
     commands
         .spawn((
             Transform::default(),
@@ -1342,7 +1342,7 @@ fn build_san_verano_macro_landscape(
             }
         });
 
-    spawn_hlod(&mut commands, 3650.0, 0.5, 0.0, 2200.0, 118.0, 18.0, 24.0, bridge_red_mat.clone());
+    spawn_hlod(commands, 3650.0, 0.5, 0.0, 2200.0, 118.0, 18.0, 24.0, bridge_red_mat.clone());
     commands
         .spawn((
             Transform::default(),
@@ -1372,7 +1372,7 @@ fn build_san_verano_macro_landscape(
         });
 
     // C. Pinecrest Summit — Northern Sierra Alpine Ski Lodge, Radio Tower & Pines (-320, -2450)
-    spawn_hlod(&mut commands, -320.0, 14.0, -2450.0, 2300.0, 70.0, 26.0, 70.0, settle_timber.clone());
+    spawn_hlod(commands, -320.0, 14.0, -2450.0, 2300.0, 70.0, 26.0, 70.0, settle_timber.clone());
     commands
         .spawn((
             Transform::default(),
@@ -1429,7 +1429,7 @@ fn build_san_verano_macro_landscape(
         });
 
     // D. Port Verano Extended Quay & Control Watchtower (530, 415)
-    spawn_hlod(&mut commands, 530.0, 0.0, 415.0, 1400.0, 48.0, 18.0, 28.0, concrete_mat.clone());
+    spawn_hlod(commands, 530.0, 0.0, 415.0, 1400.0, 48.0, 18.0, 28.0, concrete_mat.clone());
     commands
         .spawn((
             Transform::default(),
@@ -1464,7 +1464,7 @@ fn build_san_verano_macro_landscape(
         });
 
     // E. Outer Island Settlements (Lighthouse Cay Dock, Obsidian Bandit Camp, Palm Atoll Cabanas, Fort Bastion Radar)
-    spawn_hlod(&mut commands, -2200.0, 0.8, 5200.0, 2200.0, 38.0, 16.0, 38.0, stripe_white_mat.clone());
+    spawn_hlod(commands, -2200.0, 0.8, 5200.0, 2200.0, 38.0, 16.0, 38.0, stripe_white_mat.clone());
     commands
         .spawn((
             Transform::default(),
@@ -1493,7 +1493,7 @@ fn build_san_verano_macro_landscape(
             ));
         });
 
-    spawn_hlod(&mut commands, 5020.0, 1.0, 4720.0, 2200.0, 52.0, 14.0, 48.0, settle_timber.clone());
+    spawn_hlod(commands, 5020.0, 1.0, 4720.0, 2200.0, 52.0, 14.0, 48.0, settle_timber.clone());
     commands
         .spawn((
             Transform::default(),
@@ -1528,7 +1528,7 @@ fn build_san_verano_macro_landscape(
             ));
         });
 
-    spawn_hlod(&mut commands, -4600.0, 0.8, 2600.0, 2100.0, 50.0, 8.0, 36.0, settle_canvas.clone());
+    spawn_hlod(commands, -4600.0, 0.8, 2600.0, 2100.0, 50.0, 8.0, 36.0, settle_canvas.clone());
     commands
         .spawn((
             Transform::default(),
@@ -1564,7 +1564,7 @@ fn build_san_verano_macro_landscape(
             }
         });
 
-    spawn_hlod(&mut commands, 1900.0, 1.5, -6800.0, 2300.0, 56.0, 18.0, 42.0, settle_steel.clone());
+    spawn_hlod(commands, 1900.0, 1.5, -6800.0, 2300.0, 56.0, 18.0, 42.0, settle_steel.clone());
     commands
         .spawn((
             Transform::default(),
