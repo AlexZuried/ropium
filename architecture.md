@@ -1,117 +1,136 @@
-# ROPIUM — Complete Open-World Architecture & Roadmap
+# ROPIUM — Architecture and Incremental Roadmap
 
-**Target World Scale:** `24 km × 24 km` (`WORLD_HALF_EXTENT = 12,000 m`)  
-**Engine Stack:** Three.js / WebGL2 (React + TypeScript + Vite) with Dual-Target Native Rust/Bevy 0.20 + Avian3D 0.8 blueprint  
-**Core Pillars:** Multi-biome open world (City, Sea, Mountains, Desert, Archipelago Islands), realistic third-person combat & swimming kinematics, economy/inventory/weapon shop, dynamic citizen & law-enforcement AI, land/sea/air vehicles, cinematic audio/VFX, and modular mission storylines.
+## Goal
 
----
+Build a mobile-first, free-roam world with a single authoritative Bevy simulation. The player should be able to explore land, sea, and mountains, use vehicles and trains, and construct objects. Keep the runtime modular so those systems can be added without making every device load every asset or simulate every entity.
 
-## High-Level System Architecture
+This document describes the repository as it exists, then defines a staged direction. A roadmap item is not considered implemented just because a corresponding concept or UI exists.
+
+## Current repository shape
 
 ```text
-┌────────────────────────────────────────────────────────────────────────┐
-│                           React UI Shell (App.tsx)                     │
-│  Main Menu · Pause/Exit Game Menu · Character Switcher · Inventory &   │
-│  Cash Shop · 24 km Interactive World Atlas · Minimal HUD · Touch HUD   │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ TelemetrySnapshot (14 Hz) / Commands
-┌───────────────────────────────────▼────────────────────────────────────┐
-│                       RopeHeroEngine.ts (Frame Loop)                   │
-│  WebGL2 Renderer · ACES Filmic · HDRI IBL · PostFX · Camera Controller │
-│  Audio Synth · Explosion/Splash/Wake/Smoke VFX · Ballistic Tracers     │
-└──────────────┬───────────────────────────────────────────┬─────────────┘
-               │                                           │
-┌──────────────▼──────────────────┐     ┌──────────────────▼─────────────┐
-│     World Data & Landscapes     │     │    Simulation & AI (physics)   │
-│  worldMapData.ts (24 km SSOT)   │     │  Hero Movement / Swim / Rope   │
-│  architecture.ts (PBR Facades)  │     │  Cars / Tanks / Helis / Boats  │
-│  worldLandscapes.ts (Biomes)    │     │  Zero-Parallax Aim & Ballistics│
-│  city.ts (Urban Core + Fleet)   │     │  Citizens, Kills & Police Heat │
-└─────────────────────────────────┘     └────────────────────────────────┘
+React + Three.js browser preview (`src/`)
+  UI, menus, persistence, and a separate TypeScript game simulation
+
+Bevy + Avian3D runtime (`bevy-rope-hero/`)
+  Rust game, touch HUD, physics, world construction, and Android/WASM builds
+
+Assets
+  `public/assets/`                    browser preview assets
+  `bevy-rope-hero/assets/`             Bevy runtime assets
+
+Automation
+  `.github/workflows/`                 Android APK and Bevy WASM/Pages builds
 ```
 
-### Single Source of Truth Principle
-- `worldMapData.ts` owns **all** world dimensions (`24 km × 24 km`), biome regions, islands, desert mesas, alpine peaks, lakes, rivers, bridges, piers, docks, and `sampleTerrainHeight(x, z)` / `getSurfaceInfo(x, z)` / `getBiomeAt(x, z)` queries.
-- Rendering meshes, physics buoyancy/climbing, NPC navigation, vehicle spawning, boat containment, and the 24 km Atlas all read from the same functions so visuals never desync from collision.
+These are currently **two game implementations**, not a React shell connected to Bevy. They duplicate world, physics, and progression behavior, and the asset trees are largely mirrored. Treat the Bevy runtime as the intended game authority; the Three.js version is a prototype/preview until a deliberate migration replaces it. Avoid adding new game rules to both runtimes by default.
 
----
+The map scale also needs to be treated carefully: the world data declares a 24 km square boundary (`MAP_HALF_EXTENT` / `WORLD_HALF_EXTENT`), while the Bevy city bootstrap still describes and creates a 1.44 km central ground plane. A large coordinate boundary is not proof that terrain, traversal, collisions, and content exist across that whole area. Track **playable**, **generated**, and **streamed** extents separately until they are made consistent.
 
-## Phase 1 — Foundation: 24 km Multi-Biome World, Swimming, Rig Fix, Inventory, Police & Game UI *(Completed — TS & Rust/Bevy)*
+## Target runtime boundaries
 
-- **Stage 1.1 — 24 km × 24 km Multi-Biome Geography & Atlas**
-  - Expand `WORLD_HALF_EXTENT` from `960 m` to `12,000 m` (`24 km × 24 km`).
-  - Add distinct large-scale landscapes:
-    - **Pacific Ocean Sea** (`36 km × 36 km` continuous animated water)
-    - **San Verano Urban Core** (dense PBR downtown, airport, port, beaches, river, Mirror Lake)
-    - **Redrock Mojave Desert** (east/southeast dunes, sandstone mesas, rock buttes, desert oasis airstrip, scrub & cacti)
-    - **Northern Sierra Alpine Mountains** (high peaks up to 480 m, glacial ridges, highland foothills)
-    - **5 Outer Ocean Islands** (*Palm Atoll*, *Lighthouse Cay*, *Obsidian Isle*, *Emerald Reef*, *Fort Bastion*) reachable by boat, helicopter, or swimming
-    - **Trans-Regional Highway Network** linking city, desert, and northern highlands
-  - Upgrade `Minimap.tsx` Atlas to render the full `24 km × 24 km` map with zoom up to `24×` so both archipelago-wide navigation and downtown street detail are crisp.
-- **Stage 1.2 — Realistic Swimming & Idle Weapon Hand Fix**
-  - Fix the floating idle weapon bug by snapping the weapon mount 100% into the rigged right-hand bone palm position at low-ready carry (zero air gap / unnatural offset clamps) on both GLB and fallback rigs.
-  - Add realistic procedural **treading water** (upright float, rhythmic sculling & kicking) and **freestyle crawl swimming** (horizontal pitch, alternating windmill arms, flutter kicks, torso roll, holstered weapon) when in deep water.
-- **Stage 1.3 — Expanded Arsenal, Inventory & Cash Ammo Shop**
-  - Add **M4 Assault Rifle** and **LR-308 Marksman Sniper** alongside 9mm Pistol, Vector SMG, Combat Shotgun, Pulse Railgun, and Grapple Launcher.
-  - Track **owned weapons** and **reserve ammunition** in simulation state.
-  - Build `InventoryModal.tsx` (`I` / `Tab`) where players equip weapons, inspect stats, and spend **Cash (`$`)** to buy ammo packs, unlock firearms, Armor Vests, and Medkits.
-- **Stage 1.4 — Citizen Kills & Dynamic Police Response**
-  - Citizens take lethal weapon & vehicle impact damage, drop cash, panic nearby pedestrians, and immediately escalate **Wanted Stars**.
-  - Active **police response system**: shooting or running over citizens triggers responding officers who pursue on foot (with wall line-of-sight checks) and dynamically redeploy near the player when wanted heat climbs.
-- **Stage 1.5 — In-Game Interfaces: Pause/Exit Menu & Character Switcher**
-  - Build mobile-first `GameMenuModal.tsx` (`Esc`) and native Bevy 2-column Game Menu & Armory Hub with **Resume**, **Switch Character** (instant swap between *VEX*, *KIRA*, *BRUTUS*, and *NOVA* mid-session), **Inventory & Shop**, **Fast Travel**, **Settings**, and **Exit to Title Menu**.
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ Presentation                                                 │
+│ Bevy UI / touch input / camera / HUD                         │
+└────────────────────────────┬─────────────────────────────────┘
+                             │ typed player intent + snapshots
+┌────────────────────────────▼─────────────────────────────────┐
+│ Game application                                             │
+│ session state · save data · settings · progression           │
+└────────────────────────────┬─────────────────────────────────┘
+                             │ commands / events
+┌────────────────────────────▼─────────────────────────────────┐
+│ Simulation                                                   │
+│ player · vehicles · building · interaction · world rules    │
+│ fixed-step physics; presentation-independent components      │
+└────────────────────────────┬─────────────────────────────────┘
+                             │ region / entity data
+┌────────────────────────────▼─────────────────────────────────┐
+│ World and content                                            │
+│ region definitions · terrain · chunk lifecycle · asset catalog│
+└──────────────────────────────────────────────────────────────┘
+```
 
----
+In Bevy, keep feature ownership in plugins and cross-feature communication in components, resources, events/messages, and explicit schedules. Avoid letting a single `city.rs` module own world generation, traffic, pickups, NPCs, visual assets, and region streaming. Extract along these ownership boundaries as each feature is touched; do not do a risky all-at-once rewrite.
 
-## Phase 2 — Floating-Origin Streaming & High-Detail Regional World Building *(Completed — TS & Rust/Bevy)*
+### Ownership rules
 
-- **Stage 2.1 — Floating-Origin Precision Rebasing**
-  - Rebase render origin dynamically when player distance from origin exceeds `2,048 m` (snapped to a `256 m` grid in `worldStreaming.ts` and `world_streaming.rs`) so shadow cascades, vertices, and physics maintain sub-millimeter precision across the full `24 km` world.
-- **Stage 2.2 — Tile-Based Chunk Streaming & LOD Pyramids**
-  - Stream detail prop/settlement chunks paired with distant HLOD silhouettes using `1.14×` hysteresis (`updateWorldChunks` / `update_world_chunks`) across desert mesas, mountain peaks, harbor, and outer islands.
-- **Stage 2.3 — Populated Desert Towns, Mountain Outposts & Island Settlements**
-  - Add **Dustwater Junction** (gas station, motel, water tower), **Mojave Solar Array**, **Redrock Canyon Arch Bridge**, **Pinecrest Summit** (ski lodge, radio tower, pines), **Port Verano** extended quay/watchtower, **Lighthouse Cay** dock & cottage, **Obsidian Isle** bandit camp, **Palm Atoll** cabanas & pier, and **Fort Bastion** radar bunker — mirrored in both Three.js and Rust/Bevy.
+- **Simulation owns truth.** Player position, vehicle state, construction placement, and gameplay rules must not be inferred from UI or renderer state.
+- **World data owns coordinates.** Region dimensions, surface queries, roads, water, and tunnels should have one authoritative Rust representation. Rendering and collision should consume the same definitions.
+- **Presentation consumes snapshots.** HUD and map UI display state and send intent; they do not directly mutate simulation internals.
+- **Assets are content, not architecture.** Define asset IDs/catalog entries separately from entity spawn logic. Load an asset when its feature or nearby region needs it.
+- **Persistence stores durable state only.** Save player progression and placed structures, not transient ECS entities, render handles, or physics caches.
 
----
+## Mobile-first performance architecture
 
-## Phase 3 — Advanced Animation, Physics & Combat Polish
+### 1. Load a playable slice first
 
-- **Stage 3.1 — Dedicated Motion-Captured / Retargeted Animation Clips**
-  - Dedicated GLB animations for rifle/pistol ADS, tactical crouch, sprint-to-stop, climbing onto ledges/piers/boats, swimming, diving underwater, and ragdoll death/hit reactions.
-- **Stage 3.2 — Cover System, Underwater Diving & Breath Meter**
-  - Low-wall crouch cover, underwater breath stamina, diving below ocean waves with volumetric underwater tint/caustics, and shore climb-out animations.
-- **Stage 3.3 — Tactical Weapon Attachments & Recoil Patterns**
-  - Suppressors, red-dot optics, extended mags, ballistic bullet drop on sniper rifles, destructible glass windows, and scorch/bullet decals on vehicles & walls.
+Boot with a small spawn region and only the player, camera, essential UI, starter vehicle (if required), and nearby environment. Load other regions and optional character/vehicle models on demand. Failed optional content should fall back to a lightweight placeholder and must not block entry into the world.
 
----
+### 2. Stream region lifecycles, not only visibility
 
-## Phase 4 — Full Law Enforcement, Traffic & Living Ecosystem
+The current chunk systems primarily switch detail/HLOD visibility. Visibility alone does not release mesh memory, asset references, colliders, or simulation work. Region streaming should have explicit states such as `Unloaded → Loading → Active → Unloading`, with separate policies for:
 
-- **Stage 4.1 — Escalating 5-Star Police AI**
-  - 1★ Local patrol foot pursuit · 2★ Squad car chase with roadblocks · 3★ Armed SWAT intercept · 4★ Police Maverick helicopter searchlight & fire · 5★ Armored Rhino tank response.
-- **Stage 4.2 — Persistent Wanted Line-of-Sight & Witness Reporting**
-  - Last-known-position search cones on the radar, witness call-in timer, hiding in alleys/desert/islands to evade heat.
-- **Stage 4.3 — Living Pedestrians, Boats & Air Traffic**
-  - Ambient highway traffic across the desert interstate, circling passenger jets at SVIA, ocean shipping lanes, and wildlife in the Sierra highlands.
+- visual detail and distant proxies;
+- collision and navigation data;
+- active simulation (nearby entities only);
+- persistence of player-built content.
 
----
+Keep one active neighborhood around the player, use cheap distant representations, and unload transient regional data outside a bounded retention radius. Use hysteresis to avoid rapid load/unload churn.
 
-## Phase 5 — Campaigns, Economy, Progression & Persistence
+### 3. Budget mobile work explicitly
 
-- **Stage 5.1 — Multi-Biome Story Campaigns**
-  - Cross-region heists spanning Downtown Bank → Desert Airstrip → Obsidian Isle fortress using land, sea, and air vehicles.
-- **Stage 5.2 — Properties, Garages & Customization**
-  - Buyable safehouses, vehicle paint/armor upgrades at Mod Garages, boat slips, and helipads.
-- **Stage 5.3 — Save/Load System & Native Bevy Parity**
-  - Persist cash, owned weapons, ammo, completed missions, and character selection across sessions, and mirror the Phase 1–4 architecture in `/bevy-rope-hero/` for native desktop builds.
+Start with measurable budgets rather than aspirational FPS claims:
 
----
+- cap render resolution / device pixel ratio on mobile;
+- keep post-processing, shadows, and expensive effects optional;
+- limit active physics bodies and NPC/traffic simulation by distance;
+- use fixed-size pools for short-lived effects;
+- avoid per-frame allocation in gameplay and telemetry paths;
+- report frame time, loaded region count, visible entities, and memory where the platform exposes it.
 
-## Phase 6 — Audio, Weather, Optimization & Release QA
+The browser prototype now stops its animation loop while the document is hidden and restarts with a fresh delta when foregrounded. Apply the same lifecycle principle to native app pause/resume and future Bevy background tasks.
 
-- **Stage 6.1 — Dynamic Weather & Volumetric Time-of-Day**
-  - Clear daylight, golden hour, fog banks over Mirror Lake, ocean squalls, and desert sandstorms.
-- **Stage 6.2 — Spatial Audio & Adaptive Radio/Score**
-  - Occluded indoor reverb, distant highway hum, surf near beaches, wind at mountain altitudes, and distinct gunshot tails by biome.
-- **Stage 6.3 — Performance Profiling & Automated Regression Tests**
-  - GPU instancing budget targets (`60 FPS` desktop / `30+ FPS` mobile), memory leak checks on chunk unload, and full physics/aim/economy verification suite.
+### 4. Keep platform edges thin
+
+Keep Android lifecycle, browser canvas, audio backend, and persistence storage behind narrow adapters. The same simulation should build for Android and WASM; platform-specific code should not leak into world or gameplay rules. Preserve the distinct build targets, but make the chosen runtime and the deployed preview explicit in the README and CI.
+
+## Bevy module responsibilities (target)
+
+| Plugin / module | Owns |
+| --- | --- |
+| `app` | Bevy setup, target configuration, top-level plugin registration |
+| `session` | Loading, title/menu/playing/paused/respawn state transitions |
+| `input` | Keyboard, touch, and future gamepad mapping into player intent |
+| `player` | Character movement, interaction, and camera target state |
+| `vehicles` | Shared vehicle interface plus car, boat, train, and aircraft implementations |
+| `building` | Placement preview, validation, construction commands, and placed-object persistence |
+| `world` | Region catalog, terrain/surface queries, roads, water, tunnels, and spawn points |
+| `streaming` | Region lifecycle, LOD selection, budgets, and unload cleanup |
+| `content` | Asset IDs, loading policies, fallback visuals, and asset readiness |
+| `ui` | HUD, touch controls, map, inventory, and settings presentation |
+| `audio` / `effects` | Optional feedback driven by game events |
+
+The existing files are larger and more coupled than these boundaries. Split modules incrementally when extracting a cohesive owner improves testability; avoid moving code only to rename a file.
+
+## Source-of-truth migration
+
+1. **Stabilize the Bevy vertical slice.** Keep one small region with walking, a usable vehicle, touch input, collisions, and save/load smoke tests. State which platform builds are verified.
+2. **Unify world data in Rust.** Make terrain, water, roads, tunnels, and playable bounds queryable from one module; derive render meshes and colliders from those definitions. Validate that declared bounds match generated content.
+3. **Make world streaming real.** Separate region metadata from spawned entities; add load/unload and cleanup behavior, then verify memory/entity counts return to baseline after repeated travel.
+4. **Add vehicles through a shared contract.** Implement land, boat, and train control as separate modules. Rails and tunnels become world data plus vehicle constraints, not special cases in the UI.
+5. **Add construction as persisted simulation data.** Represent placed objects with compact serializable definitions; instantiate visuals and colliders from that data as regions load.
+6. **Reduce parallel implementation.** Once Bevy WASM preview is reliable, retire duplicated Three.js gameplay in stages or clearly label it as a prototype. Do not silently change which runtime GitHub Pages deploys.
+
+## Verification checklist
+
+For each architecture change:
+
+- run TypeScript type-check for the browser app when it changes;
+- run `cargo fmt --check` and Bevy library tests when Rust is available;
+- build the WASM and Android targets in CI;
+- verify touch controls, context loss/recovery, pause/resume, and save behavior on target devices;
+- record startup time, download size, memory, and frame-time deltas against a named device/profile.
+
+Do not label an area, vehicle, or system complete until it exists in the authoritative runtime and has a reproducible test or manual verification step.

@@ -85,7 +85,7 @@ import {
   type PlayerProgress,
   type ShopGearSpec,
 } from './game/playerStore';
-import { RopeHeroEngine, type TelemetrySnapshot } from './game/RopeHeroEngine';
+import type { RopeHeroEngine as RopeHeroEngineType, TelemetrySnapshot } from './game/RopeHeroEngine';
 import { getBiomeAt } from './game/worldMapData';
 
 const SETTINGS_KEY = 'ropium_settings_v1';
@@ -116,7 +116,7 @@ function downloadJson(filename: string, data: unknown) {
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<RopeHeroEngine | null>(null);
+  const engineRef = useRef<RopeHeroEngineType | null>(null);
 
   const inputRef = useRef<InputControls>({
     moveX: 0,
@@ -398,23 +398,46 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const container = mountRef.current;
-    if (!container) return;
+    let cancelled = false;
+    let engine: RopeHeroEngineType | null = null;
 
-    const engine = new RopeHeroEngine(
-      container,
-      inputRef.current,
-      (snap) => setTelemetry(snap),
-      (lost) => setContextLost(lost),
-      (prog) => setAssetLoad(prog)
-    );
-    engine.applySettings(settings);
-    engine.setMenuMode(true);
-    engineRef.current = engine;
+    const initializeEngine = async () => {
+      try {
+        // Keep Three.js, post-processing, and simulation out of the initial UI
+        // bundle; let the menus render before the sizeable game chunk is fetched.
+        const { RopeHeroEngine } = await import('./game/RopeHeroEngine');
+        const container = mountRef.current;
+        if (cancelled || !container) return;
+
+        engine = new RopeHeroEngine(
+          container,
+          inputRef.current,
+          (snap) => setTelemetry(snap),
+          (lost) => setContextLost(lost),
+          (prog) => setAssetLoad(prog)
+        );
+        engine.applySettings(settings);
+        engine.setMenuMode(true);
+        engineRef.current = engine;
+      } catch {
+        if (!cancelled) {
+          setAssetLoad({
+            loaded: 0,
+            total: 0,
+            percent: 100,
+            stage: '3D preview unavailable',
+            done: true,
+          });
+        }
+      }
+    };
+
+    void initializeEngine();
 
     return () => {
-      engine.dispose();
-      engineRef.current = null;
+      cancelled = true;
+      engine?.dispose();
+      if (engineRef.current === engine) engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

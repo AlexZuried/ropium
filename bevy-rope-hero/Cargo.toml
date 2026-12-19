@@ -62,3 +62,15 @@ strip = "symbols"
 debug = false
 debug-assertions = false
 overflow-checks = false
+
+# Keep the browser artifact compact without changing the native desktop release profile.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+debug-assertions = false
+overflow-checks = false

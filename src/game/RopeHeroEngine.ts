@@ -219,6 +219,7 @@ export class RopeHeroEngine {
 
   private clock = new THREE.Clock();
   private frameId = 0;
+  private elapsedTime = 0;
   private disposed = false;
   private paused = false;
   private telemetryTimer = 0;
@@ -682,8 +683,27 @@ export class RopeHeroEngine {
     }
 
     window.addEventListener('resize', this.handleResize);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.tick();
   }
+
+  private handleVisibilityChange = () => {
+    if (document.hidden) {
+      // Stop both the normal RAF loop and the software-renderer timeout loop while
+      // the tab is backgrounded. Mobile browsers otherwise keep burning battery.
+      cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+      this.clock.stop();
+      return;
+    }
+
+    if (!this.disposed) {
+      // Restart the clock without counting background time as a giant simulation
+      // step; elapsedTime is maintained separately for continuous visual effects.
+      this.clock.start();
+      this.tick();
+    }
+  };
 
   public unlockAudio() {
     this.audio.unlock();
@@ -1185,10 +1205,11 @@ export class RopeHeroEngine {
   }
 
   private tick = () => {
-    if (this.disposed) return;
+    if (this.disposed || document.hidden) return;
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.05);
-    const elapsed = this.clock.elapsedTime;
+    this.elapsedTime += dt;
+    const elapsed = this.elapsedTime;
 
     if (!this.paused && this.menuMode) {
       // Cinematic orbit around the live 3D Hero while on ROPIUM Loading / Main Menu
@@ -1884,6 +1905,7 @@ export class RopeHeroEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.handleResize);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
