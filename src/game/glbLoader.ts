@@ -57,6 +57,13 @@ export const GLB_MODELS = {
     fountain: '/assets/models/maps/fountain.glb',
     palmTree: '/assets/models/maps/palm_tree.glb',
     parkTrees: '/assets/models/maps/suburban/park_trees.glb',
+    pineTree: '/assets/models/maps/pine_tree.glb',
+    airliner: '/assets/models/maps/airliner.glb',
+    atcTower: '/assets/models/maps/atc_tower.glb',
+    cargoShip: '/assets/models/maps/cargo_ship.glb',
+    yacht: '/assets/models/maps/yacht.glb',
+    lifeguardTower: '/assets/models/maps/lifeguard_tower.glb',
+    barn: '/assets/models/maps/barn.glb',
     policeStation: '/assets/models/maps/police_station.glb',
     hospital: '/assets/models/maps/hospital.glb',
     cinema: '/assets/models/maps/cinema.glb',
@@ -74,6 +81,10 @@ export const GLB_MODELS = {
     hydrant: '/assets/models/props/hydrant.glb',
     busStop: '/assets/models/props/bus_stop.glb',
     bench: '/assets/models/props/bench.glb',
+    shippingContainer: '/assets/models/props/shipping_container.glb',
+    woodenCrate: '/assets/models/props/wooden_crate.glb',
+    roadBarrier: '/assets/models/props/road_barrier.glb',
+    medicalBox: '/assets/models/props/medical_box.glb',
   },
 } as const;
 
@@ -180,6 +191,11 @@ export const GLB_OUTER_BUILDINGS: GlbBuildingSpec[] = [
 
 const sharedLoader = new GLTFLoader();
 const gltfCache = new Map<string, Promise<GLTF>>();
+let globalMaxAnisotropy = 8;
+
+export function setGlbMaxAnisotropy(aniso: number) {
+  globalMaxAnisotropy = Math.max(1, Math.min(16, aniso));
+}
 
 function getCachedGltf(url: string): Promise<GLTF> {
   let cached = gltfCache.get(url);
@@ -193,12 +209,142 @@ function getCachedGltf(url: string): Promise<GLTF> {
   return cached;
 }
 
-function configureMeshes(root: THREE.Object3D, castShadow: boolean, receiveShadow: boolean) {
+let sharedWeaponMetalTex: {
+  map: THREE.Texture;
+  normalMap: THREE.Texture;
+  roughnessMap: THREE.Texture;
+} | null = null;
+
+function getWeaponMetalTextures() {
+  if (!sharedWeaponMetalTex) {
+    const loader = new THREE.TextureLoader();
+    const prep = (url: string, isColor: boolean) => {
+      const t = loader.load(url);
+      if (isColor) t.colorSpace = THREE.SRGBColorSpace;
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(3, 3);
+      t.anisotropy = globalMaxAnisotropy;
+      return t;
+    };
+    sharedWeaponMetalTex = {
+      map: prep('/assets/textures/metal_diff.jpg', true),
+      normalMap: prep('/assets/textures/metal_nor.jpg', false),
+      roughnessMap: prep('/assets/textures/metal_rough.jpg', false),
+    };
+  }
+  return sharedWeaponMetalTex;
+}
+
+function configureMeshes(
+  root: THREE.Object3D,
+  castShadow: boolean,
+  receiveShadow: boolean,
+  url: string
+) {
+  const isCar = url.includes('/cars/');
+  const isWeapon = url.includes('/weapons/');
+  const isChar = url.includes('/characters/');
+  const isPolyHavenProp =
+    url.includes('wooden_crate') || url.includes('road_barrier') || url.includes('medical_box');
+  const isHiResLandmark =
+    url.includes('airliner') ||
+    url.includes('atc_tower') ||
+    url.includes('cargo_ship') ||
+    url.includes('yacht') ||
+    url.includes('lifeguard_tower') ||
+    url.includes('barn') ||
+    url.includes('shipping_container');
+
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.castShadow = castShadow;
-      obj.receiveShadow = receiveShadow;
-    }
+    if (!(obj instanceof THREE.Mesh)) return;
+    obj.castShadow = castShadow;
+    obj.receiveShadow = receiveShadow;
+    const isArray = Array.isArray(obj.material);
+    const mats = isArray ? (obj.material as THREE.Material[]) : [obj.material as THREE.Material];
+
+    const upgraded = mats.map((mat) => {
+      if (!(mat instanceof THREE.MeshStandardMaterial)) return mat;
+
+      if (mat.map) mat.map.anisotropy = globalMaxAnisotropy;
+      if (mat.normalMap) mat.normalMap.anisotropy = globalMaxAnisotropy;
+      if (mat.roughnessMap) mat.roughnessMap.anisotropy = globalMaxAnisotropy;
+      if (mat.metalnessMap) mat.metalnessMap.anisotropy = globalMaxAnisotropy;
+
+      // Upgrade vehicles with subtle automotive clearcoat sheen for realistic GTA V reflections
+      if (isCar && !(mat instanceof THREE.MeshPhysicalMaterial)) {
+        const phys = new THREE.MeshPhysicalMaterial({
+          name: mat.name,
+          color: mat.color.clone(),
+          map: mat.map,
+          normalMap: mat.normalMap,
+          normalScale: mat.normalScale.clone(),
+          roughnessMap: mat.roughnessMap,
+          metalnessMap: mat.metalnessMap,
+          roughness: mat.roughnessMap ? 1.0 : Math.min(mat.roughness, 0.34),
+          metalness: mat.metalnessMap ? mat.metalness : 0.65,
+          clearcoat: 0.72,
+          clearcoatRoughness: 0.14,
+          reflectivity: 0.85,
+          envMapIntensity: 1.32,
+        });
+        return phys;
+      }
+
+      // Upgrade untextured weapons with real scanned Poly Haven gunmetal PBR grain
+      if (isWeapon && !mat.normalMap) {
+        const mName = (mat.name || '').toLowerCase();
+        const isPolymer = mName.includes('black') || mName.includes('grip') || mName.includes('polymer');
+        const metalTex = getWeaponMetalTextures();
+        const cloned = mat.clone();
+        cloned.normalMap = metalTex.normalMap;
+        cloned.normalScale.set(isPolymer ? 0.35 : 0.55, isPolymer ? 0.35 : 0.55);
+        cloned.roughnessMap = metalTex.roughnessMap;
+        if (isPolymer) {
+          cloned.roughness = 0.82;
+          cloned.metalness = 0.08;
+          cloned.envMapIntensity = 0.65;
+        } else {
+          cloned.map = cloned.map || metalTex.map;
+          cloned.roughness = 0.52;
+          cloned.metalness = 0.88;
+          cloned.envMapIntensity = 1.28;
+        }
+        return cloned;
+      }
+
+      if (isChar) {
+        const isVisor = (mat.name || '').toLowerCase().includes('visor');
+        mat.envMapIntensity = isVisor ? 1.3 : 0.7;
+        if (!isVisor) {
+          mat.roughness = Math.max(mat.roughness, 0.74);
+        }
+        return mat;
+      }
+
+      if (isPolyHavenProp) {
+        mat.roughness = 1.0;
+        mat.envMapIntensity = 0.72;
+        return mat;
+      }
+
+      if (isHiResLandmark) {
+        mat.envMapIntensity = url.includes('yacht') || url.includes('airliner') ? 1.05 : 0.74;
+        return mat;
+      }
+
+      // Calibrate city building GLBs so concrete/brick never looks like wet plastic or flat chrome
+      mat.envMapIntensity = 0.56;
+      if (!mat.metalnessMap && mat.metalness > 0.65) {
+        mat.metalness = 0.16;
+        mat.roughness = Math.max(mat.roughness, 0.76);
+      } else if (!mat.roughnessMap) {
+        mat.roughness = Math.max(mat.roughness, 0.62);
+      }
+      return mat;
+    });
+
+    obj.material = isArray ? upgraded : upgraded[0];
   });
 }
 
@@ -230,7 +376,7 @@ export async function cloneStaticGlb(
 ): Promise<THREE.Object3D> {
   const gltf = await getCachedGltf(url);
   const cloned = gltf.scene.clone(true);
-  configureMeshes(cloned, castShadow, receiveShadow);
+  configureMeshes(cloned, castShadow, receiveShadow, url);
   return cloned;
 }
 
@@ -244,7 +390,7 @@ export async function cloneSkinnedGlb(
 ): Promise<LoadedAnimatedGlb> {
   const gltf = await getCachedGltf(url);
   const root = SkeletonUtils.clone(gltf.scene);
-  configureMeshes(root, castShadow, false);
+  configureMeshes(root, castShadow, true, url);
   const mixer = new THREE.AnimationMixer(root);
   const actions = new Map<string, THREE.AnimationAction>();
 

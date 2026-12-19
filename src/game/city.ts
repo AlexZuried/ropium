@@ -1,22 +1,35 @@
 import * as THREE from 'three';
+import {
+  buildLuxuryVilla,
+  buildMidRiseBuilding,
+  buildRealisticArena,
+  buildRealisticSkyscraper,
+  createArchitecturePalette,
+  type FacadeStyle,
+} from './architecture';
 import type { VehicleStyle } from './gameConfig';
 import {
   cloneSkinnedGlb,
   cloneStaticGlb,
-  GLB_DOWNTOWN_BUILDINGS,
   GLB_LANDMARKS,
   GLB_MODELS,
-  GLB_OUTER_BUILDINGS,
-  GLB_SUBURBAN_BUILDINGS,
   type AssetLoadProgress,
 } from './glbLoader';
 import {
-  createAsphaltTexture,
-  createFacadeTexture,
-  createRoadStripTexture,
+  createContactShadowTexture,
+  createHelipadTarmacTexture,
+  createRoadMarkingsOverlayTexture,
+  createServiceBayDecalTexture,
+  loadPhotogrammetryPbrSet,
 } from './textures';
 import { buildGrandGtaLandscape } from './worldLandscapes';
-import { URBAN_AVENUES_X, URBAN_AVENUES_Z, WORLD_HALF_EXTENT } from './worldMapData';
+import {
+  URBAN_AVENUES_X,
+  URBAN_AVENUES_Z,
+  WATER_LEVEL_LAKE,
+  WATER_LEVEL_OCEAN,
+  WORLD_HALF_EXTENT,
+} from './worldMapData';
 
 export interface BuildingCollider {
   minX: number;
@@ -55,6 +68,9 @@ export interface TrafficCar {
   yaw: number;
   forwardSpeed: number;
   health: number;
+  maxHealth: number;
+  destroyed: boolean;
+  smokeTimer: number;
 }
 
 export interface NpcCitizen {
@@ -93,6 +109,10 @@ export interface HelicopterVehicle {
   rotorSpeed: number;
   engineOn: boolean;
   playerDriven: boolean;
+  health: number;
+  maxHealth: number;
+  destroyed: boolean;
+  smokeTimer: number;
 }
 
 export interface TankVehicle {
@@ -106,6 +126,28 @@ export interface TankVehicle {
   forwardSpeed: number;
   fireCooldown: number;
   playerDriven: boolean;
+  health: number;
+  maxHealth: number;
+  destroyed: boolean;
+}
+
+export interface BoatVehicle {
+  group: THREE.Group;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  yaw: number;
+  forwardSpeed: number;
+  pitch: number;
+  roll: number;
+  style: 'yacht' | 'speedboat' | 'cruiser';
+  label: string;
+  waterBaseY: number;
+  playerDriven: boolean;
+  health: number;
+  maxHealth: number;
+  destroyed: boolean;
+  bobPhase: number;
+  wakeTimer: number;
 }
 
 export interface EnergyCore {
@@ -144,12 +186,14 @@ export interface CityWorld {
   cars: TrafficCar[];
   helicopters: HelicopterVehicle[];
   tanks: TankVehicle[];
+  boats: BoatVehicle[];
   cores: EnergyCore[];
   npcs: NpcCitizen[];
   pickups: SupplyPickup[];
   barrels: ExplosiveBarrel[];
   serviceZones: ServiceZone[];
   mixers: THREE.AnimationMixer[];
+  waterMaterials: THREE.ShaderMaterial[];
   disposables: Array<{ dispose: () => void }>;
   cancelAsyncLoads: () => void;
 }
@@ -219,14 +263,52 @@ export function buildCityWorld(
 
   const rand = seededRand(42026);
 
-  // Urban asphalt base slab cleanly bounded inside the San Verano urban landmass (West of Verano River)
-  const asphaltTex = createAsphaltTexture(maxAnisotropy);
-  disposables.push(asphaltTex);
+  // Real Poly Haven CC0 1K scanned photogrammetry PBR textures
+  const asphaltPbr = loadPhotogrammetryPbrSet('asphalt', 48, 44, maxAnisotropy);
+  const roadAsphaltPbr = loadPhotogrammetryPbrSet('asphalt', 1.4, 42, maxAnisotropy);
+  const sidewalkPbr = loadPhotogrammetryPbrSet('sidewalk', 6, 6, maxAnisotropy);
+  const facadeTilePbr = loadPhotogrammetryPbrSet('facade_tile', 3, 6, maxAnisotropy);
+  const brickPbr = loadPhotogrammetryPbrSet('brick', 3, 4, maxAnisotropy);
+  const stuccoPbr = loadPhotogrammetryPbrSet('stucco', 3, 3, maxAnisotropy);
+  const parkGrassPbr = loadPhotogrammetryPbrSet('grass', 3, 3, maxAnisotropy);
+  const helipadTex = createHelipadTarmacTexture(maxAnisotropy);
+  const contactShadowTex = createContactShadowTexture();
+  const roadMarkingsTex = createRoadMarkingsOverlayTexture(maxAnisotropy, 30);
+  disposables.push(
+    asphaltPbr,
+    roadAsphaltPbr,
+    sidewalkPbr,
+    facadeTilePbr,
+    brickPbr,
+    stuccoPbr,
+    parkGrassPbr,
+    helipadTex,
+    contactShadowTex,
+    roadMarkingsTex
+  );
+
+  // Shared soft radial contact shadow decal material for grounded vehicles, props & NPCs
+  const contactShadowMat = new THREE.MeshBasicMaterial({
+    map: contactShadowTex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.56,
+  });
+  const carShadowGeo = new THREE.PlaneGeometry(3.2, 5.8);
+  const bikeShadowGeo = new THREE.PlaneGeometry(1.5, 3.1);
+  const npcShadowGeo = new THREE.PlaneGeometry(1.25, 1.25);
+  const propShadowGeo = new THREE.PlaneGeometry(1.85, 1.85);
+  disposables.push(contactShadowMat, carShadowGeo, bikeShadowGeo, npcShadowGeo, propShadowGeo);
+
   const groundGeo = new THREE.PlaneGeometry(780, 720);
   const groundMat = new THREE.MeshStandardMaterial({
-    map: asphaltTex,
-    roughness: 0.88,
-    metalness: 0.06,
+    map: asphaltPbr.map,
+    normalMap: asphaltPbr.normalMap,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: asphaltPbr.roughnessMap,
+    color: 0x8e959e,
+    roughness: 0.95,
+    metalness: 0.03,
   });
   disposables.push(groundGeo, groundMat);
 
@@ -236,29 +318,58 @@ export function buildCityWorld(
   ground.receiveShadow = !isSoftwareGl;
   root.add(ground);
 
-  // Paved 4-lane avenues across San Verano urban core (N-S: -384..256, E-W: -320..256)
-  const roadTexZ = createRoadStripTexture(maxAnisotropy, 34);
+  // Real Poly Haven photogrammetry asphalt road base + weathered painted markings overlay
   const roadGeoNS = new THREE.PlaneGeometry(20, 660);
   const roadGeoEW = new THREE.PlaneGeometry(20, 710);
   const roadMatZ = new THREE.MeshStandardMaterial({
-    map: roadTexZ,
-    roughness: 0.78,
-    metalness: 0.08,
+    map: roadAsphaltPbr.map,
+    normalMap: roadAsphaltPbr.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: roadAsphaltPbr.roughnessMap,
+    color: 0x7c828a,
+    roughness: 0.95,
+    metalness: 0.03,
   });
-  disposables.push(roadTexZ, roadGeoNS, roadGeoEW, roadMatZ);
+  const roadOverlayMat = new THREE.MeshStandardMaterial({
+    map: roadMarkingsTex,
+    transparent: true,
+    roughness: 0.88,
+    metalness: 0.02,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  disposables.push(roadGeoNS, roadGeoEW, roadMatZ, roadOverlayMat);
 
-  // Build massive GTA macro-landscape (Ocean, Golden Palm Beach, Pier, Verano River, Mirror Lake,
-  // 5 Bridges, Mount Kronos & Tunnel, Airport Runway 09L/27R, Port Verano Docks, Interstate I-95)
-  buildGrandGtaLandscape({
+  // Create high-resolution architectural curtain-wall glass & masonry PBR palette
+  const archPalette = createArchitecturePalette(maxAnisotropy);
+  disposables.push(archPalette);
+
+  // Build massive GTA macro-landscape (Animated Fresnel Ocean, Golden Palm Beach, Pier, Marina Jetty,
+  // Verano River, Mirror Lake, 5 Bridges, Mount Kronos & Tunnel, Airport Runway 09L/27R, Port Verano, I-95)
+  const { waterMaterials } = buildGrandGtaLandscape({
     root,
     colliders,
+    palette: archPalette,
     disposables,
     isSoftwareGl,
     maxAnisotropy,
     isCancelled: () => cancelled,
     trackAssetLoad,
     roadMat: roadMatZ,
+    roadOverlayMat,
+    asphaltPbr,
   });
+
+  // Sailable Boats & Luxury Yachts Fleet (Pacific Ocean, Del Verano Pier, Marina Jetty, Port Verano & Mirror Lake)
+  const boats: BoatVehicle[] = [
+    createBoat(root, new THREE.Vector3(-646, WATER_LEVEL_OCEAN, 42), Math.PI, 'yacht', 'Luxury Yacht', WATER_LEVEL_OCEAN, disposables, isSoftwareGl, () => cancelled, trackAssetLoad),
+    createBoat(root, new THREE.Vector3(-636, WATER_LEVEL_OCEAN, 128), -Math.PI / 2, 'speedboat', 'Speedboat', WATER_LEVEL_OCEAN, disposables, isSoftwareGl, () => cancelled, trackAssetLoad),
+    createBoat(root, new THREE.Vector3(-638, WATER_LEVEL_OCEAN, 228), 0.25, 'yacht', 'Coastal Yacht', WATER_LEVEL_OCEAN, disposables, isSoftwareGl, () => cancelled, trackAssetLoad),
+    createBoat(root, new THREE.Vector3(418, WATER_LEVEL_OCEAN, 520), -Math.PI * 0.65, 'cruiser', 'Harbor Cruiser', WATER_LEVEL_OCEAN, disposables, isSoftwareGl, () => cancelled, trackAssetLoad),
+    createBoat(root, new THREE.Vector3(-55, WATER_LEVEL_LAKE, -482), -Math.PI / 2, 'speedboat', 'Lake Runabout', WATER_LEVEL_LAKE, disposables, isSoftwareGl, () => cancelled, trackAssetLoad),
+  ];
 
   for (const ax of URBAN_AVENUES_X) {
     const roadZ = new THREE.Mesh(roadGeoNS, roadMatZ);
@@ -266,6 +377,12 @@ export function buildCityWorld(
     roadZ.position.set(ax, 0.025, -20);
     roadZ.receiveShadow = !isSoftwareGl;
     root.add(roadZ);
+
+    const markZ = new THREE.Mesh(roadGeoNS, roadOverlayMat);
+    markZ.rotation.x = -Math.PI / 2;
+    markZ.position.set(ax, 0.032, -20);
+    markZ.receiveShadow = !isSoftwareGl;
+    root.add(markZ);
   }
 
   for (const az of URBAN_AVENUES_Z) {
@@ -275,19 +392,29 @@ export function buildCityWorld(
     roadX.position.set(-64, 0.035, az);
     roadX.receiveShadow = !isSoftwareGl;
     root.add(roadX);
+
+    const markX = new THREE.Mesh(roadGeoEW, roadOverlayMat);
+    markX.rotation.x = -Math.PI / 2;
+    markX.rotation.z = Math.PI / 2;
+    markX.position.set(-64, 0.042, az);
+    markX.receiveShadow = !isSoftwareGl;
+    root.add(markX);
   }
 
-  // Intersection asphalt pads
+  // Weathered asphalt intersection pads (matching road grain, zero flat dark plastic squares)
   const interGeo = new THREE.PlaneGeometry(21.5, 21.5);
   const interMat = new THREE.MeshStandardMaterial({
-    color: 0x111827,
-    roughness: 0.8,
-    metalness: 0.08,
+    map: asphaltPbr.map,
+    normalMap: asphaltPbr.normalMap,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    color: 0x5c636c,
+    roughness: 0.86,
+    metalness: 0.05,
   });
   const stripeGeo = new THREE.PlaneGeometry(1.1, 3.2);
   const stripeMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.7,
+    color: 0xdbe0e6,
+    roughness: 0.78,
   });
   disposables.push(interGeo, interMat, stripeGeo, stripeMat);
 
@@ -315,18 +442,20 @@ export function buildCityWorld(
     }
   }
 
-  // Central Spawn Plaza Island at (0, 0)
+  // Central Spawn Plaza Stone Rotary Island at (0, 0) — realistic granite curb instead of neon ring
   const plazaGeo = new THREE.CylinderGeometry(8.2, 8.8, 0.28, 32);
   const plazaMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.62,
-    metalness: 0.28,
+    map: sidewalkPbr.map,
+    normalMap: sidewalkPbr.normalMap,
+    color: 0xd0d4d8,
+    roughness: 0.86,
+    metalness: 0.05,
   });
-  const plazaRingGeo = new THREE.RingGeometry(7.2, 7.65, 48);
+  const plazaRingGeo = new THREE.RingGeometry(7.35, 8.05, 48);
   const plazaRingMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 0.85,
+    color: 0x8f949a,
+    roughness: 0.82,
+    metalness: 0.08,
     side: THREE.DoubleSide,
   });
   disposables.push(plazaGeo, plazaMat, plazaRingGeo, plazaRingMat);
@@ -392,76 +521,93 @@ export function buildCityWorld(
     );
   });
 
-  // Shared materials for city blocks, sidewalks, and skyscrapers
+  // Shared PBR materials for concrete paver sidewalks, parks, weathered helipads & urban architecture
   const sidewalkMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.85,
-    metalness: 0.08,
+    map: sidewalkPbr.map,
+    normalMap: sidewalkPbr.normalMap,
+    normalScale: new THREE.Vector2(0.88, 0.88),
+    roughnessMap: sidewalkPbr.roughnessMap,
+    color: 0xc8c5be,
+    roughness: 0.94,
+    metalness: 0.02,
   });
-  const facadeCoolTex = createFacadeTexture('#172336', 0.4, maxAnisotropy);
-  const facadeWarmTex = createFacadeTexture('#212738', 0.78, maxAnisotropy);
-  disposables.push(sidewalkMat, facadeCoolTex, facadeWarmTex);
+  disposables.push(sidewalkMat);
 
   const towerMatCool = new THREE.MeshStandardMaterial({
-    map: facadeCoolTex,
-    roughness: 0.34,
-    metalness: 0.52,
+    map: facadeTilePbr.map,
+    normalMap: facadeTilePbr.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: facadeTilePbr.roughnessMap,
+    color: 0x8ea0b2,
+    roughness: 0.88,
+    metalness: 0.14,
   });
   const towerMatWarm = new THREE.MeshStandardMaterial({
-    map: facadeWarmTex,
-    roughness: 0.36,
-    metalness: 0.48,
+    map: brickPbr.map,
+    normalMap: brickPbr.normalMap,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: brickPbr.roughnessMap,
+    color: 0xc2b4a6,
+    roughness: 0.95,
+    metalness: 0.03,
+  });
+  const stuccoVillaMat = new THREE.MeshStandardMaterial({
+    map: stuccoPbr.map,
+    normalMap: stuccoPbr.normalMap,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughnessMap: stuccoPbr.roughnessMap,
+    color: 0xd8d0c4,
+    roughness: 0.95,
+    metalness: 0.02,
   });
   const trimMat = new THREE.MeshStandardMaterial({
-    color: 0x3b495e,
-    roughness: 0.7,
-    metalness: 0.22,
-  });
-  const beaconMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 1.4,
-    roughness: 0.25,
-    metalness: 0.6,
-  });
-  const cyanAccentMat = new THREE.MeshStandardMaterial({
-    color: 0x06b6d4,
-    emissive: 0x06b6d4,
-    emissiveIntensity: 1.25,
-    roughness: 0.25,
-    metalness: 0.6,
+    color: 0x4b5563,
+    roughness: 0.72,
+    metalness: 0.18,
   });
   const heliPadMat = new THREE.MeshStandardMaterial({
-    color: 0x10b981,
-    emissive: 0x10b981,
-    emissiveIntensity: 0.9,
-    side: THREE.DoubleSide,
+    map: helipadTex,
+    transparent: true,
+    roughness: 0.9,
+    metalness: 0.03,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
-  const poleMat = new THREE.MeshStandardMaterial({
-    color: 0x475569,
-    roughness: 0.4,
-    metalness: 0.8,
+  const depotStencilTex = createServiceBayDecalTexture('DEPOT', '#d4a12a', maxAnisotropy);
+  const depotPadMat = new THREE.MeshStandardMaterial({
+    map: depotStencilTex,
+    transparent: true,
+    roughness: 0.9,
+    metalness: 0.03,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   disposables.push(
     towerMatCool,
     towerMatWarm,
+    stuccoVillaMat,
     trimMat,
-    beaconMat,
-    cyanAccentMat,
     heliPadMat,
-    poleMat
+    depotStencilTex,
+    depotPadMat
   );
 
   const parkGrassMat = new THREE.MeshStandardMaterial({
-    color: 0x166534,
-    roughness: 0.92,
-    metalness: 0.04,
+    map: parkGrassPbr.map,
+    normalMap: parkGrassPbr.normalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: parkGrassPbr.roughnessMap,
+    roughness: 0.94,
+    metalness: 0.02,
   });
   const sidewalkGeo = new THREE.BoxGeometry(42, 0.24, 42);
   const parkLawnGeo = new THREE.BoxGeometry(36, 0.12, 36);
-  const poleGeo = new THREE.CylinderGeometry(0.12, 0.16, 6.0, 6);
-  const lampGeo = new THREE.BoxGeometry(0.9, 0.22, 0.4);
-  disposables.push(parkGrassMat, sidewalkGeo, parkLawnGeo, poleGeo, lampGeo);
+  const helipadPlaneGeo = new THREE.PlaneGeometry(21, 21);
+  const depotPlaneGeo = new THREE.PlaneGeometry(18, 18);
+  disposables.push(parkGrassMat, sidewalkGeo, parkLawnGeo, helipadPlaneGeo, depotPlaneGeo);
 
   // Regional Helipad & Tank Pads outside the urban core (Airport, Port Verano, Eastside Industrial, Kronos Base)
   const regionalHeliPads: Array<[number, number]> = [
@@ -469,12 +615,11 @@ export function buildCityWorld(
     [492, 455], // Port Verano Coastguard Helipad
   ];
   for (const [hx, hz] of regionalHeliPads) {
-    const ringGeo = new THREE.RingGeometry(8.5, 9.5, 36);
-    disposables.push(ringGeo);
-    const ring = new THREE.Mesh(ringGeo, heliPadMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(hx, 0.26, hz);
-    root.add(ring);
+    const pad = new THREE.Mesh(helipadPlaneGeo, heliPadMat);
+    pad.rotation.x = -Math.PI / 2;
+    pad.position.set(hx, 0.07, hz);
+    pad.receiveShadow = !isSoftwareGl;
+    root.add(pad);
     helicopters.push(
       createHelicopter(root, new THREE.Vector3(hx, 0.24, hz), disposables, isSoftwareGl, () => cancelled, trackAssetLoad)
     );
@@ -485,13 +630,10 @@ export function buildCityWorld(
     [-160, -384], // Kronos Base Depot
   ];
   for (const [tx, tz] of regionalTankPads) {
-    const padRingGeo = new THREE.RingGeometry(9.0, 10.0, 4);
-    disposables.push(padRingGeo);
-    const depotRing = new THREE.Mesh(padRingGeo, beaconMat);
-    depotRing.rotation.x = -Math.PI / 2;
-    depotRing.rotation.z = Math.PI / 4;
-    depotRing.position.set(tx, 0.26, tz);
-    root.add(depotRing);
+    const depotDecal = new THREE.Mesh(depotPlaneGeo, depotPadMat);
+    depotDecal.rotation.x = -Math.PI / 2;
+    depotDecal.position.set(tx, 0.08, tz);
+    root.add(depotDecal);
     tanks.push(
       createTank(root, new THREE.Vector3(tx, 0.24, tz), disposables, isSoftwareGl, () => cancelled, trackAssetLoad)
     );
@@ -514,24 +656,11 @@ export function buildCityWorld(
         (bx === -288 && bz === -96);
 
       if (isHelipadBlock) {
-        const ringGeo = new THREE.RingGeometry(8.5, 9.5, 36);
-        const hBarGeo = new THREE.PlaneGeometry(1.4, 7.5);
-        const hMidGeo = new THREE.PlaneGeometry(5.2, 1.4);
-        disposables.push(ringGeo, hBarGeo, hMidGeo);
-
-        const ring = new THREE.Mesh(ringGeo, heliPadMat);
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.set(bx, 0.26, bz);
-        const hL = new THREE.Mesh(hBarGeo, heliPadMat);
-        hL.rotation.x = -Math.PI / 2;
-        hL.position.set(bx - 2.6, 0.265, bz);
-        const hR = new THREE.Mesh(hBarGeo, heliPadMat);
-        hR.rotation.x = -Math.PI / 2;
-        hR.position.set(bx + 2.6, 0.265, bz);
-        const hM = new THREE.Mesh(hMidGeo, heliPadMat);
-        hM.rotation.x = -Math.PI / 2;
-        hM.position.set(bx, 0.265, bz);
-        root.add(ring, hL, hR, hM);
+        const heliDecal = new THREE.Mesh(helipadPlaneGeo, heliPadMat);
+        heliDecal.rotation.x = -Math.PI / 2;
+        heliDecal.position.set(bx, 0.255, bz);
+        heliDecal.receiveShadow = !isSoftwareGl;
+        root.add(heliDecal);
 
         helicopters.push(
           createHelicopter(
@@ -548,13 +677,10 @@ export function buildCityWorld(
       }
 
       if (isTankYardBlock) {
-        const padRingGeo = new THREE.RingGeometry(9.0, 10.0, 4);
-        disposables.push(padRingGeo);
-        const depotRing = new THREE.Mesh(padRingGeo, beaconMat);
-        depotRing.rotation.x = -Math.PI / 2;
-        depotRing.rotation.z = Math.PI / 4;
-        depotRing.position.set(bx, 0.26, bz);
-        root.add(depotRing);
+        const depotDecal = new THREE.Mesh(depotPlaneGeo, depotPadMat);
+        depotDecal.rotation.x = -Math.PI / 2;
+        depotDecal.position.set(bx, 0.255, bz);
+        root.add(depotDecal);
 
         tanks.push(
           createTank(
@@ -604,130 +730,189 @@ export function buildCityWorld(
       if (Math.abs(bx) <= 128 && Math.abs(bz) <= 128) {
         const sx = bx > 0 ? bx - 19.5 : bx + 19.5;
         const sz = bz > 0 ? bz - 19.5 : bz + 19.5;
-        const pole = new THREE.Mesh(poleGeo, poleMat);
-        pole.position.set(sx, 3.12, sz);
-        const lamp = new THREE.Mesh(lampGeo, beaconMat);
-        lamp.position.set(sx, 6.1, sz);
-        root.add(pole, lamp);
+        trackAssetLoad(
+          'MAP // INSTALLING STREET LAMPS & BENCHES',
+          cloneStaticGlb(GLB_MODELS.props.posteLuz, !isSoftwareGl, !isSoftwareGl)
+            .then((lampObj) => {
+              if (cancelled) return;
+              const s = 3.6;
+              lampObj.scale.setScalar(s);
+              lampObj.position.set(sx, 0.24 + 0.95 * s, sz);
+              lampObj.rotation.y = bx > 0 ? Math.PI : 0;
+              root.add(lampObj);
+            })
+            .catch(() => {})
+        );
       }
 
-      // Check Iconic GTA Landmarks across Downtown, Neon Strip, Oakwood & Vinecrest Hills
-      const landmarkSpec =
+      // Planned District Architectural Zoning: MULTI-BUILDING blocks, glass curtain-wall towers,
+      // podium storefronts, setbacks, rooftop penthouses, luxury villas & ribbed sports arena!
+      const glbLandmark =
         bx === 32 && bz === 32
-          ? { spec: GLB_LANDMARKS.policeStation, w: 26, h: 22, d: 26, rotY: Math.PI }
+          ? { spec: GLB_LANDMARKS.policeStation, w: 26, h: 18, d: 26, rotY: Math.PI }
           : bx === -32 && bz === 32
             ? { spec: GLB_LANDMARKS.hospital, w: 28, h: 18, d: 28, rotY: Math.PI }
             : bx === 96 && bz === 32
-              ? { spec: GLB_LANDMARKS.cinema, w: 28, h: 18, d: 22, rotY: Math.PI }
-              : bx === 32 && bz === -96
-                ? { spec: GLB_LANDMARKS.bank, w: 28, h: 18, d: 28, rotY: 0 }
-                : bx === -32 && bz === 96
-                  ? { spec: GLB_LANDMARKS.gasStation, w: 26, h: 14, d: 26, rotY: Math.PI / 2 }
-                  : bx === -96 && bz === 32
-                    ? { spec: GLB_LANDMARKS.hotel, w: 24, h: 42, d: 24, rotY: Math.PI / 2 }
-                    : bx === 96 && bz === -32
-                      ? { spec: GLB_LANDMARKS.fireStation, w: 26, h: 20, d: 26, rotY: -Math.PI / 2 }
-                      : bx === 96 && bz === 96
-                        ? { spec: GLB_LANDMARKS.shoppingMall, w: 34, h: 16, d: 34, rotY: Math.PI }
-                        : bx === -224 && bz === 160
-                          ? { spec: GLB_LANDMARKS.stadium, w: 38, h: 20, d: 38, rotY: 0 }
-                          : bx === 160 && bz === -288
-                            ? { spec: GLB_LANDMARKS.policeStation, w: 26, h: 18, d: 26, rotY: 0 }
-                            : bx === -224 && bz === -288
-                              ? { spec: GLB_LANDMARKS.hospital, w: 26, h: 16, d: 26, rotY: 0 }
-                              : null;
+              ? { spec: GLB_LANDMARKS.cinema, w: 28, h: 16, d: 22, rotY: Math.PI }
+              : bx === -32 && bz === 96
+                ? { spec: GLB_LANDMARKS.gasStation, w: 26, h: 12, d: 26, rotY: Math.PI / 2 }
+                : bx === 96 && bz === -32
+                  ? { spec: GLB_LANDMARKS.fireStation, w: 26, h: 16, d: 26, rotY: -Math.PI / 2 }
+                  : bx === 96 && bz === 96
+                    ? { spec: GLB_LANDMARKS.shoppingMall, w: 34, h: 16, d: 34, rotY: Math.PI }
+                    : bx === 160 && bz === -288
+                      ? { spec: GLB_LANDMARKS.policeStation, w: 26, h: 16, d: 26, rotY: 0 }
+                      : bx === -224 && bz === -288
+                        ? { spec: GLB_LANDMARKS.hospital, w: 26, h: 16, d: 26, rotY: 0 }
+                        : null;
 
-      // District-based architectural zoning
+      if (bx === -224 && bz === 160) {
+        // Metropolis Sports Arena (crisp ribbed concrete & steel canopy, NOT blurry GLB blob!)
+        buildRealisticArena(root, colliders, archPalette, bx, bz, 0.24, 20, 17, 19);
+        blockIdx++;
+        continue;
+      }
+
+      if (glbLandmark) {
+        const { spec, w, h, d, rotY } = glbLandmark;
+        const landmarkGroup = new THREE.Group();
+        landmarkGroup.position.set(bx, 0.24, bz);
+        root.add(landmarkGroup);
+        const scaleX = w / spec.rawW;
+        const scaleY = h / spec.rawH;
+        const scaleZ = d / spec.rawD;
+        trackAssetLoad(
+          'MAP // LOADING CIVIC LANDMARKS',
+          cloneStaticGlb(spec.url, !isSoftwareGl, !isSoftwareGl)
+            .then((obj) => {
+              if (cancelled) return;
+              obj.position.y = -spec.minY * scaleY;
+              obj.rotation.y = rotY;
+              obj.scale.set(scaleX, scaleY, scaleZ);
+              landmarkGroup.add(obj);
+            })
+            .catch(() => {})
+        );
+        colliders.push({
+          minX: bx - w / 2,
+          maxX: bx + w / 2,
+          minY: 0,
+          maxY: 0.24 + h,
+          minZ: bz - d / 2,
+          maxZ: bz + d / 2,
+          center: new THREE.Vector3(bx, 0.24 + h / 2, bz),
+          width: w,
+          depth: d,
+        });
+        blockIdx++;
+        continue;
+      }
+
+      // District classification
       const isVinecrest = bx <= -160 && bz <= -160;
       const isOakwood = bx > -160 && bz <= -160;
-      const isNeonStrip = bx <= -160 && bz > -160;
-      const isSuburban = !landmarkSpec && (isVinecrest || (isOakwood && blockIdx % 3 !== 0));
-      const isOuterRing = !landmarkSpec && !isSuburban && (Math.abs(bx) >= 190 || Math.abs(bz) >= 190);
+      const isOceanfront = bx <= -320 && bz > -160;
+      const isNeonStrip = bx <= -160 && bx > -320 && bz > -160;
+      const distFromCore = Math.hypot(bx, bz);
+      const isDowntownCore = !isVinecrest && !isOakwood && !isOceanfront && distFromCore < 190;
 
-      const w = landmarkSpec ? landmarkSpec.w : isVinecrest ? 16 + Math.floor(rand() * 6) : 18 + Math.floor(rand() * 8);
-      const d = landmarkSpec ? landmarkSpec.d : isVinecrest ? 16 + Math.floor(rand() * 6) : 18 + Math.floor(rand() * 8);
-      const h = landmarkSpec
-        ? landmarkSpec.h
-        : isVinecrest
-          ? 10 + Math.floor(rand() * 8)
-          : isSuburban
-            ? 14 + Math.floor(rand() * 12)
-            : isNeonStrip
-              ? 24 + Math.floor(rand() * 34)
-              : isOuterRing
-                ? 16 + Math.floor(rand() * 24)
-                : 34 + Math.floor(rand() * 48);
+      let roofWorldY = 20;
 
-      const towerGroup = new THREE.Group();
-      towerGroup.position.set(bx, 0.24, bz);
-
-      // Instant placeholder block visible until GLB resolves, replaced cleanly once GLB arrives
-      const placeholderGroup = new THREE.Group();
-      const shaftGeo = new THREE.BoxGeometry(w, h, d);
-      const useWarm = rand() > 0.45;
-      const shaft = new THREE.Mesh(shaftGeo, useWarm ? towerMatWarm : towerMatCool);
-      shaft.position.y = h / 2;
-      shaft.castShadow = !isSoftwareGl;
-      shaft.receiveShadow = !isSoftwareGl;
-      placeholderGroup.add(shaft);
-      disposables.push(shaftGeo);
-
-      towerGroup.add(placeholderGroup);
-      root.add(towerGroup);
-
-      // Upgrade block visual with CC0 GTA landmark / skyscraper / suburban / industrial .glb
-      const quarterTurn = landmarkSpec ? 0 : blockIdx % 4;
-      const rotY = landmarkSpec ? landmarkSpec.rotY : quarterTurn * (Math.PI / 2);
-      const spec = landmarkSpec
-        ? landmarkSpec.spec
-        : isSuburban
-          ? GLB_SUBURBAN_BUILDINGS[blockIdx % GLB_SUBURBAN_BUILDINGS.length]
-          : isOuterRing
-            ? GLB_OUTER_BUILDINGS[blockIdx % GLB_OUTER_BUILDINGS.length]
-            : GLB_DOWNTOWN_BUILDINGS[blockIdx % GLB_DOWNTOWN_BUILDINGS.length];
-      const fitW = quarterTurn % 2 === 1 ? d : w;
-      const fitD = quarterTurn % 2 === 1 ? w : d;
-      const scaleX = fitW / spec.rawW;
-      const scaleY = h / spec.rawH;
-      const scaleZ = fitD / spec.rawD;
-      const baseOffsetY = -spec.minY * scaleY;
-
-      trackAssetLoad(
-        landmarkSpec
-          ? 'MAP // LOADING BANK, PAY-N-SPRAY, HOTEL & LANDMARKS'
-          : 'MAP // STREAMING 8×8 GTA METROPOLIS',
-        cloneStaticGlb(spec.url, !isSoftwareGl, !isSoftwareGl)
-          .then((glbBuilding) => {
-            if (cancelled) return;
-            glbBuilding.position.y = baseOffsetY;
-            glbBuilding.rotation.y = rotY;
-            glbBuilding.scale.set(scaleX, scaleY, scaleZ);
-            towerGroup.remove(placeholderGroup);
-            towerGroup.add(glbBuilding);
-          })
-          .catch(() => {
-            // Keep procedural fallback tower if offline
-          })
-      );
-
-      const roofWorldY = 0.24 + h;
-      colliders.push({
-        minX: bx - w / 2,
-        maxX: bx + w / 2,
-        minY: 0,
-        maxY: roofWorldY,
-        minZ: bz - d / 2,
-        maxZ: bz + d / 2,
-        center: new THREE.Vector3(bx, roofWorldY / 2, bz),
-        width: w,
-        depth: d,
-      });
+      if (isVinecrest) {
+        // Wealthy Vinecrest Hills: 2 luxury California stucco villas with pitched terracotta roofs & pools per block
+        buildLuxuryVilla(root, colliders, archPalette, bx - 8, bz - 6, 0.24, 0, blockIdx * 3 + 1);
+        buildLuxuryVilla(root, colliders, archPalette, bx + 9, bz + 8, 0.24, Math.PI, blockIdx * 3 + 2);
+        roofWorldY = 10.5;
+      } else if (isOceanfront) {
+        // Golden Palm Beach Oceanfront Resort Towers with glass balconies
+        const h1 = 22 + Math.floor(rand() * 24);
+        const h2 = 16 + Math.floor(rand() * 14);
+        buildMidRiseBuilding(root, colliders, archPalette, bx - 8.5, bz - 6, 0.24, 18, 22, h1, 'coastal_stucco', blockIdx * 5, true);
+        buildMidRiseBuilding(root, colliders, archPalette, bx + 10, bz + 8, 0.24, 16, 18, h2, 'glass_silver', blockIdx * 5 + 1, true);
+        roofWorldY = h1 + 0.24;
+      } else if (isOakwood) {
+        // Oakwood Residential: 2 street-front brick/limestone apartment mid-rises + interior alley
+        const styles: FacadeStyle[] = ['brick_loft', 'limestone', 'coastal_stucco', 'ribbon_concrete'];
+        const s1 = styles[blockIdx % styles.length];
+        const s2 = styles[(blockIdx + 1) % styles.length];
+        const h1 = 15 + Math.floor(rand() * 15);
+        const h2 = 12 + Math.floor(rand() * 12);
+        buildMidRiseBuilding(root, colliders, archPalette, bx - 9.5, bz - 5, 0.24, 17, 26, h1, s1, blockIdx * 7, true);
+        buildMidRiseBuilding(root, colliders, archPalette, bx + 9.5, bz + 5, 0.24, 17, 26, h2, s2, blockIdx * 7 + 1, true);
+        roofWorldY = h1 + 0.24;
+      } else if (bx === 32 && bz === -96) {
+        // Monumental Central City Bank Tower (Limestone podium + soaring reflective bronze glass spire!)
+        buildRealisticSkyscraper(root, colliders, archPalette, {
+          x: bx,
+          z: bz,
+          baseY: 0.24,
+          width: 30,
+          depth: 30,
+          height: 86,
+          style: 'glass_bronze',
+          seed: 777,
+          tiers: 4,
+          hasSpire: true,
+        });
+        roofWorldY = 86.24;
+      } else if (isDowntownCore) {
+        // High-density Downtown Financial Core: Dramatic stepped curtain-wall glass skyscraper + flanking mid-rise podium
+        const glassStyles: FacadeStyle[] = ['glass_blue', 'glass_silver', 'glass_bronze', 'ribbon_concrete'];
+        const towerStyle = glassStyles[blockIdx % glassStyles.length];
+        const flankStyle = blockIdx % 2 === 0 ? 'limestone' : 'ribbon_concrete';
+        const towerH = 54 + Math.floor(rand() * 58);
+        const sideSign = blockIdx % 2 === 0 ? -1 : 1;
+        buildRealisticSkyscraper(root, colliders, archPalette, {
+          x: bx + sideSign * 6.5,
+          z: bz - 3,
+          baseY: 0.24,
+          width: 24,
+          depth: 26,
+          height: towerH,
+          style: towerStyle,
+          seed: blockIdx * 13,
+          tiers: towerH > 82 ? 4 : 3,
+          hasSpire: blockIdx % 3 === 0,
+          hasHelipad: blockIdx % 4 === 1,
+          helipadMat: heliPadMat,
+        });
+        const flankH = 16 + Math.floor(rand() * 14);
+        buildMidRiseBuilding(root, colliders, archPalette, bx - sideSign * 12.5, bz + 8, 0.24, 13, 20, flankH, flankStyle, blockIdx * 13 + 3, false);
+        roofWorldY = towerH + 0.24;
+      } else if (isNeonStrip) {
+        // Neon Strip Entertainment & Hotels: sleek dual mid-to-high-rise urban block
+        const styles: FacadeStyle[] = ['glass_bronze', 'glass_blue', 'ribbon_concrete', 'coastal_stucco'];
+        const h1 = 30 + Math.floor(rand() * 34);
+        const h2 = 16 + Math.floor(rand() * 14);
+        buildRealisticSkyscraper(root, colliders, archPalette, {
+          x: bx - 6,
+          z: bz,
+          baseY: 0.24,
+          width: 22,
+          depth: 28,
+          height: h1,
+          style: styles[blockIdx % styles.length],
+          seed: blockIdx * 17,
+          tiers: 2,
+          hasSpire: blockIdx % 5 === 0,
+        });
+        buildMidRiseBuilding(root, colliders, archPalette, bx + 11.5, bz - 4, 0.24, 13, 24, h2, 'brick_loft', blockIdx * 17 + 2, true);
+        roofWorldY = h1 + 0.24;
+      } else {
+        // Outer Commercial Ring: balanced stepped mid-rise office & retail block
+        const styles: FacadeStyle[] = ['ribbon_concrete', 'limestone', 'brick_loft', 'glass_silver'];
+        const h1 = 22 + Math.floor(rand() * 24);
+        const h2 = 14 + Math.floor(rand() * 12);
+        buildMidRiseBuilding(root, colliders, archPalette, bx - 9.5, bz + 3, 0.24, 18, 28, h1, styles[blockIdx % styles.length], blockIdx * 19, false);
+        buildMidRiseBuilding(root, colliders, archPalette, bx + 10.5, bz - 4, 0.24, 16, 24, h2, styles[(blockIdx + 2) % styles.length], blockIdx * 19 + 4, false);
+        roofWorldY = h1 + 0.24;
+      }
 
       if (blockIdx % 3 === 0 && cores.length < 18) {
         cores.push(
           createEnergyCore(
             root,
-            new THREE.Vector3(bx + w * 0.34, roofWorldY + 1.6, bz + d * 0.34),
+            new THREE.Vector3(bx + 6, roofWorldY + 1.6, bz + 6),
             disposables
           )
         );
@@ -755,35 +940,48 @@ export function buildCityWorld(
     cores.push(createEnergyCore(root, new THREE.Vector3(cx, cy, cz), disposables));
   }
 
-  // Dynamic Physics Crates around corners
-  const crateGeo = new THREE.BoxGeometry(1.6, 1.6, 1.6);
-  const crateBandGeo = new THREE.BoxGeometry(1.66, 0.3, 1.66);
+  // Realistic Photogrammetry Wooden Cargo Crates & Street Benches around Downtown corners
+  const crateGeo = new THREE.BoxGeometry(1.4, 0.95, 1.0);
   const crateMat = new THREE.MeshStandardMaterial({
-    color: 0xea580c,
-    roughness: 0.62,
-    metalness: 0.25,
+    color: 0x6f5336,
+    roughness: 0.92,
+    metalness: 0.04,
   });
-  const crateBandMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.4,
-    metalness: 0.7,
-  });
-  disposables.push(crateGeo, crateBandGeo, crateMat, crateBandMat);
+  disposables.push(crateGeo, crateMat);
 
   const crateSpots: Array<[number, number]> = [
-    [15, 15], [17, 15], [-15, 15], [-17, 15],
+    [15, 15], [17.2, 15], [-15, 15], [-17.2, 15],
     [15, -15], [-15, -15], [15, 48], [-15, 48],
     [48, 15], [-48, 15], [48, -15], [-48, -15],
     [80, 15], [-80, 15], [15, 80], [-15, -80],
   ];
-  for (const [cx, cz] of crateSpots) {
+  crateSpots.forEach(([cx, cz], idx) => {
     const crateGroup = new THREE.Group();
-    const box = new THREE.Mesh(crateGeo, crateMat);
-    box.position.y = 0.8;
-    box.castShadow = !isSoftwareGl;
-    const band = new THREE.Mesh(crateBandGeo, crateBandMat);
-    band.position.y = 0.8;
-    crateGroup.add(box, band);
+    const fallbackBox = new THREE.Mesh(crateGeo, crateMat);
+    fallbackBox.position.y = 0.48;
+    fallbackBox.castShadow = !isSoftwareGl;
+    crateGroup.add(fallbackBox);
+
+    const shadow = new THREE.Mesh(propShadowGeo, contactShadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.025;
+    crateGroup.add(shadow);
+
+    trackAssetLoad(
+      'MAP // PLACING PHOTOGRAMMETRY STREET CRATES',
+      cloneStaticGlb(GLB_MODELS.props.woodenCrate, !isSoftwareGl, !isSoftwareGl)
+        .then((glbCrate) => {
+          if (cancelled) return;
+          const s = 1.9;
+          glbCrate.scale.setScalar(s);
+          glbCrate.position.y = 0.016 * s;
+          glbCrate.rotation.y = (idx * 0.7) % Math.PI;
+          crateGroup.remove(fallbackBox);
+          crateGroup.add(glbCrate);
+        })
+        .catch(() => {})
+    );
+
     const pos = new THREE.Vector3(cx, 0.24, cz);
     crateGroup.position.copy(pos);
     root.add(crateGroup);
@@ -793,10 +991,33 @@ export function buildCityWorld(
       position: pos.clone(),
       velocity: new THREE.Vector3(),
       angularVelocity: new THREE.Vector3(),
-      radius: 0.95,
-      halfHeight: 0.8,
+      radius: 0.9,
+      halfHeight: 0.55,
     });
-  }
+  });
+
+  // Sidewalk & Central Plaza Benches (full PBR bench.glb)
+  const benchSpots: Array<[number, number, number]> = [
+    [5.8, -5.2, -Math.PI * 0.4], [-5.8, -5.2, Math.PI * 0.4],
+    [13.5, 42, -Math.PI / 2], [-13.5, 42, Math.PI / 2],
+    [13.5, -42, -Math.PI / 2], [-13.5, -42, Math.PI / 2],
+    [42, 13.5, Math.PI], [-42, 13.5, Math.PI],
+  ];
+  benchSpots.forEach(([bx, bz, ry]) => {
+    trackAssetLoad(
+      'MAP // INSTALLING STREET LAMPS & BENCHES',
+      cloneStaticGlb(GLB_MODELS.props.bench, !isSoftwareGl, !isSoftwareGl)
+        .then((benchObj) => {
+          if (cancelled) return;
+          const s = 1.25;
+          benchObj.scale.setScalar(s);
+          benchObj.position.set(bx, 0.24 + 0.62 * s, bz);
+          benchObj.rotation.y = ry;
+          root.add(benchObj);
+        })
+        .catch(() => {})
+    );
+  });
 
   // GTA Street Furniture (Traffic Lights, Street Lamps, Bus Stops, Fire Hydrants, Benches)
   const trafficLightCorners: Array<[number, number, number]> = [
@@ -856,23 +1077,14 @@ export function buildCityWorld(
     );
   });
 
-  // 12 Shootable Explosive Hazard Barrels (detonate in fiery chain reactions!)
+  // 12 Shootable Explosive Hazard Barrels (weathered PBR steel drums + contact shadow, zero neon circle)
   const barrelFallbackGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.15, 12);
   const barrelFallbackMat = new THREE.MeshStandardMaterial({
-    color: 0xdc2626,
-    emissive: 0x7f1d1d,
-    emissiveIntensity: 0.45,
-    roughness: 0.45,
-    metalness: 0.5,
+    color: 0x9b2222,
+    roughness: 0.62,
+    metalness: 0.42,
   });
-  const barrelGlowGeo = new THREE.RingGeometry(0.55, 0.72, 18);
-  const barrelGlowMat = new THREE.MeshBasicMaterial({
-    color: 0xef4444,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.65,
-  });
-  disposables.push(barrelFallbackGeo, barrelFallbackMat, barrelGlowGeo, barrelGlowMat);
+  disposables.push(barrelFallbackGeo, barrelFallbackMat);
 
   const barrelSpots: Array<[number, number]> = [
     [22, -84], [25, -84], [42, -88], // Central Bank heist barrels
@@ -886,14 +1098,14 @@ export function buildCityWorld(
     const fallbackMesh = new THREE.Mesh(barrelFallbackGeo, barrelFallbackMat);
     fallbackMesh.position.y = 0.58;
     fallbackMesh.castShadow = !isSoftwareGl;
-    const glowRing = new THREE.Mesh(barrelGlowGeo, barrelGlowMat);
-    glowRing.rotation.x = -Math.PI / 2;
-    glowRing.position.y = 0.04;
-    group.add(fallbackMesh, glowRing);
+    const shadow = new THREE.Mesh(npcShadowGeo, contactShadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.025;
+    group.add(fallbackMesh, shadow);
 
     trackAssetLoad(
       'MAP // PLACING EXPLOSIVE BARRELS',
-      cloneStaticGlb(GLB_MODELS.props.barrel, !isSoftwareGl, false)
+      cloneStaticGlb(GLB_MODELS.props.barrel, !isSoftwareGl, !isSoftwareGl)
         .then((glbBarrel) => {
           if (cancelled) return;
           group.remove(fallbackMesh);
@@ -913,43 +1125,39 @@ export function buildCityWorld(
     });
   });
 
-  // 2 Interactive GTA Service Zones: Pay 'n' Spray (-16, 96) & Ammu-Nation (16, -24)
+  // 2 Realistic Painted Service Bays: Pay 'n' Spray (-16, 96) & Ammu-Nation (16, -24) — NO giant neon pillars
   const serviceDefs: Array<{
     kind: 'pay_n_spray' | 'ammu_nation';
     label: string;
     x: number;
     z: number;
-    color: number;
+    accentHex: string;
   }> = [
-    { kind: 'pay_n_spray', label: "PAY 'N' SPRAY", x: -16, z: 96, color: 0x10b981 },
-    { kind: 'ammu_nation', label: 'AMMU-NATION', x: 16, z: -24, color: 0xf43f5e },
+    { kind: 'pay_n_spray', label: 'PAY N SPRAY', x: -16, z: 96, accentHex: '#2f8f6b' },
+    { kind: 'ammu_nation', label: 'AMMO BAY', x: 16, z: -24, accentHex: '#c8872a' },
   ];
-  const zoneRingGeo = new THREE.RingGeometry(4.2, 5.1, 36);
-  const zonePillarGeo = new THREE.CylinderGeometry(0.18, 0.24, 9.0, 12, 1, true);
-  disposables.push(zoneRingGeo, zonePillarGeo);
+  const zoneDecalGeo = new THREE.PlaneGeometry(10.5, 10.5);
+  disposables.push(zoneDecalGeo);
 
   for (const zd of serviceDefs) {
-    const zMat = new THREE.MeshBasicMaterial({
-      color: zd.color,
-      side: THREE.DoubleSide,
+    const bayTex = createServiceBayDecalTexture(zd.label, zd.accentHex, maxAnisotropy);
+    const zMat = new THREE.MeshStandardMaterial({
+      map: bayTex,
       transparent: true,
-      opacity: 0.78,
-    });
-    const zPillarMat = new THREE.MeshBasicMaterial({
-      color: zd.color,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.22,
+      roughness: 0.9,
+      metalness: 0.02,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
-    disposables.push(zMat, zPillarMat);
+    disposables.push(bayTex, zMat);
 
-    const ringMesh = new THREE.Mesh(zoneRingGeo, zMat);
+    const ringMesh = new THREE.Mesh(zoneDecalGeo, zMat);
     ringMesh.rotation.x = -Math.PI / 2;
-    ringMesh.position.set(zd.x, 0.3, zd.z);
-    const pillarMesh = new THREE.Mesh(zonePillarGeo, zPillarMat);
-    pillarMesh.position.set(zd.x, 4.7, zd.z);
-    root.add(ringMesh, pillarMesh);
+    ringMesh.position.set(zd.x, 0.265, zd.z);
+    ringMesh.receiveShadow = !isSoftwareGl;
+    root.add(ringMesh);
 
     serviceZones.push({
       kind: zd.kind,
@@ -1075,9 +1283,14 @@ export function buildCityWorld(
       carGroup.add(placeholderBike);
 
       // Normalized 1:1 meters GLB (minY=0, front +Z)
+      const bikeShadow = new THREE.Mesh(bikeShadowGeo, contactShadowMat);
+      bikeShadow.rotation.x = -Math.PI / 2;
+      bikeShadow.position.y = 0.035;
+      carGroup.add(bikeShadow);
+
       trackAssetLoad(
         'VEHICLES // LOADING GTA SUPERBIKES',
-        cloneStaticGlb(GLB_MODELS.cars.bike, !isSoftwareGl, false)
+        cloneStaticGlb(GLB_MODELS.cars.bike, !isSoftwareGl, !isSoftwareGl)
           .then((glbBike) => {
             if (cancelled) return;
             carGroup.remove(placeholderBike);
@@ -1142,10 +1355,17 @@ export function buildCityWorld(
                 : idx % 2 === 1
                   ? GLB_MODELS.cars.taxi
                   : GLB_MODELS.cars.sedan;
+      // Soft grounded contact shadow underneath every car so tires never appear floating
+      const carShadow = new THREE.Mesh(carShadowGeo, contactShadowMat);
+      carShadow.rotation.x = -Math.PI / 2;
+      carShadow.position.y = 0.035;
+      if (style === 'heavy') carShadow.scale.set(1.22, 1.55, 1);
+      carGroup.add(carShadow);
+
       // All realistic mid-poly PBR vehicles (including ambulance, firetruck, bus) are normalized 1:1 meters
       trackAssetLoad(
         'VEHICLES // LOADING GTA FLEET & EMERGENCY UNITS',
-        cloneStaticGlb(carGlbUrl, !isSoftwareGl, false)
+        cloneStaticGlb(carGlbUrl, !isSoftwareGl, !isSoftwareGl)
           .then((glbCar) => {
             if (cancelled) return;
             carGroup.remove(placeholderCar);
@@ -1200,6 +1420,9 @@ export function buildCityWorld(
       yaw: initialYaw,
       forwardSpeed: 0,
       health: style === 'heavy' ? 180 : 100,
+      maxHealth: style === 'heavy' ? 180 : 100,
+      destroyed: false,
+      smokeTimer: 0,
     });
   });
 
@@ -1258,19 +1481,18 @@ export function buildCityWorld(
     placeholderNpc.add(head, torso, legL, legR);
     group.add(placeholderNpc);
 
-    if (sp.hostile) {
-      const pipGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
-      disposables.push(pipGeo);
-      const pip = new THREE.Mesh(pipGeo, hostileVisorMat);
-      pip.position.set(0, 2.15, 0);
-      group.add(pip);
-    }
+    // Grounded soft contact shadow under every NPC (no floating glowing red cubes above guards!)
+    const npcShadow = new THREE.Mesh(npcShadowGeo, contactShadowMat);
+    npcShadow.rotation.x = -Math.PI / 2;
+    npcShadow.position.y = 0.025;
+    group.add(npcShadow);
 
     const charUrl = sp.hostile
       ? GLB_MODELS.characters.guard
       : i % 2 === 1
         ? GLB_MODELS.characters.npcFemale
         : GLB_MODELS.characters.npc;
+    const civilianPalette = [0x9aa4b0, 0xb8aa98, 0x7b8c9c, 0x8e7c6c, 0x6f7f78, 0x9c8280];
     trackAssetLoad(
       'CHARACTERS // LOADING SWAT GUARDS & CITIZENS',
       cloneSkinnedGlb(charUrl, 'Walk', !isSoftwareGl)
@@ -1279,8 +1501,29 @@ export function buildCityWorld(
             mixer.stopAllAction();
             return;
           }
-          // All NPCs & SWAT guards use realistic Soldier.glb PBR rigs (1.83m, faces -Z -> flip PI to +Z)
-          charRoot.scale.setScalar(sp.hostile ? 1.02 : i % 2 === 1 ? 0.96 : 1.0);
+          // Differentiate civilian wardrobe hues & keep fabric realistically matte
+          charRoot.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              const next = mats.map((m) => {
+                if (m instanceof THREE.MeshStandardMaterial) {
+                  const cloned = m.clone();
+                  if ((cloned.name || '').toLowerCase().includes('body')) {
+                    if (sp.hostile) {
+                      cloned.color.multiply(new THREE.Color(0x52565c));
+                    } else {
+                      cloned.color.setHex(civilianPalette[i % civilianPalette.length]);
+                    }
+                    cloned.roughness = 0.84;
+                  }
+                  return cloned;
+                }
+                return m;
+              });
+              child.material = Array.isArray(child.material) ? next : next[0];
+            }
+          });
+          charRoot.scale.setScalar(sp.hostile ? 1.03 : i % 2 === 1 ? 0.94 : 1.0);
           charRoot.rotation.y = Math.PI;
           group.remove(placeholderNpc);
           group.add(charRoot);
@@ -1312,18 +1555,18 @@ export function buildCityWorld(
     });
   });
 
-  // 6 Floating Medkit & Armor Supply Pickups
+  // 6 Realistic Grounded Medkit & Tactical Armor Supply Cases (real Poly Haven medical_box.glb)
   const pickups: SupplyPickup[] = [];
-  const pickupGeo = new THREE.BoxGeometry(0.85, 0.58, 0.58);
+  const pickupGeo = new THREE.BoxGeometry(0.68, 0.28, 0.48);
   const medMat = new THREE.MeshStandardMaterial({
-    color: 0x10b981,
-    emissive: 0x059669,
-    emissiveIntensity: 1.4,
+    color: 0xd9d6ce,
+    roughness: 0.72,
+    metalness: 0.14,
   });
   const armMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0284c7,
-    emissiveIntensity: 1.4,
+    color: 0x3b4852,
+    roughness: 0.62,
+    metalness: 0.45,
   });
   disposables.push(pickupGeo, medMat, armMat);
 
@@ -1337,9 +1580,28 @@ export function buildCityWorld(
   ];
   pickupSpawns.forEach(([px, pz, isMedkit], idx) => {
     const g = new THREE.Group();
-    const box = new THREE.Mesh(pickupGeo, isMedkit ? medMat : armMat);
-    g.add(box);
-    const pos = new THREE.Vector3(px, 1.15, pz);
+    const fallbackBox = new THREE.Mesh(pickupGeo, isMedkit ? medMat : armMat);
+    fallbackBox.position.y = 0.14;
+    fallbackBox.castShadow = !isSoftwareGl;
+    g.add(fallbackBox);
+
+    if (isMedkit) {
+      trackAssetLoad(
+        'MAP // PLACING FIRST AID KITS',
+        cloneStaticGlb(GLB_MODELS.props.medicalBox, !isSoftwareGl, !isSoftwareGl)
+          .then((medObj) => {
+            if (cancelled) return;
+            const s = 1.6;
+            medObj.scale.setScalar(s);
+            medObj.position.y = 0.041 * s;
+            g.remove(fallbackBox);
+            g.add(medObj);
+          })
+          .catch(() => {})
+      );
+    }
+
+    const pos = new THREE.Vector3(px, 0.26, pz);
     g.position.copy(pos);
     root.add(g);
     pickups.push({
@@ -1361,12 +1623,14 @@ export function buildCityWorld(
     cars,
     helicopters,
     tanks,
+    boats,
     cores,
     npcs,
     pickups,
     barrels,
     serviceZones,
     mixers,
+    waterMaterials,
     disposables,
     cancelAsyncLoads,
   };
@@ -1507,6 +1771,10 @@ function createHelicopter(
     rotorSpeed: 0,
     engineOn: false,
     playerDriven: false,
+    health: 220,
+    maxHealth: 220,
+    destroyed: false,
+    smokeTimer: 0,
   };
 }
 
@@ -1605,6 +1873,120 @@ function createTank(
     forwardSpeed: 0,
     fireCooldown: 0,
     playerDriven: false,
+    health: 480,
+    maxHealth: 480,
+    destroyed: false,
+  };
+}
+
+function createBoat(
+  root: THREE.Group,
+  pos: THREE.Vector3,
+  initialYaw: number,
+  style: 'yacht' | 'speedboat' | 'cruiser',
+  label: string,
+  waterBaseY: number,
+  disposables: Array<{ dispose: () => void }>,
+  isSoftwareGl: boolean,
+  isCancelled: () => boolean,
+  trackAssetLoad: AssetTracker
+): BoatVehicle {
+  const group = new THREE.Group();
+  const hullMat = new THREE.MeshStandardMaterial({
+    color: style === 'cruiser' ? 0x26323e : 0xedeae2,
+    roughness: 0.24,
+    metalness: 0.14,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: style === 'speedboat' ? 0x9b2c2c : 0x1a3852,
+    roughness: 0.3,
+    metalness: 0.45,
+  });
+  const teakMat = new THREE.MeshStandardMaterial({
+    color: 0x8f6642,
+    roughness: 0.78,
+    metalness: 0.05,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0x1a3a4c,
+    roughness: 0.08,
+    metalness: 0.85,
+  });
+  disposables.push(hullMat, trimMat, teakMat, glassMat);
+
+  if (style === 'yacht') {
+    const placeholder = new THREE.Group();
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(4.8, 2.2, 16), hullMat);
+    hull.position.y = 0.85;
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.25, 14.5), teakMat);
+    deck.position.y = 2.02;
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.0, 8.2), hullMat);
+    cabin.position.set(0, 3.05, -0.6);
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.3, 4.4), glassMat);
+    bridge.position.set(0, 4.6, 0.6);
+    placeholder.add(hull, deck, cabin, bridge);
+    group.add(placeholder);
+
+    trackAssetLoad(
+      'VEHICLES // LOADING SAILABLE LUXURY YACHTS',
+      cloneStaticGlb(GLB_MODELS.maps.yacht, !isSoftwareGl, !isSoftwareGl)
+        .then((yacht) => {
+          if (isCancelled()) return;
+          const s = 17.5;
+          yacht.scale.setScalar(s);
+          yacht.position.y = 0.4074 * s - 1.0;
+          group.remove(placeholder);
+          group.add(yacht);
+        })
+        .catch(() => {})
+    );
+  } else {
+    // Sleek realistic procedural speedboat / harbor patrol cruiser
+    const len = style === 'cruiser' ? 11.5 : 8.2;
+    const wid = style === 'cruiser' ? 3.4 : 2.65;
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(wid, 1.15, len * 0.78), hullMat);
+    hull.position.set(0, 0.45, -len * 0.08);
+    hull.castShadow = !isSoftwareGl;
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(wid * 0.56, len * 0.34, 4), hullMat);
+    bow.rotation.x = Math.PI / 2;
+    bow.rotation.y = Math.PI / 4;
+    bow.scale.set(1.0, 1.0, 0.54);
+    bow.position.set(0, 0.52, len * 0.42);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(wid + 0.08, 0.22, len * 0.78), trimMat);
+    stripe.position.set(0, 0.68, -len * 0.08);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(wid - 0.32, 0.14, len * 0.72), teakMat);
+    deck.position.set(0, 1.05, -len * 0.1);
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(wid - 0.46, 0.78, 1.9), glassMat);
+    windshield.position.set(0, 1.48, len * 0.08);
+    windshield.rotation.x = -0.34;
+    const helm = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 0.8), trimMat);
+    helm.position.set(0, 1.4, -0.5);
+    const motor = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.05, 0.65), new THREE.MeshStandardMaterial({ color: 0x1e2228, roughness: 0.4, metalness: 0.7 }));
+    motor.position.set(0, 0.75, -len * 0.48);
+    group.add(hull, bow, stripe, deck, windshield, helm, motor);
+  }
+
+  group.position.copy(pos);
+  group.rotation.y = initialYaw;
+  root.add(group);
+
+  return {
+    group,
+    position: pos.clone(),
+    velocity: new THREE.Vector3(),
+    yaw: initialYaw,
+    forwardSpeed: 0,
+    pitch: 0,
+    roll: 0,
+    style,
+    label,
+    waterBaseY,
+    playerDriven: false,
+    health: style === 'yacht' ? 320 : 180,
+    maxHealth: style === 'yacht' ? 320 : 180,
+    destroyed: false,
+    bobPhase: Math.random() * Math.PI * 2,
+    wakeTimer: 0,
   };
 }
 
@@ -1613,29 +1995,31 @@ function createEnergyCore(
   pos: THREE.Vector3,
   disposables: Array<{ dispose: () => void }>
 ): EnergyCore {
+  // Grounded metallic encrypted intel case / beacon (subtle brushed brass glint instead of cartoon cyan diamond)
   const group = new THREE.Group();
-  const octGeo = new THREE.OctahedronGeometry(0.9, 0);
-  const ringGeo = new THREE.TorusGeometry(1.3, 0.09, 8, 24);
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: 0x22d3ee,
-    emissive: 0x06b6d4,
-    emissiveIntensity: 1.7,
-    roughness: 0.15,
-    metalness: 0.8,
+  const caseGeo = new THREE.BoxGeometry(0.66, 0.46, 0.22);
+  const handleGeo = new THREE.BoxGeometry(0.24, 0.08, 0.06);
+  const trimGeo = new THREE.BoxGeometry(0.69, 0.06, 0.24);
+  const caseMat = new THREE.MeshStandardMaterial({
+    color: 0x262b33,
+    roughness: 0.36,
+    metalness: 0.82,
   });
-  const ringMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 1.2,
-    roughness: 0.25,
-    metalness: 0.7,
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xd4a442,
+    emissive: 0x7c5812,
+    emissiveIntensity: 0.45,
+    roughness: 0.28,
+    metalness: 0.9,
   });
-  disposables.push(octGeo, ringGeo, coreMat, ringMat);
+  disposables.push(caseGeo, handleGeo, trimGeo, caseMat, brassMat);
 
-  const oct = new THREE.Mesh(octGeo, coreMat);
-  const ring = new THREE.Mesh(ringGeo, ringMat);
-  ring.rotation.x = Math.PI / 2;
-  group.add(oct, ring);
+  const body = new THREE.Mesh(caseGeo, caseMat);
+  const handle = new THREE.Mesh(handleGeo, brassMat);
+  handle.position.y = 0.27;
+  const trim = new THREE.Mesh(trimGeo, brassMat);
+  trim.position.y = 0.08;
+  group.add(body, handle, trim);
   group.position.copy(pos);
   root.add(group);
 

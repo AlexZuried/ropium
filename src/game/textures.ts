@@ -5,6 +5,275 @@ export interface PbrTexturePair {
   bumpMap: THREE.CanvasTexture;
 }
 
+export type PhotogrammetryKind =
+  | 'asphalt'
+  | 'concrete'
+  | 'sand'
+  | 'grass'
+  | 'rock'
+  | 'wood'
+  | 'sidewalk'
+  | 'facade_tile'
+  | 'brick'
+  | 'stucco'
+  | 'metal';
+
+export interface PhotogrammetryPbrSet {
+  map: THREE.Texture;
+  normalMap: THREE.Texture;
+  roughnessMap: THREE.Texture;
+  dispose: () => void;
+}
+
+const sharedTexLoader = new THREE.TextureLoader();
+
+/**
+ * Loads a real Poly Haven CC0 1K scanned photogrammetry PBR texture set
+ * (albedo SRGB + OpenGL tangent-space normal + linear roughness) with RepeatWrapping & anisotropy.
+ */
+export function loadPhotogrammetryPbrSet(
+  kind: PhotogrammetryKind,
+  repeatX: number,
+  repeatY: number,
+  maxAnisotropy: number
+): PhotogrammetryPbrSet {
+  const prep = (url: string, isColor: boolean): THREE.Texture => {
+    const tex = sharedTexLoader.load(url);
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = maxAnisotropy;
+    return tex;
+  };
+  const map = prep(`/assets/textures/${kind}_diff.jpg`, true);
+  const normalMap = prep(`/assets/textures/${kind}_nor.jpg`, false);
+  const roughnessMap = prep(`/assets/textures/${kind}_rough.jpg`, false);
+  return {
+    map,
+    normalMap,
+    roughnessMap,
+    dispose: () => {
+      map.dispose();
+      normalMap.dispose();
+      roughnessMap.dispose();
+    },
+  };
+}
+
+/** Transparent weathered road-marking overlay (tire wear tracks + double-yellow centerline + dashed white lanes) layered cleanly over real Poly Haven asphalt PBR */
+export function createRoadMarkingsOverlayTexture(
+  maxAnisotropy: number,
+  repeatLen: number
+): THREE.CanvasTexture {
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  // Subtle dark rubber tire-wear tracks in all 4 lanes for authentic Los Santos road age
+  const tireCenters = [0.16, 0.25, 0.34, 0.43, 0.57, 0.66, 0.75, 0.84];
+  for (const tc of tireCenters) {
+    const gx = tc * w;
+    const grad = ctx.createLinearGradient(gx - 10, 0, gx + 10, 0);
+    grad.addColorStop(0, 'rgba(12, 14, 18, 0)');
+    grad.addColorStop(0.5, 'rgba(12, 14, 18, 0.26)');
+    grad.addColorStop(1, 'rgba(12, 14, 18, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(gx - 10, 0, 20, h);
+  }
+
+  // Concrete edge curb shadow strips
+  ctx.fillStyle = 'rgba(20, 22, 26, 0.38)';
+  ctx.fillRect(0, 0, 8, h);
+  ctx.fillRect(w - 8, 0, 8, h);
+
+  // Slightly weathered painted shoulder white lines
+  ctx.fillStyle = 'rgba(226, 228, 226, 0.76)';
+  ctx.fillRect(10, 0, 4, h);
+  ctx.fillRect(w - 14, 0, 4, h);
+
+  // Double California amber-yellow centerline
+  ctx.fillStyle = 'rgba(218, 166, 36, 0.84)';
+  ctx.fillRect(122, 0, 4, h);
+  ctx.fillRect(130, 0, 4, h);
+
+  // Dashed lane dividers
+  ctx.fillStyle = 'rgba(222, 224, 222, 0.68)';
+  for (let y = 18; y < h; y += 64) {
+    ctx.fillRect(66, y, 4, 28);
+    ctx.fillRect(186, y, 4, 28);
+  }
+
+  // Subtle asphalt paint chipping speckles so lines look weathered rather than sticker-flat
+  for (let i = 0; i < 650; i++) {
+    const px = hash2d(i, 5, 19) * w;
+    const py = hash2d(i, 9, 29) * h;
+    ctx.clearRect(px, py, 2, 2 + hash2d(i, 13, 37) * 4);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, repeatLen);
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/** Realistic painted weathered concrete garage bay stencil (replaces arcade neon service cylinders) */
+export function createServiceBayDecalTexture(
+  label: string,
+  accentHex: string,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Corner hazard parking bay brackets
+  ctx.strokeStyle = accentHex;
+  ctx.globalAlpha = 0.78;
+  ctx.lineWidth = 14;
+  const pad = 42;
+  const arm = 96;
+  ctx.beginPath();
+  ctx.moveTo(pad, pad + arm); ctx.lineTo(pad, pad); ctx.lineTo(pad + arm, pad);
+  ctx.moveTo(size - pad - arm, pad); ctx.lineTo(size - pad, pad); ctx.lineTo(size - pad, pad + arm);
+  ctx.moveTo(pad, size - pad - arm); ctx.lineTo(pad, size - pad); ctx.lineTo(pad + arm, size - pad);
+  ctx.moveTo(size - pad - arm, size - pad); ctx.lineTo(size - pad, size - pad); ctx.lineTo(size - pad, size - pad - arm);
+  ctx.stroke();
+
+  // Subtle dashed stall perimeter
+  ctx.setLineDash([20, 18]);
+  ctx.lineWidth = 5;
+  ctx.globalAlpha = 0.45;
+  ctx.strokeRect(pad + 14, pad + 14, size - (pad + 14) * 2, size - (pad + 14) * 2);
+  ctx.setLineDash([]);
+
+  // Painted concrete stencil text
+  ctx.globalAlpha = 0.76;
+  ctx.fillStyle = accentHex;
+  ctx.font = 'bold 46px ui-monospace, SFMono-Regular, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, size / 2, size / 2);
+
+  // Subtle oil/tire wear scuffs over the stencil
+  ctx.globalAlpha = 1;
+  for (let i = 0; i < 420; i++) {
+    const rx = hash2d(i, 3, 211) * size;
+    const ry = hash2d(i, 7, 223) * size;
+    ctx.clearRect(rx, ry, 2 + hash2d(i, 11, 227) * 5, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/** Realistic weathered aviation helipad tarmac decal (yellow circle & H, zero neon glow) */
+export function createHelipadTarmacTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  // Darkened rubberized concrete pad disc
+  const padGrad = ctx.createRadialGradient(cx, cy, 40, cx, cy, 244);
+  padGrad.addColorStop(0, 'rgba(38, 42, 48, 0.94)');
+  padGrad.addColorStop(0.86, 'rgba(50, 54, 60, 0.92)');
+  padGrad.addColorStop(1, 'rgba(58, 62, 68, 0)');
+  ctx.fillStyle = padGrad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 244, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Weathered aviation yellow perimeter ring
+  ctx.strokeStyle = 'rgba(218, 174, 46, 0.85)';
+  ctx.lineWidth = 18;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 198, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Crisp weathered white H
+  ctx.fillStyle = 'rgba(232, 234, 236, 0.86)';
+  ctx.fillRect(cx - 78, cy - 102, 28, 204);
+  ctx.fillRect(cx + 50, cy - 102, 28, 204);
+  ctx.fillRect(cx - 78, cy - 16, 156, 32);
+
+  // Subtle skid oil stains across painted markings
+  for (let i = 0; i < 420; i++) {
+    const rx = hash2d(i, 3, 71) * size;
+    const ry = hash2d(i, 7, 79) * size;
+    const dist = Math.hypot(rx - cx, ry - cy);
+    if (dist > 228) continue;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(26, 28, 32, 0.22)' : 'rgba(92, 96, 102, 0.14)';
+    ctx.fillRect(rx, ry, 5 + hash2d(i, 11, 83) * 14, 2 + hash2d(i, 13, 89) * 5);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/** High-intensity volumetric ballistic muzzle flash star texture */
+export function createMuzzleFlashTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  const core = ctx.createRadialGradient(cx, cy, 2, cx, cy, size * 0.48);
+  core.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+  core.addColorStop(0.18, 'rgba(255, 240, 175, 0.96)');
+  core.addColorStop(0.45, 'rgba(255, 152, 32, 0.65)');
+  core.addColorStop(0.75, 'rgba(220, 72, 12, 0.22)');
+  core.addColorStop(1, 'rgba(180, 40, 0, 0.0)');
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, size, size);
+
+  // 6 asymmetric directional flame spikes
+  ctx.save();
+  ctx.translate(cx, cy);
+  for (let i = 0; i < 6; i++) {
+    ctx.rotate((Math.PI * 2) / 6 + (i % 2 === 0 ? 0.14 : -0.1));
+    const len = size * (i % 2 === 0 ? 0.46 : 0.34);
+    const spike = ctx.createLinearGradient(0, 0, len, 0);
+    spike.addColorStop(0, 'rgba(255, 252, 232, 0.95)');
+    spike.addColorStop(0.45, 'rgba(255, 178, 56, 0.62)');
+    spike.addColorStop(1, 'rgba(255, 92, 12, 0.0)');
+    ctx.fillStyle = spike;
+    ctx.beginPath();
+    ctx.moveTo(0, -14);
+    ctx.lineTo(len, 0);
+    ctx.lineTo(0, 14);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function hash2d(ix: number, iy: number, seed: number): number {
   let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
   n = (n ^ (n >>> 13)) >>> 0;

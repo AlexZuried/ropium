@@ -227,7 +227,7 @@ mod tests {
         app.world_mut().spawn((
             HeroCamera {
                 yaw: 0.0,
-                pitch: -0.18,
+                pitch: -0.08,
                 manual_look_timer: 0.0,
             },
             Transform::from_xyz(0.0, 5.5, 10.5),

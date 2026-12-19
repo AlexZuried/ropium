@@ -1,9 +1,15 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GameAudio } from './audio';
 import { buildCityWorld, MAP_HALF_EXTENT, type CityWorld } from './city';
 import { ExplosionManager } from './explosions';
-import type { AssetLoadProgress } from './glbLoader';
+import { setGlbMaxAnisotropy, type AssetLoadProgress } from './glbLoader';
 import {
   DEFAULT_SETTINGS,
   getCharacterProfile,
@@ -18,16 +24,20 @@ import {
   animateHeroRig,
   applyCharacterToRig,
   createHeroRig,
+  getHeroMuzzleWorldPosition,
   syncHeroWeaponVisual,
+  triggerHeroFireAnimation,
   type HeroRig,
 } from './heroModel';
 import {
   findSafeTeleportY,
   stepSimulation,
   type ActiveVehicleRef,
+  type AimTargetKind,
   type HeroPhysicsState,
   type InputControls,
 } from './physics';
+import { findNearestDryPoint, isWaterAt, WATER_LEVEL_OCEAN } from './worldMapData';
 
 export interface MinimapSnapshot {
   heroX: number;
@@ -41,6 +51,7 @@ export interface MinimapSnapshot {
   cars: Array<{ x: number; z: number; isPolice: boolean }>;
   helicopters: Array<{ x: number; z: number }>;
   tanks: Array<{ x: number; z: number }>;
+  boats?: Array<{ x: number; z: number; style: 'yacht' | 'speedboat' | 'cruiser' }>;
   cores: Array<{ x: number; z: number }>;
   hostiles: Array<{ x: number; z: number }>;
   serviceZones: Array<{ x: number; z: number; kind: 'pay_n_spray' | 'ammu_nation' }>;
@@ -54,6 +65,7 @@ export interface TelemetrySnapshot {
   ropeActive: boolean;
   hasGrappleTarget: boolean;
   ropeTension: number;
+  isSwimming: boolean;
   activeVehicle: ActiveVehicleRef | null;
   nearbyVehicle: ActiveVehicleRef | null;
   health: number;
@@ -69,8 +81,12 @@ export interface TelemetrySnapshot {
   ammo: number;
   maxAmmo: number;
   reloading: boolean;
+  reloadProgress: number;
   aimActive: boolean;
+  aimTargetKind: AimTargetKind;
+  aimBloom: number;
   hitMarker: boolean;
+  headshotMarker: boolean;
   characterId: CharacterId;
   storylineId: StorylineId;
   missionStage: number;
@@ -81,9 +97,47 @@ export interface TelemetrySnapshot {
 
 const MAX_TRACERS = 24;
 
+const CinematicGradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uVignette: { value: 0.2 },
+    uContrast: { value: 1.07 },
+    uSaturation: { value: 1.06 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uVignette;
+    uniform float uContrast;
+    uniform float uSaturation;
+    varying vec2 vUv;
+    void main() {
+      vec4 tex = texture2D(tDiffuse, vUv);
+      vec3 col = tex.rgb;
+      // Subtle contrast & cool-shadow / warm-highlight California daylight film grade
+      col = (col - 0.5) * uContrast + 0.5;
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(lum), col, uSaturation);
+      col *= mix(vec3(0.96, 0.985, 1.02), vec3(1.03, 1.005, 0.965), smoothstep(0.18, 0.85, lum));
+      // Soft natural camera lens vignette
+      vec2 p = vUv - 0.5;
+      float vig = 1.0 - dot(p, p) * (uVignette * 2.2);
+      col *= clamp(vig, 0.72, 1.0);
+      gl_FragColor = vec4(max(col, 0.0), tex.a);
+    }
+  `,
+};
+
 export class RopeHeroEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private envRT: THREE.WebGLRenderTarget;
@@ -107,6 +161,28 @@ export class RopeHeroEngine {
   private shellMeshes: THREE.Mesh[] = [];
   private shellGeo: THREE.SphereGeometry;
   private shellMat: THREE.MeshStandardMaterial;
+  // Pooled spinning brass shell casings & bullet impact spark/dust particles
+  private brassPool: Array<{
+    mesh: THREE.Mesh;
+    vel: THREE.Vector3;
+    spin: THREE.Vector3;
+    life: number;
+  }> = [];
+  private brassCursor = 0;
+  private brassGeo: THREE.CylinderGeometry;
+  private brassMat: THREE.MeshStandardMaterial;
+  private impactPool: Array<{
+    mesh: THREE.Mesh;
+    vel: THREE.Vector3;
+    life: number;
+    maxLife: number;
+  }> = [];
+  private impactCursor = 0;
+  private impactGeo: THREE.BoxGeometry;
+  private impactSparkMat: THREE.MeshBasicMaterial;
+  private impactDustMat: THREE.MeshBasicMaterial;
+  private impactFleshMat: THREE.MeshBasicMaterial;
+  private hdriLoaded = false;
   private shockwaveTimer = 0;
 
   private physics: HeroPhysicsState;
@@ -114,7 +190,7 @@ export class RopeHeroEngine {
   private settings: RopiumSettings = { ...DEFAULT_SETTINGS };
   private menuMode = true;
   private camYaw = 0;
-  private camPitch = -0.14;
+  private camPitch = -0.09;
   private manualLookTimer = 0;
   private screechCooldown = 0;
   private crashCooldown = 0;
@@ -140,13 +216,16 @@ export class RopeHeroEngine {
   private _up = new THREE.Vector3(0, 1, 0);
   private _camDesiredPos = new THREE.Vector3();
   private _camDesiredTarget = new THREE.Vector3();
+  private _camFwd = new THREE.Vector3(0, 0, -1);
+  private _muzzlePos = new THREE.Vector3();
   private _lookQuat = new THREE.Quaternion();
-  private _keyLightOffset = new THREE.Vector3(45, 85, 35);
+  private _keyLightOffset = new THREE.Vector3(96, 78, 62);
+  private _sunDir = new THREE.Vector3(96, 78, 62).normalize();
   private _tmpColor = new THREE.Color();
 
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
-  private dayPhase = 0.22; // Starts at warm Vice-City golden hour -> full day -> sunset -> neon night
+  private dayPhase = 0.22; // Late-afternoon golden California sun for long dramatic skyscraper shadows
 
   constructor(
     container: HTMLElement,
@@ -177,7 +256,7 @@ export class RopeHeroEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.28;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
@@ -191,21 +270,21 @@ export class RopeHeroEngine {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.scene = new THREE.Scene();
-    const horizonFogColor = 0x1b2d4b;
+    const horizonFogColor = 0xc2d2e0;
     this.scene.background = new THREE.Color(horizonFogColor);
-    this.scene.fog = new THREE.FogExp2(horizonFogColor, 0.00068);
+    this.scene.fog = new THREE.FogExp2(horizonFogColor, 0.00062);
 
-    // Procedural GTA Golden-Hour / Twilight Atmospheric Sky Dome with glowing sun disc
+    // Fallback atmospheric sky dome (visible before Poly Haven HDRI loads & during night cycle)
     const skyGeo = new THREE.SphereGeometry(1750, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
       uniforms: {
-        uTopColor: { value: new THREE.Color(0x0b1730) },
-        uMidColor: { value: new THREE.Color(0x1e3a66) },
-        uHorizonColor: { value: new THREE.Color(0xd97a54) },
-        uSunDir: { value: new THREE.Vector3(0.42, 0.56, 0.34).normalize() },
+        uTopColor: { value: new THREE.Color(0x2e64a8) },
+        uMidColor: { value: new THREE.Color(0x7fb0dc) },
+        uHorizonColor: { value: new THREE.Color(0xd7e4ef) },
+        uSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.34).normalize() },
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -226,8 +305,8 @@ export class RopeHeroEngine {
           vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
           col = mix(col, uTopColor, smoothstep(0.24, 0.85, h));
           float sunDot = max(dot(dir, uSunDir), 0.0);
-          col += vec3(1.0, 0.72, 0.38) * pow(sunDot, 12.0) * 0.42;
-          col += vec3(1.0, 0.96, 0.84) * smoothstep(0.9965, 0.9992, sunDot) * 1.4;
+          col += vec3(1.0, 0.88, 0.68) * pow(sunDot, 16.0) * 0.35;
+          col += vec3(1.0, 0.98, 0.92) * smoothstep(0.997, 0.9993, sunDot) * 1.4;
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -237,44 +316,91 @@ export class RopeHeroEngine {
     this.scene.add(this.skyDome);
 
     this.camera = new THREE.PerspectiveCamera(
-      68,
+      66,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.2,
       1950
     );
 
+    // Zero-frame fallback IBL, immediately upgraded with real Poly Haven CC0 Coastal Daylight HDRI
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
     this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.95;
     pmrem.dispose();
 
-    this.hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x263248, 1.15);
+    new RGBELoader().load(
+      '/assets/hdri/coastal_day_1k.hdr',
+      (hdrTex) => {
+        if (this.disposed) {
+          hdrTex.dispose();
+          return;
+        }
+        hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+        const hdriPmrem = new THREE.PMREMGenerator(this.renderer);
+        hdriPmrem.compileEquirectangularShader();
+        const nextRT = hdriPmrem.fromEquirectangular(hdrTex);
+        hdriPmrem.dispose();
+        hdrTex.dispose();
+
+        const oldRT = this.envRT;
+        this.envRT = nextRT;
+        this.scene.environment = nextRT.texture;
+        this.scene.environmentIntensity = 1.05;
+        this.scene.background = nextRT.texture;
+        this.scene.backgroundBlurriness = 0.012;
+        this.scene.backgroundIntensity = 1.0;
+        this.hdriLoaded = true;
+        this.skyDome.visible = false;
+        oldRT.dispose();
+      },
+      undefined,
+      () => {
+        // Keep procedural sky dome + RoomEnvironment fallback if offline
+      }
+    );
+
+    // Calibrated Los Santos late-afternoon golden sun & cool Pacific sky hemisphere fill
+    this.hemiLight = new THREE.HemisphereLight(0xc2dcf5, 0x52493f, 0.86);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffe3b8, 2.65);
+    this.keyLight = new THREE.DirectionalLight(0xffeacc, 2.95);
     this.keyLight.position.copy(this._keyLightOffset);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(2048, 2048);
-    this.keyLight.shadow.radius = 3;
-    const d = 75;
+    const shadowSize =
+      !this.isSoftwareGl && this.renderer.capabilities.maxTextureSize >= 4096 ? 4096 : 2048;
+    this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+    this.keyLight.shadow.radius = 2.0;
+    const d = 96;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
-    this.keyLight.shadow.camera.near = 10;
-    this.keyLight.shadow.camera.far = 250;
-    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.camera.near = 14;
+    this.keyLight.shadow.camera.far = 310;
+    this.keyLight.shadow.bias = -0.0003;
     this.keyLight.shadow.normalBias = 0.025;
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.98);
-    rimLight.position.set(-55, 45, -60);
-    this.scene.add(rimLight);
+    // Subtle cinematic GPU post-processing pipeline (bypassed on software WebGL for speed)
+    if (!this.isSoftwareGl) {
+      const w = Math.max(1, container.clientWidth);
+      const h = Math.max(1, container.clientHeight);
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.composer.setSize(w, h);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      // Strictly high-threshold bloom so only muzzle flash, headlights, explosions & sun glitter glow
+      this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.35, 1.25));
+      this.composer.addPass(new ShaderPass(CinematicGradeShader));
+      this.composer.addPass(new OutputPass());
+    }
 
     this.explosions = new ExplosionManager(this.scene);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    setGlbMaxAnisotropy(maxAniso);
     this.city = buildCityWorld(maxAniso, this.isSoftwareGl, onAssetProgress);
     this.scene.add(this.city.root);
 
@@ -311,12 +437,12 @@ export class RopeHeroEngine {
     this.anchorMarker.visible = false;
     this.scene.add(this.anchorMarker);
 
-    const reticleGeo = new THREE.RingGeometry(0.75, 1.1, 24);
+    const reticleGeo = new THREE.RingGeometry(0.55, 0.78, 28);
     const reticleMat = new THREE.MeshBasicMaterial({
-      color: 0x22d3ee,
+      color: 0xf8fafc,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.72,
       depthTest: false,
     });
     this.targetReticle = new THREE.Mesh(reticleGeo, reticleMat);
@@ -336,11 +462,12 @@ export class RopeHeroEngine {
     this.shockwaveRing.visible = false;
     this.scene.add(this.shockwaveRing);
 
-    const beamGeo = new THREE.CylinderGeometry(0.55, 0.95, 140, 14, 1, true);
+    // Subtle realistic low-key waypoint & mission beacons (no garish opaque arcade laser pillars)
+    const beamGeo = new THREE.CylinderGeometry(0.18, 0.35, 42, 12, 1, true);
     const beamMat = new THREE.MeshBasicMaterial({
-      color: 0x22d3ee,
+      color: 0x93c5fd,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.14,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -348,11 +475,11 @@ export class RopeHeroEngine {
     this.waypointBeam.visible = false;
     this.scene.add(this.waypointBeam);
 
-    const mBeamGeo = new THREE.CylinderGeometry(0.9, 1.6, 120, 16, 1, true);
+    const mBeamGeo = new THREE.CylinderGeometry(0.28, 0.55, 36, 12, 1, true);
     const mBeamMat = new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
+      color: 0xd9a441,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.12,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -382,6 +509,42 @@ export class RopeHeroEngine {
       emissiveIntensity: 2.4,
     });
 
+    // Pooled 3D ejecting spinning brass shell casings (24 instances)
+    this.brassGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.048, 6);
+    this.brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd9a84e,
+      metalness: 0.92,
+      roughness: 0.24,
+    });
+    for (let i = 0; i < 24; i++) {
+      const m = new THREE.Mesh(this.brassGeo, this.brassMat);
+      m.visible = false;
+      this.scene.add(m);
+      this.brassPool.push({
+        mesh: m,
+        vel: new THREE.Vector3(),
+        spin: new THREE.Vector3(),
+        life: 0,
+      });
+    }
+
+    // Pooled 3D bullet impact spark & concrete dust bursts (36 instances)
+    this.impactGeo = new THREE.BoxGeometry(0.06, 0.06, 0.14);
+    this.impactSparkMat = new THREE.MeshBasicMaterial({ color: 0xffd066 });
+    this.impactDustMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1 });
+    this.impactFleshMat = new THREE.MeshBasicMaterial({ color: 0xdc2626 });
+    for (let i = 0; i < 36; i++) {
+      const m = new THREE.Mesh(this.impactGeo, this.impactSparkMat);
+      m.visible = false;
+      this.scene.add(m);
+      this.impactPool.push({
+        mesh: m,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.25,
+      });
+    }
+
     const initialChar = getCharacterProfile('vex');
     this.physics = {
       position: new THREE.Vector3(0, 0.28, 0),
@@ -389,6 +552,7 @@ export class RopeHeroEngine {
       yaw: Math.PI,
       grounded: true,
       groundY: 0.28,
+      isSwimming: false,
       ropeActive: false,
       ropeAnchor: new THREE.Vector3(),
       ropeRestLength: 20,
@@ -402,6 +566,9 @@ export class RopeHeroEngine {
       slamPendingImpact: false,
       shockwaveJustTriggered: null,
       explosions: [],
+      waterSplashQueue: [],
+      wakeFoamQueue: [],
+      wreckSmokeQueue: [],
       justLatched: false,
       justJumped: false,
       justSwingReleased: false,
@@ -409,6 +576,7 @@ export class RopeHeroEngine {
       justFiredCannon: false,
       justFiredGun: null,
       justHitTarget: false,
+      justHeadshot: false,
       justReloaded: false,
       justHonked: false,
       justCompletedMission: false,
@@ -442,8 +610,19 @@ export class RopeHeroEngine {
       },
       fireCooldown: 0,
       reloadTimer: 0,
+      reloadDuration: 0.95,
       aimActive: false,
+      aimPoint: new THREE.Vector3(0, 1.5, -40),
+      aimTargetKind: 'none',
+      aimTargetDist: 40,
+      weaponBloom: 0.012,
+      recoilKickPitch: 0,
+      recoilKickYaw: 0,
+      aimAssistYaw: 0,
+      aimAssistPitch: 0,
       hitMarkerTimer: 0,
+      headshotMarkerTimer: 0,
+      bulletImpacts: [],
       tracers: [],
       storylineId: 'shadow_protocol',
       missionStage: 0,
@@ -548,7 +727,7 @@ export class RopeHeroEngine {
     const cx = THREE.MathUtils.clamp(x, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
     const cz = THREE.MathUtils.clamp(z, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
     this.physics.waypoint = { x: cx, z: cz };
-    this.waypointBeam.position.set(cx, 70, cz);
+    this.waypointBeam.position.set(cx, 21, cz);
     this.waypointBeam.visible = true;
   }
 
@@ -558,33 +737,52 @@ export class RopeHeroEngine {
   }
 
   public teleportTo(x: number, z: number) {
-    const cx = THREE.MathUtils.clamp(x, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
-    const cz = THREE.MathUtils.clamp(z, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
-    const safeY = findSafeTeleportY(cx, cz, this.city.colliders);
-
-    if (this.physics.activeVehicle) {
-      const av = this.physics.activeVehicle;
-      if (av.type === 'car') {
-        const car = this.city.cars[av.index];
-        car.position.set(cx, 0.04, cz);
-        car.velocity.set(0, 0, 0);
-        car.forwardSpeed = 0;
-        car.group.position.copy(car.position);
-      } else if (av.type === 'helicopter') {
-        const heli = this.city.helicopters[av.index];
-        heli.position.set(cx, Math.max(safeY + 12, 16), cz);
-        heli.velocity.set(0, 0, 0);
-        heli.group.position.copy(heli.position);
-      } else if (av.type === 'tank') {
-        const tank = this.city.tanks[av.index];
-        tank.position.set(cx, 0.24, cz);
-        tank.velocity.set(0, 0, 0);
-        tank.forwardSpeed = 0;
-        tank.group.position.copy(tank.position);
+    let cx = THREE.MathUtils.clamp(x, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
+    let cz = THREE.MathUtils.clamp(z, -MAP_HALF_EXTENT + 5, MAP_HALF_EXTENT - 5);
+    const av = this.physics.activeVehicle;
+    if (av?.type === 'boat') {
+      const boat = this.city.boats[av.index];
+      if (!isWaterAt(cx, cz)) {
+        cx = boat.position.x;
+        cz = boat.position.z;
       }
+      boat.position.set(cx, WATER_LEVEL_OCEAN, cz);
+      boat.velocity.set(0, 0, 0);
+      boat.forwardSpeed = 0;
+      boat.group.position.copy(boat.position);
+      this.physics.position.set(cx, WATER_LEVEL_OCEAN + 1.2, cz);
+    } else {
+      if (av?.type !== 'helicopter' && isWaterAt(cx, cz)) {
+        const dry = findNearestDryPoint(cx, cz);
+        cx = dry.x;
+        cz = dry.z;
+      }
+      const safeY = findSafeTeleportY(cx, cz, this.city.colliders);
+
+      if (av) {
+        if (av.type === 'car') {
+          const car = this.city.cars[av.index];
+          car.position.set(cx, safeY - 0.24, cz);
+          car.velocity.set(0, 0, 0);
+          car.forwardSpeed = 0;
+          car.group.position.copy(car.position);
+        } else if (av.type === 'helicopter') {
+          const heli = this.city.helicopters[av.index];
+          heli.position.set(cx, Math.max(safeY + 12, 16), cz);
+          heli.velocity.set(0, 0, 0);
+          heli.group.position.copy(heli.position);
+        } else if (av.type === 'tank') {
+          const tank = this.city.tanks[av.index];
+          tank.position.set(cx, safeY - 0.04, cz);
+          tank.velocity.set(0, 0, 0);
+          tank.forwardSpeed = 0;
+          tank.group.position.copy(tank.position);
+        }
+      }
+
+      this.physics.position.set(cx, safeY, cz);
     }
 
-    this.physics.position.set(cx, safeY, cz);
     this.physics.velocity.set(0, 0, 0);
     this.physics.ropeActive = false;
     this.physics.ropeTension = 0;
@@ -630,9 +828,12 @@ export class RopeHeroEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
-    );
+    const pr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(pr);
+    if (this.composer) {
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+    }
   };
 
   private afterDraw(cb: () => void) {
@@ -701,6 +902,86 @@ export class RopeHeroEngine {
     }
   }
 
+  private spawnBrassCasing(origin: THREE.Vector3, rightDir: THREE.Vector3, weapon: WeaponId) {
+    if (weapon === 'railgun' || weapon === 'rope') return;
+    const item = this.brassPool[this.brassCursor];
+    this.brassCursor = (this.brassCursor + 1) % this.brassPool.length;
+    item.mesh.position.copy(origin);
+    item.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    item.mesh.scale.setScalar(weapon === 'shotgun' ? 1.55 : 1.0);
+    item.mesh.visible = true;
+    item.vel
+      .copy(rightDir)
+      .multiplyScalar(2.4 + Math.random() * 1.4)
+      .add(new THREE.Vector3((Math.random() - 0.5) * 0.6, 1.9 + Math.random() * 1.1, (Math.random() - 0.5) * 0.6));
+    item.spin.set(16 + Math.random() * 14, 12 + Math.random() * 14, 14 + Math.random() * 12);
+    item.life = 1.65;
+  }
+
+  private spawnBulletImpact(pos: THREE.Vector3, kind: 'flesh' | 'metal' | 'concrete') {
+    const count = kind === 'metal' ? 5 : 4;
+    const mat =
+      kind === 'metal'
+        ? this.impactSparkMat
+        : kind === 'flesh'
+          ? this.impactFleshMat
+          : this.impactDustMat;
+    for (let i = 0; i < count; i++) {
+      const p = this.impactPool[this.impactCursor];
+      this.impactCursor = (this.impactCursor + 1) % this.impactPool.length;
+      p.mesh.material = mat;
+      p.mesh.position.copy(pos);
+      p.mesh.visible = true;
+      const spd = kind === 'metal' ? 7.5 : 4.2;
+      p.vel.set(
+        (Math.random() - 0.5) * spd * 2,
+        1.2 + Math.random() * spd,
+        (Math.random() - 0.5) * spd * 2
+      );
+      p.mesh.scale.setScalar(kind === 'metal' ? 0.85 : 1.15);
+      p.maxLife = kind === 'metal' ? 0.22 : 0.3;
+      p.life = p.maxLife;
+    }
+  }
+
+  private updateBallisticVfx(dt: number) {
+    for (let i = 0; i < this.brassPool.length; i++) {
+      const b = this.brassPool[i];
+      if (b.life <= 0) continue;
+      b.life -= dt;
+      if (b.life <= 0) {
+        b.mesh.visible = false;
+        continue;
+      }
+      b.vel.y -= 16.5 * dt;
+      b.mesh.position.addScaledVector(b.vel, dt);
+      b.mesh.rotation.x += b.spin.x * dt;
+      b.mesh.rotation.y += b.spin.y * dt;
+      b.mesh.rotation.z += b.spin.z * dt;
+      if (b.mesh.position.y < 0.07) {
+        b.mesh.position.y = 0.07;
+        b.vel.y = Math.abs(b.vel.y) * 0.36;
+        b.vel.x *= 0.65;
+        b.vel.z *= 0.65;
+        b.spin.multiplyScalar(0.55);
+      }
+    }
+
+    for (let i = 0; i < this.impactPool.length; i++) {
+      const p = this.impactPool[i];
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vel.y -= 14.0 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      const s = Math.max(0.05, p.life / p.maxLife);
+      p.mesh.scale.setScalar(s);
+    }
+  }
+
   private tick = () => {
     if (this.disposed) return;
     const rawDt = this.clock.getDelta();
@@ -746,11 +1027,23 @@ export class RopeHeroEngine {
       this.camYaw -= this.input.lookDeltaX * 0.0052 * lookScale;
       this.camPitch = THREE.MathUtils.clamp(
         this.camPitch - this.input.lookDeltaY * 0.0042 * lookScale,
-        -1.05,
+        -0.95,
         0.58
       );
       this.input.lookDeltaX = 0;
       this.input.lookDeltaY = 0;
+
+      // Sync hero facing to live camera before reading muzzle world position so frame-1 tracers match crosshair
+      if (
+        !this.physics.activeVehicle &&
+        WEAPONS[this.physics.activeWeapon].isGun &&
+        (this.input.fireHeld || this.physics.aimActive)
+      ) {
+        this.heroRig.root.rotation.y = this.camYaw + Math.PI;
+        this.heroRig.root.updateMatrixWorld(true);
+      }
+      this.camera.getWorldDirection(this._camFwd);
+      getHeroMuzzleWorldPosition(this.heroRig, this._muzzlePos);
 
       stepSimulation(
         this.physics,
@@ -762,50 +1055,84 @@ export class RopeHeroEngine {
         this.city.cars,
         this.city.helicopters,
         this.city.tanks,
+        this.city.boats,
         this.city.cores,
         this.city.npcs,
         this.city.pickups,
         this.city.barrels,
         this.city.serviceZones,
         this.settings.drivingMode,
-        dt
+        dt,
+        this.camera.position,
+        this._camFwd,
+        this._muzzlePos
       );
 
-      // Dynamic GTA Day / Golden Sunset / Neon Night atmospheric cycle (~4 min full day)
-      this.dayPhase = (this.dayPhase + dt / 240) % 1.0;
+      // Apply per-shot tactical camera recoil climb + soft GTA ADS target assist
+      if (this.physics.recoilKickPitch !== 0 || this.physics.recoilKickYaw !== 0) {
+        this.camPitch = THREE.MathUtils.clamp(
+          this.camPitch + this.physics.recoilKickPitch,
+          -0.95,
+          0.58
+        );
+        this.camYaw += this.physics.recoilKickYaw;
+      }
+      if (!userLooked && (this.physics.aimAssistYaw !== 0 || this.physics.aimAssistPitch !== 0)) {
+        this.camYaw += this.physics.aimAssistYaw;
+        this.camPitch = THREE.MathUtils.clamp(
+          this.camPitch + this.physics.aimAssistPitch,
+          -0.95,
+          0.58
+        );
+      }
+
+      // Dynamic California Coastal Daylight -> Golden Hour -> Clear Twilight cycle (~6 min)
+      this.dayPhase = (this.dayPhase + dt / 360) % 1.0;
       const sunAngle = this.dayPhase * Math.PI * 2;
       const sunElev = Math.sin(sunAngle); // -1..+1
-      const dayBlend = THREE.MathUtils.clamp((sunElev + 0.15) / 0.85, 0, 1);
-      const sunsetGlow = Math.max(0, 1 - Math.abs(sunElev - 0.12) * 3.4);
+      const dayBlend = THREE.MathUtils.clamp((sunElev + 0.25) / 0.8, 0, 1);
+      const sunsetGlow = Math.max(0, 1 - Math.abs(sunElev - 0.1) * 3.6);
 
       const skyMat = this.skyDome.material as THREE.ShaderMaterial;
-      skyMat.uniforms.uSunDir.value
-        .set(Math.cos(sunAngle) * 0.72, Math.max(0.06, sunElev * 0.8 + 0.12), 0.34)
+      this._sunDir
+        .set(Math.cos(sunAngle) * 0.78, Math.max(0.12, sunElev * 0.7 + 0.22), 0.38)
         .normalize();
-      skyMat.uniforms.uTopColor.value
-        .setRGB(
-          0.03 + dayBlend * 0.08,
-          0.05 + dayBlend * 0.24,
-          0.12 + dayBlend * 0.44
-        );
-      skyMat.uniforms.uMidColor.value
-        .setRGB(
-          0.07 + dayBlend * 0.16 + sunsetGlow * 0.22,
-          0.12 + dayBlend * 0.32 + sunsetGlow * 0.06,
-          0.24 + dayBlend * 0.42
-        );
-      skyMat.uniforms.uHorizonColor.value
-        .setRGB(
-          0.12 + dayBlend * 0.38 + sunsetGlow * 0.46,
-          0.14 + dayBlend * 0.38 + sunsetGlow * 0.2,
-          0.26 + dayBlend * 0.36
-        );
-      if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.copy(skyMat.uniforms.uMidColor.value);
+      skyMat.uniforms.uSunDir.value.copy(this._sunDir);
+      skyMat.uniforms.uTopColor.value.setRGB(
+        0.04 + dayBlend * 0.16,
+        0.08 + dayBlend * 0.33,
+        0.18 + dayBlend * 0.52
+      );
+      skyMat.uniforms.uMidColor.value.setRGB(
+        0.08 + dayBlend * 0.42 + sunsetGlow * 0.2,
+        0.13 + dayBlend * 0.56 + sunsetGlow * 0.08,
+        0.24 + dayBlend * 0.62
+      );
+      skyMat.uniforms.uHorizonColor.value.setRGB(
+        0.14 + dayBlend * 0.68 + sunsetGlow * 0.28,
+        0.16 + dayBlend * 0.71 + sunsetGlow * 0.12,
+        0.26 + dayBlend * 0.68
+      );
+
+      if (this.hdriLoaded) {
+        // Keep real Poly Haven daylight HDRI sky during day/sunset, fade smoothly into twilight dome at night
+        const useHdriSky = dayBlend > 0.22;
+        this.skyDome.visible = !useHdriSky;
+        this.scene.background = useHdriSky ? this.envRT.texture : null;
+        this.scene.backgroundIntensity = 0.44 + dayBlend * 0.58;
+        this.scene.environmentIntensity = 0.42 + dayBlend * 0.58;
       }
-      this.keyLight.intensity = 0.85 + dayBlend * 2.1;
-      this.keyLight.color.setRGB(1.0, 0.76 + dayBlend * 0.2, 0.56 + dayBlend * 0.32);
-      this.hemiLight.intensity = 0.55 + dayBlend * 0.75;
+
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setRGB(
+          0.1 + dayBlend * 0.62 + sunsetGlow * 0.18,
+          0.14 + dayBlend * 0.68 + sunsetGlow * 0.08,
+          0.24 + dayBlend * 0.66
+        );
+      }
+      this.keyLight.intensity = 0.8 + dayBlend * 2.2;
+      this.keyLight.color.setRGB(1.0, 0.82 + dayBlend * 0.13, 0.62 + dayBlend * 0.24);
+      this.hemiLight.intensity = 0.38 + dayBlend * 0.52;
 
       // Snap camera behind vehicle immediately upon entering, or reset behind Starting Point on respawn
       if (this.physics.justEnteredVehicle) {
@@ -817,17 +1144,25 @@ export class RopeHeroEngine {
         this.manualLookTimer = 0;
       }
 
-      // GTA Auto-Follow Driving Camera for Cars, Bikes, and Tanks
+      // GTA Auto-Follow Driving Camera for Cars, Bikes, Tanks & Boats
       const avRef = this.physics.activeVehicle;
-      if (avRef && (avRef.type === 'car' || avRef.type === 'tank') && this.manualLookTimer <= 0) {
+      if (
+        avRef &&
+        (avRef.type === 'car' || avRef.type === 'tank' || avRef.type === 'boat') &&
+        this.manualLookTimer <= 0
+      ) {
         const vehYaw =
           avRef.type === 'car'
             ? this.city.cars[avRef.index].yaw
-            : this.city.tanks[avRef.index].yaw;
+            : avRef.type === 'tank'
+              ? this.city.tanks[avRef.index].yaw
+              : this.city.boats[avRef.index].yaw;
         const vehFwdSpd =
           avRef.type === 'car'
             ? this.city.cars[avRef.index].forwardSpeed
-            : this.city.tanks[avRef.index].forwardSpeed;
+            : avRef.type === 'tank'
+              ? this.city.tanks[avRef.index].forwardSpeed
+              : this.city.boats[avRef.index].forwardSpeed;
         const targetYaw = vehYaw + Math.PI;
         let diff = targetYaw - this.camYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -835,7 +1170,7 @@ export class RopeHeroEngine {
         const alignSpeed =
           vehFwdSpd > 1.0
             ? Math.min(7.5, 3.6 + vehFwdSpd * 0.14)
-            : avRef.type === 'car'
+            : avRef.type === 'car' || avRef.type === 'boat'
               ? 3.0
               : 1.8;
         this.camYaw += diff * (1 - Math.exp(-alignSpeed * dt));
@@ -848,7 +1183,19 @@ export class RopeHeroEngine {
       if (this.physics.justSwingReleased) this.audio.playJump(true);
       if (this.physics.justPickedCore) this.audio.playCorePickup();
       if (this.physics.justFiredCannon) this.audio.playExplosion(0.82);
-      if (this.physics.justFiredGun) this.audio.playGunshot(this.physics.justFiredGun);
+      if (this.physics.justFiredGun) {
+        this.audio.playGunshot(this.physics.justFiredGun);
+        const fireSample = triggerHeroFireAnimation(this.heroRig, this.physics.justFiredGun);
+        this.spawnBrassCasing(
+          fireSample.ejectWorld,
+          fireSample.rightWorld,
+          this.physics.justFiredGun
+        );
+      }
+      for (let bi = 0; bi < this.physics.bulletImpacts.length; bi++) {
+        const imp = this.physics.bulletImpacts[bi];
+        this.spawnBulletImpact(imp.pos, imp.kind);
+      }
       if (this.physics.justHitTarget) this.audio.playHitMarker();
       if (this.physics.justReloaded) this.audio.playReload();
       if (this.physics.justHonked) this.audio.playHorn();
@@ -880,7 +1227,23 @@ export class RopeHeroEngine {
       for (let ei = 0; ei < this.physics.explosions.length; ei++) {
         const exp = this.physics.explosions[ei];
         this.explosions.spawn(exp.pos, exp.scale, exp.kind, this.camera.position);
-        this.audio.playExplosion(exp.scale);
+        if (exp.kind !== 'splash') {
+          this.audio.playExplosion(exp.scale);
+        }
+      }
+
+      // Water splashes, boat wake foam, and persistent charred wreck smoke plumes
+      for (let si = 0; si < this.physics.waterSplashQueue.length; si++) {
+        const sp = this.physics.waterSplashQueue[si];
+        this.explosions.spawnWaterSplash(sp.pos, sp.scale);
+      }
+      for (let wi = 0; wi < this.physics.wakeFoamQueue.length; wi++) {
+        const wk = this.physics.wakeFoamQueue[wi];
+        this.explosions.spawnWakeFoam(wk.pos, wk.scale);
+      }
+      for (let sm = 0; sm < this.physics.wreckSmokeQueue.length; sm++) {
+        const ws = this.physics.wreckSmokeQueue[sm];
+        this.explosions.spawnWreckSmoke(ws.pos, ws.burning);
       }
 
       if (this.physics.shockwaveJustTriggered) {
@@ -945,7 +1308,11 @@ export class RopeHeroEngine {
         syncHeroWeaponVisual(this.heroRig, this.physics.activeWeapon);
         const aimingGun =
           WEAPONS[this.physics.activeWeapon].isGun &&
-          (this.physics.aimActive || this.input.fireHeld);
+          (this.physics.aimActive || this.input.fireHeld || this.physics.fireCooldown > 0.02);
+        const reloading = this.physics.reloadTimer > 0;
+        const reloadProgress = reloading
+          ? 1 - this.physics.reloadTimer / Math.max(0.01, this.physics.reloadDuration)
+          : 0;
         animateHeroRig(
           this.heroRig,
           elapsed,
@@ -955,7 +1322,12 @@ export class RopeHeroEngine {
           this.physics.ropeActive,
           this.physics.ropeActive ? this.physics.ropeAnchor : null,
           aimingGun,
-          dt
+          dt,
+          this.camPitch,
+          reloading,
+          reloadProgress,
+          this.physics.aimTargetDist,
+          this.physics.aimActive
         );
 
         const heightAboveGround = Math.max(0, this.physics.position.y - this.physics.groundY);
@@ -975,8 +1347,9 @@ export class RopeHeroEngine {
         this.city.mixers[mi].update(dt);
       }
 
-      // Sync bullet tracers
+      // Sync bullet tracers & ballistic shell/impact VFX
       this.syncTracers();
+      this.updateBallisticVfx(dt);
 
       // Sync tank shell visuals
       while (this.shellMeshes.length < this.physics.shells.length) {
@@ -993,19 +1366,19 @@ export class RopeHeroEngine {
         }
       }
 
-      // Sync Storyline Mission Beacon
+      // Sync Storyline Mission Beacon (subtle grounded amber marker)
       const story = getStorylineSpec(this.physics.storylineId);
       const stage = story.stages[Math.min(this.physics.missionStage, story.stages.length - 1)];
       if (stage) {
-        this.missionBeam.position.set(stage.target.x, 60, stage.target.z);
+        this.missionBeam.position.set(stage.target.x, 18, stage.target.z);
         this.missionBeam.visible = true;
         (this.missionBeam.material as THREE.MeshBasicMaterial).opacity =
-          0.22 + Math.sin(elapsed * 4.2) * 0.1;
+          0.08 + Math.sin(elapsed * 3.0) * 0.035;
       }
 
       // Sync waypoint beam visibility
       if (this.physics.waypoint) {
-        this.waypointBeam.position.set(this.physics.waypoint.x, 70, this.physics.waypoint.z);
+        this.waypointBeam.position.set(this.physics.waypoint.x, 21, this.physics.waypoint.z);
         this.waypointBeam.visible = true;
       } else {
         this.waypointBeam.visible = false;
@@ -1059,27 +1432,38 @@ export class RopeHeroEngine {
       const cy = Math.cos(this.camYaw);
       const adsOn = !inVehicle && this.physics.aimActive;
 
+      const isYacht =
+        this.physics.activeVehicle?.type === 'boat' &&
+        this.city.boats[this.physics.activeVehicle.index]?.style === 'yacht';
       const camDist = adsOn
-        ? 4.2
-        : this.physics.activeVehicle?.type === 'helicopter'
-          ? 16.5
-          : this.physics.activeVehicle?.type === 'tank'
-            ? 14.5
-            : this.physics.activeVehicle?.type === 'car'
-              ? 12.0
-              : this.physics.ropeActive
-                ? 11.5
-                : 9.2;
+        ? 3.35
+        : this.physics.activeVehicle?.type === 'boat'
+          ? isYacht
+            ? 18.5
+            : 12.2
+          : this.physics.activeVehicle?.type === 'helicopter'
+            ? 16.5
+            : this.physics.activeVehicle?.type === 'tank'
+              ? 14.5
+              : this.physics.activeVehicle?.type === 'car'
+                ? 11.8
+                : this.physics.ropeActive
+                  ? 11.5
+                  : 8.6;
 
       const targetHeight = adsOn
-        ? 1.62
-        : this.physics.activeVehicle?.type === 'helicopter'
-          ? 2.2
-          : this.physics.activeVehicle?.type === 'tank'
-            ? 2.4
-            : 1.85;
+        ? 1.56
+        : this.physics.activeVehicle?.type === 'boat'
+          ? isYacht
+            ? 3.2
+            : 1.9
+          : this.physics.activeVehicle?.type === 'helicopter'
+            ? 2.2
+            : this.physics.activeVehicle?.type === 'tank'
+              ? 2.4
+              : 1.78;
 
-      const shoulderShift = adsOn ? 0.92 : 0;
+      const shoulderShift = adsOn ? 0.72 : 0;
       const rightX = Math.cos(this.camYaw) * shoulderShift;
       const rightZ = -Math.sin(this.camYaw) * shoulderShift;
 
@@ -1090,7 +1474,7 @@ export class RopeHeroEngine {
       );
       this._camDesiredPos.set(
         this._camDesiredTarget.x + sy * cp * camDist,
-        Math.max(1.3, this._camDesiredTarget.y - sp * camDist + (adsOn ? 0.45 : 1.5)),
+        Math.max(0.85, this._camDesiredTarget.y - sp * camDist + (adsOn ? 0.0 : 1.15)),
         this._camDesiredTarget.z + cy * cp * camDist
       );
 
@@ -1134,6 +1518,7 @@ export class RopeHeroEngine {
           ropeActive: this.physics.ropeActive,
           hasGrappleTarget: this.physics.candidateHit !== null,
           ropeTension: this.physics.ropeTension,
+          isSwimming: this.physics.isSwimming,
           activeVehicle: this.physics.activeVehicle,
           nearbyVehicle: this.physics.nearbyVehicle,
           health: Math.ceil(this.physics.health),
@@ -1149,8 +1534,15 @@ export class RopeHeroEngine {
           ammo: this.physics.ammo[this.physics.activeWeapon],
           maxAmmo: weaponSpec.magSize,
           reloading: this.physics.reloadTimer > 0,
+          reloadProgress:
+            this.physics.reloadTimer > 0
+              ? 1 - this.physics.reloadTimer / Math.max(0.01, this.physics.reloadDuration)
+              : 0,
           aimActive: this.physics.aimActive,
+          aimTargetKind: this.physics.aimTargetKind,
+          aimBloom: this.physics.weaponBloom,
           hitMarker: this.physics.hitMarkerTimer > 0,
+          headshotMarker: this.physics.headshotMarkerTimer > 0,
           characterId: this.physics.characterId,
           storylineId: this.physics.storylineId,
           missionStage: this.physics.missionStage,
@@ -1180,6 +1572,11 @@ export class RopeHeroEngine {
               x: t.position.x,
               z: t.position.z,
             })),
+            boats: this.city.boats.map((b) => ({
+              x: b.position.x,
+              z: b.position.z,
+              style: b.style,
+            })),
             cores: this.city.cores
               .filter((c) => !c.collected)
               .map((c) => ({ x: c.position.x, z: c.position.z })),
@@ -1196,7 +1593,27 @@ export class RopeHeroEngine {
       }
     }
 
-    this.renderer.render(this.scene, this.camera);
+    // Animate Fresnel ocean, coastal shallows, river, and Mirror Lake in sync with live sun & fog
+    const skyU = (this.skyDome.material as THREE.ShaderMaterial).uniforms;
+    const fogObj = this.scene.fog instanceof THREE.FogExp2 ? this.scene.fog : null;
+    for (let wi = 0; wi < this.city.waterMaterials.length; wi++) {
+      const wu = this.city.waterMaterials[wi].uniforms;
+      wu.uTime.value = elapsed;
+      wu.uSunDir.value.copy(this._sunDir);
+      wu.uSunColor.value.copy(this.keyLight.color);
+      wu.uSkyColor.value.copy(skyU.uMidColor.value);
+      wu.uHorizonColor.value.copy(skyU.uHorizonColor.value);
+      if (fogObj) {
+        wu.uFogColor.value.copy(fogObj.color);
+        wu.uFogDensity.value = fogObj.density;
+      }
+    }
+
+    if (this.composer && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -1239,7 +1656,17 @@ export class RopeHeroEngine {
     (this.tracerLines.material as THREE.Material).dispose();
     this.shellGeo.dispose();
     this.shellMat.dispose();
+    this.brassGeo.dispose();
+    this.brassMat.dispose();
+    this.impactGeo.dispose();
+    this.impactSparkMat.dispose();
+    this.impactDustMat.dispose();
+    this.impactFleshMat.dispose();
 
+    if (this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

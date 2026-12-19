@@ -8,10 +8,12 @@ use crate::assets_loader::{
     TrackedGlbAssets, GLB_CAR_AMBULANCE, GLB_CAR_BIKE, GLB_CAR_BUS, GLB_CAR_FIRETRUCK,
     GLB_CAR_HELICOPTER, GLB_CAR_MUSCLE, GLB_CAR_POLICE, GLB_CAR_SEDAN, GLB_CAR_SUPERCAR,
     GLB_CAR_TANK, GLB_CAR_TAXI, GLB_CHAR_GUARD, GLB_CHAR_NPC, GLB_CHAR_NPC_FEMALE,
-    GLB_DOWNTOWN_BUILDINGS, GLB_LANDMARK_BANK, GLB_LANDMARK_CINEMA, GLB_LANDMARK_FIRE_STATION,
-    GLB_LANDMARK_GAS_STATION, GLB_LANDMARK_HOSPITAL, GLB_LANDMARK_HOTEL, GLB_LANDMARK_MALL,
-    GLB_LANDMARK_POLICE, GLB_LANDMARK_STADIUM, GLB_MAP_FOUNTAIN, GLB_MAP_PALM_TREE,
-    GLB_MAP_PARK_TREES, GLB_OUTER_BUILDINGS, GLB_PROP_BARREL, GLB_PROP_BENCH, GLB_PROP_BUS_STOP,
+    GLB_DOWNTOWN_BUILDINGS, GLB_LANDMARK_AIRLINER, GLB_LANDMARK_ATC_TOWER, GLB_LANDMARK_BANK,
+    GLB_LANDMARK_BARN, GLB_LANDMARK_CARGO_SHIP, GLB_LANDMARK_CINEMA, GLB_LANDMARK_FIRE_STATION,
+    GLB_LANDMARK_GAS_STATION, GLB_LANDMARK_HOSPITAL, GLB_LANDMARK_HOTEL, GLB_LANDMARK_LIFEGUARD,
+    GLB_LANDMARK_MALL, GLB_LANDMARK_POLICE, GLB_LANDMARK_STADIUM, GLB_LANDMARK_YACHT,
+    GLB_MAP_FOUNTAIN, GLB_MAP_PALM_TREE, GLB_MAP_PARK_TREES, GLB_MAP_PINE_TREE,
+    GLB_OUTER_BUILDINGS, GLB_PROP_BARREL, GLB_PROP_BENCH, GLB_PROP_BUS_STOP, GLB_PROP_CONTAINER,
     GLB_PROP_HYDRANT, GLB_PROP_STREET_LAMP, GLB_PROP_TRAFFIC_LIGHT, GLB_SUBURBAN_BUILDINGS,
 };
 use crate::audio::{SfxEvent, SfxQueue};
@@ -222,25 +224,25 @@ fn build_metropolis_world(
     let unit_cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let helipad_cyl = meshes.add(Cylinder::new(12.0, 0.12));
 
-    // Warm golden-hour sunlight + cool opposite sky-fill light (shadowless for crisp mobile PowerVR/Mali FPS)
+    // Crisp California coastal daylight sun + soft sky fill (shadowless for Android Mali/PowerVR safety)
     commands.spawn((
         SunLight,
         DirectionalLight {
-            color: Color::srgb(1.0, 0.90, 0.74),
-            illuminance: 29_000.0,
+            color: Color::srgb(1.0, 0.96, 0.90),
+            illuminance: 34_000.0,
             shadow_maps_enabled: false,
             ..default()
         },
-        Transform::from_xyz(125.0, 165.0, 90.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(140.0, 195.0, 96.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
         DirectionalLight {
-            color: Color::srgb(0.45, 0.74, 1.0),
-            illuminance: 7_200.0,
+            color: Color::srgb(0.72, 0.84, 0.98),
+            illuminance: 6_500.0,
             shadow_maps_enabled: false,
             ..default()
         },
-        Transform::from_xyz(-110.0, 95.0, -105.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(-120.0, 110.0, -105.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     // Full 1,440m x 1,440m San Verano & Bay County solid terrain floor (top at y = 0.0)
@@ -1248,19 +1250,51 @@ fn build_san_verano_macro_landscape(
             Collider::cuboid(1.0, 1.0, 1.0),
         ));
     }
-    // 36m Airport ATC Control Tower at (-145, 412)
+    // Realistic CC0 Airport ATC Control Tower at (-145, 412)
     commands.spawn((
-        Mesh3d(unit_cube.clone()),
-        MeshMaterial3d(concrete_mat.clone()),
-        Transform::from_xyz(-145.0, 15.0, 412.0).with_scale(Vec3::new(9.5, 30.0, 9.5)),
+        tracked_glb_scene_root(asset_server, tracked, GLB_LANDMARK_ATC_TOWER),
+        Transform::from_xyz(-145.0, 0.9552 * 22.0, 412.0).with_scale(Vec3::splat(22.0)),
+    ));
+    commands.spawn((
+        Transform::from_xyz(-145.0, 18.0, 412.0),
         RigidBody::Static,
-        Collider::cuboid(1.0, 1.0, 1.0),
+        Collider::cuboid(10.0, 36.0, 10.0),
     ));
+    // Parked realistic Commercial Airliners on apron
+    for &(ax, az, ayaw) in &[(-155.0_f32, 488.0_f32, 1.57_f32), (-15.0_f32, 444.0_f32, 0.4_f32)] {
+        commands.spawn((
+            tracked_glb_scene_root(asset_server, tracked, GLB_LANDMARK_AIRLINER),
+            Transform::from_xyz(ax, 0.3342 * 16.0, az)
+                .with_rotation(Quat::from_rotation_y(ayaw))
+                .with_scale(Vec3::splat(16.0)),
+        ));
+    }
+    // Realistic beach lifeguard towers along West Pacific shoreline
+    for &lz in &[-140.0_f32, 60.0_f32, 240.0_f32] {
+        commands.spawn((
+            tracked_glb_scene_root(asset_server, tracked, GLB_LANDMARK_LIFEGUARD),
+            Transform::from_xyz(-435.0, 0.9523 * 4.5, lz)
+                .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::splat(4.5)),
+        ));
+    }
+    // Realistic Countryside Ranch Barn & Alpine Scots Pine Trees in Sierra Kronos Foothills
     commands.spawn((
-        Mesh3d(unit_cube.clone()),
-        MeshMaterial3d(glass_cyan_mat),
-        Transform::from_xyz(-145.0, 32.5, 412.0).with_scale(Vec3::new(14.5, 5.2, 14.5)),
+        tracked_glb_scene_root(asset_server, tracked, GLB_LANDMARK_BARN),
+        Transform::from_xyz(175.0, 0.8581 * 9.5, -365.0).with_scale(Vec3::splat(9.5)),
     ));
+    for &(px, pz, ps) in &[
+        (-360.0_f32, -410.0_f32, 11.0_f32),
+        (-285.0_f32, -425.0_f32, 12.5_f32),
+        (115.0_f32, -420.0_f32, 11.5_f32),
+        (240.0_f32, -415.0_f32, 12.0_f32),
+        (315.0_f32, -390.0_f32, 10.5_f32),
+    ] {
+        commands.spawn((
+            tracked_glb_scene_root(asset_server, tracked, GLB_MAP_PINE_TREE),
+            Transform::from_xyz(px, 0.9565 * ps, pz).with_scale(Vec3::splat(ps)),
+        ));
+    }
     // Dedicated Airport Helipad at (-250, 412) + Flyable Helicopter
     commands.spawn((
         Mesh3d(helipad_cyl.clone()),
@@ -1304,22 +1338,34 @@ fn build_san_verano_macro_landscape(
             ..default()
         }),
     ];
-    for row in 0..3 {
-        for col in 0..3 {
-            let cx = 532.0 + col as f32 * 24.0;
-            let cz = 372.0 + row as f32 * 38.0;
-            let stack_h = 1 + ((row + col) % 2);
-            for lvl in 0..stack_h {
-                commands.spawn((
-                    Mesh3d(unit_cube.clone()),
-                    MeshMaterial3d(container_colors[(row * 3 + col + lvl) % container_colors.len()].clone()),
-                    Transform::from_xyz(cx, 1.8 + lvl as f32 * 3.4, cz)
-                        .with_scale(Vec3::new(14.0, 3.2, 5.4)),
-                    RigidBody::Static,
-                    Collider::cuboid(1.0, 1.0, 1.0),
-                ));
-            }
+    // Realistic CC0 Shipping Containers + Berth Cargo Ship & Luxury Yachts at Port Verano
+    for row in 0..2 {
+        for col in 0..2 {
+            let cx = 532.0 + col as f32 * 26.0;
+            let cz = 376.0 + row as f32 * 42.0;
+            let _ = &container_colors;
+            commands.spawn((
+                tracked_glb_scene_root(asset_server, tracked, GLB_PROP_CONTAINER),
+                Transform::from_xyz(cx, 0.9401 * 5.2, cz).with_scale(Vec3::splat(5.2)),
+            ));
+            commands.spawn((
+                Transform::from_xyz(cx, 4.8, cz),
+                RigidBody::Static,
+                Collider::cuboid(10.0, 9.6, 10.0),
+            ));
         }
+    }
+    commands.spawn((
+        tracked_glb_scene_root(asset_server, tracked, GLB_LANDMARK_CARGO_SHIP),
+        Transform::from_xyz(640.0, 0.3508 * 42.0 - 3.0, 445.0).with_scale(Vec3::splat(42.0)),
+    ));
+    for &(yx, yz, yyaw) in &[(-525.0_f32, 165.0_f32, 0.35_f32), (-540.0_f32, -85.0_f32, -0.25_f32)] {
+        commands.spawn((
+            tracked_glb_scene_root(asset_server, tracked, GLB_LANDMARK_YACHT),
+            Transform::from_xyz(yx, 0.4074 * 14.0 - 1.8, yz)
+                .with_rotation(Quat::from_rotation_y(yyaw))
+                .with_scale(Vec3::splat(14.0)),
+        ));
     }
     // 3 Towering 26m Red Gantry Cranes along East Quay
     for ci in 0..3 {

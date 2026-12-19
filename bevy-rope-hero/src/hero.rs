@@ -73,16 +73,15 @@ fn spawn_hero_glb_child(
     char_id: CharacterId,
 ) {
     let char_path = glb_path_for_character(char_id);
-    // Realistic metallic armored humanoid (Xbot MIT): 2=idle, 6=walk, 3=run, 5=sneak_pose (1.81m tall)
+    // PBR tactical operative (Soldier.glb): 0=Idle, 1=Run, 2=TPose, 3=Walk; model faces -Z (Bevy forward)
     let (graph_handle, idle_node, walk_node, run_node, jump_node) =
-        build_full_character_anim_graph(asset_server, graphs, char_path, 2, Some(6), Some(3), Some(5));
+        build_full_character_anim_graph(asset_server, graphs, char_path, 0, Some(3), Some(1), Some(1));
 
     parent.spawn((
         HeroGlbCharacter,
         tracked_glb_scene_root(asset_server, tracker, char_path),
-        // Rotate child .glb by PI so character's +Z face aligns with Bevy -Z forward
-        Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::PI))
-            .with_scale(Vec3::ONE),
+        // Soldier.glb natively faces -Z, matching Bevy forward without rotating PI
+        Transform::IDENTITY.with_scale(Vec3::ONE),
         GlbCharacterAnim {
             graph_handle,
             idle_node,
@@ -172,7 +171,7 @@ fn spawn_hero_and_camera(
     commands.spawn((
         HeroCamera {
             yaw: 0.0,
-            pitch: -0.18,
+            pitch: -0.08,
             manual_look_timer: 0.0,
         },
         Camera3d::default(),
@@ -180,17 +179,17 @@ fn spawn_hero_and_camera(
         Tonemapping::AcesFitted,
         ClusterConfig::Single,
         DistanceFog {
-            color: Color::srgba(0.42, 0.56, 0.76, 1.0),
-            directional_light_color: Color::srgba(1.0, 0.78, 0.45, 0.65),
-            directional_light_exponent: 24.0,
+            color: Color::srgba(0.72, 0.81, 0.90, 1.0),
+            directional_light_color: Color::srgba(1.0, 0.92, 0.78, 0.45),
+            directional_light_exponent: 20.0,
             falloff: FogFalloff::Linear {
-                start: 280.0,
-                end: 940.0,
+                start: 380.0,
+                end: 1180.0,
             },
         },
         Projection::Perspective(PerspectiveProjection {
             fov: 66.0_f32.to_radians(),
-            far: 980.0,
+            far: 1480.0,
             ..default()
         }),
         Transform::from_xyz(0.0, 5.5, 10.5).looking_at(Vec3::Y * 1.6, Vec3::Y),
@@ -290,8 +289,11 @@ pub(crate) fn update_hero_visibility_and_orientation(
 pub(crate) fn animate_hero_limbs(
     rope: Res<RopeState>,
     vehicle: Res<ActiveVehicle>,
+    weapons: Res<WeaponLoadout>,
+    cam_q: Query<&HeroCamera>,
     hero_q: Query<&LinearVelocity, With<Hero>>,
     mut anim_q: Query<&mut GlbCharacterAnim, With<HeroGlbCharacter>>,
+    mut gun_q: Query<(&HeroWeaponGlb, &mut Transform)>,
 ) {
     if vehicle.entity.is_some() {
         return;
@@ -314,6 +316,56 @@ pub(crate) fn animate_hero_limbs(
 
     for mut anim in &mut anim_q {
         anim.desired_state = desired;
+    }
+
+    // Dynamic 3D weapon aim pitch, firing recoil kickback/muzzle rise, and reload tilt
+    let aim_pitch = cam_q
+        .single()
+        .map(|c| c.pitch.clamp(-0.65, 0.55))
+        .unwrap_or(0.0);
+    let aiming = weapons.aim_held || weapons.muzzle_flash_timer > 0.0;
+    let recoil_t = (weapons.muzzle_flash_timer / 0.08).clamp(0.0, 1.0);
+    let reloading = weapons.reload_timer > 0.0;
+    let reload_dip = if reloading {
+        ((1.0 - (weapons.reload_timer / 0.95).clamp(0.0, 1.0)) * std::f32::consts::PI).sin()
+    } else {
+        0.0
+    };
+
+    for (w_glb, mut tf) in &mut gun_q {
+        if weapons.active != w_glb.0 {
+            continue;
+        }
+        let base_z = match w_glb.0 {
+            WeaponKind::Pistol => -0.34,
+            WeaponKind::Smg => -0.44,
+            WeaponKind::Shotgun => -0.50,
+            WeaponKind::Railgun => -0.52,
+            WeaponKind::Rope => -0.34,
+        };
+        let recoil_kick_z = match w_glb.0 {
+            WeaponKind::Shotgun | WeaponKind::Railgun => 0.14 * recoil_t,
+            _ => 0.08 * recoil_t,
+        };
+        let recoil_rise = match w_glb.0 {
+            WeaponKind::Shotgun | WeaponKind::Railgun => 0.24 * recoil_t,
+            _ => 0.14 * recoil_t,
+        };
+        let x_pos = if aiming { 0.24 } else { 0.34 };
+        let y_pos = if aiming { 1.38 } else { 1.14 } - reload_dip * 0.18;
+        let z_pos = base_z + (if aiming { -0.10 } else { 0.0 }) + recoil_kick_z + reload_dip * 0.12;
+        tf.translation = Vec3::new(x_pos, y_pos, z_pos);
+
+        let pitch_rot = if reloading {
+            -0.55 * reload_dip
+        } else if aiming {
+            aim_pitch + recoil_rise
+        } else {
+            -0.22 + recoil_rise
+        };
+        let roll_rot = if reloading { 0.45 * reload_dip } else { 0.0 };
+        tf.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+            * Quat::from_euler(EulerRot::XYZ, roll_rot, 0.0, pitch_rot);
     }
 }
 
@@ -397,7 +449,7 @@ pub(crate) fn update_third_person_camera(
         && (weapons.aim_held || (input.aim_held && weapons.active.is_gun()));
 
     let (dist, lift, pivot_y, side_offset) = if aiming {
-        (5.4, 0.48, 1.38, 0.95)
+        (3.45, 0.0, 1.48, 0.72)
     } else {
         match vehicle.kind {
             Some(VehicleKind::Helicopter) => (18.5, 3.6, 2.2, 0.0),
@@ -406,7 +458,7 @@ pub(crate) fn update_third_person_camera(
             Some(VehicleKind::Supercar | VehicleKind::Car | VehicleKind::Police) => {
                 (11.8, 1.8, 1.7, 0.0)
             }
-            None => (10.0, 0.85, 0.95, 0.0),
+            None => (8.8, 0.55, 1.05, 0.0),
         }
     };
 
@@ -428,7 +480,7 @@ pub(crate) fn update_third_person_camera(
         cam_tf.translation = cam_tf.translation.lerp(desired_pos, alpha) + shake_off;
     }
     if aiming {
-        let aim_point = cam_tf.translation + rot * Vec3::new(0.0, 0.0, -40.0);
+        let aim_point = cam_tf.translation + rot * Vec3::new(0.0, 0.0, -45.0);
         cam_tf.look_at(aim_point + shake_off * 0.35, Vec3::Y);
     } else {
         cam_tf.look_at(target_pivot + shake_off * 0.35, Vec3::Y);

@@ -217,7 +217,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
   const vehicleMode = activeVehicle?.type ?? null;
   const useGtaPedals =
-    (vehicleMode === 'car' || vehicleMode === 'tank') && drivingMode === 'pedals';
+    (vehicleMode === 'car' || vehicleMode === 'tank' || vehicleMode === 'boat') &&
+    drivingMode === 'pedals';
   const showVehicleBtn = activeVehicle !== null || nearbyVehicle !== null;
   const weaponSpec = WEAPONS[activeWeapon];
   const isGunEquipped = weaponSpec.isGun;
@@ -226,6 +227,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     if (activeVehicle) return <LogOut className="h-4 w-4" />;
     if (nearbyVehicle?.type === 'helicopter') return <Plane className="h-4 w-4" />;
     if (nearbyVehicle?.type === 'tank') return <Shield className="h-4 w-4" />;
+    if (nearbyVehicle?.type === 'boat') return <Anchor className="h-4 w-4" />;
     return <Car className="h-4 w-4" />;
   };
 
@@ -235,7 +237,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       ? 'Fly Helicopter'
       : nearbyVehicle?.type === 'tank'
         ? 'Drive Tank'
-        : `Drive ${nearbyVehicle?.label ?? 'Vehicle'}`;
+        : nearbyVehicle?.type === 'boat'
+          ? `Sail ${nearbyVehicle.label}`
+          : `Drive ${nearbyVehicle?.label ?? 'Vehicle'}`;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 select-none">
@@ -514,7 +518,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               <span className="mt-0.5">FIRE</span>
             </button>
           </>
-        ) : vehicleMode === 'car' && useGtaPedals ? (
+        ) : (vehicleMode === 'car' || vehicleMode === 'boat') && useGtaPedals ? (
           <>
             <button
               type="button"
@@ -578,7 +582,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               <span>GAS</span>
             </button>
           </>
-        ) : vehicleMode === 'car' ? (
+        ) : vehicleMode === 'car' || vehicleMode === 'boat' ? (
           <>
             <button
               type="button"

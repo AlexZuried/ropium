@@ -620,6 +620,20 @@ export const Minimap: React.FC<MinimapProps> = ({
       ctx.fillRect(t.x * radarScale - 2.5, t.z * radarScale - 2.5, 5, 5);
     }
 
+    // Sailable Boats (yachts, speedboats, cruisers)
+    for (const bt of data.boats ?? []) {
+      const bx = bt.x * radarScale;
+      const bz = bt.z * radarScale;
+      ctx.fillStyle = bt.style === 'yacht' ? '#f8fafc' : '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(bx, bz - 3.6);
+      ctx.lineTo(bx + 2.6, bz);
+      ctx.lineTo(bx, bz + 3.6);
+      ctx.lineTo(bx - 2.6, bz);
+      ctx.closePath();
+      ctx.fill();
+    }
+
     // Hostiles
     ctx.fillStyle = '#ef4444';
     for (const host of data.hostiles) {
@@ -828,6 +842,22 @@ export const Minimap: React.FC<MinimapProps> = ({
       ctx.beginPath();
       ctx.arc(toX(c.x), toY(c.z), c.isPolice ? 3.4 : 2.6, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    for (const bt of data.boats ?? []) {
+      const bx = toX(bt.x);
+      const by = toY(bt.z);
+      ctx.fillStyle = bt.style === 'yacht' ? '#f8fafc' : '#38bdf8';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 5.5);
+      ctx.lineTo(bx + 4, by);
+      ctx.lineTo(bx, by + 5.5);
+      ctx.lineTo(bx - 4, by);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
     }
 
     for (const host of data.hostiles) {
@@ -1118,7 +1148,7 @@ export const Minimap: React.FC<MinimapProps> = ({
                   </h2>
                   <p className="text-xs text-slate-400 truncate">
                     Current Location: <span className="text-amber-300 font-medium">{currentDistrict.name}</span>
-                    {' · '}1.44 km × 1.44 km Open World
+                    {' · '}1.92 km × 1.92 km Open World
                   </p>
                 </div>
               </div>

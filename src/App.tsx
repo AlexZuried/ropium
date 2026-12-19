@@ -104,6 +104,7 @@ export default function App() {
     ropeActive: false,
     hasGrappleTarget: false,
     ropeTension: 0,
+    isSwimming: false,
     activeVehicle: null,
     nearbyVehicle: null,
     health: 100,
@@ -119,8 +120,12 @@ export default function App() {
     ammo: WEAPONS.pistol.magSize,
     maxAmmo: WEAPONS.pistol.magSize,
     reloading: false,
+    reloadProgress: 0,
     aimActive: false,
+    aimTargetKind: 'none',
+    aimBloom: 0.012,
     hitMarker: false,
+    headshotMarker: false,
     characterId: 'vex',
     storylineId: 'shadow_protocol',
     missionStage: 0,
@@ -138,6 +143,7 @@ export default function App() {
       cars: [],
       helicopters: [],
       tanks: [],
+      boats: [],
       cores: [],
       hostiles: [],
       serviceZones: [],
@@ -367,15 +373,42 @@ export default function App() {
       inputRef.current.steerLeftHeld = false;
       inputRef.current.steerRightHeld = false;
       inputRef.current.fireHeld = false;
+      inputRef.current.aimHeld = false;
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen) {
+        e.preventDefault();
+      }
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (phase !== 'playing' || drawerOpen || mapOpen || settingsOpen) return;
+      if (e.button === 2) {
+        engineRef.current?.unlockAudio();
+        inputRef.current.aimHeld = true;
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 2) {
+        inputRef.current.aimHeld = false;
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
     };
   }, [phase, drawerOpen, mapOpen, settingsOpen]);
 
@@ -662,39 +695,156 @@ export default function App() {
         />
       )}
 
-      {/* Center Dynamic Tactical Crosshair & Hit Marker */}
-      {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (
-        <div className="pointer-events-none fixed left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2">
-          {telemetry.aimActive ? (
-            <div className="relative flex h-7 w-7 items-center justify-center">
-              <div className="absolute h-px w-2 bg-emerald-400 left-0" />
-              <div className="absolute h-px w-2 bg-emerald-400 right-0" />
-              <div className="absolute w-px h-2 bg-emerald-400 top-0" />
-              <div className="absolute w-px h-2 bg-emerald-400 bottom-0" />
-              <div className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
-            </div>
-          ) : (
-            <div
-              className={`h-2.5 w-2.5 rounded-full border transition-colors ${
-                telemetry.activeVehicle?.type === 'tank'
-                  ? 'border-orange-300 bg-orange-500/80'
-                  : telemetry.ropeActive
-                    ? 'border-amber-300 bg-amber-400'
-                    : telemetry.activeWeapon !== 'rope'
-                      ? 'border-emerald-300 bg-emerald-400/70'
+      {/* Center Dynamic Tactical GTA Crosshair, Bloom, Reload Ring & Headshot Hit Marker */}
+      {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (() => {
+        const isGunEquipped =
+          !telemetry.activeVehicle && !telemetry.isSwimming && WEAPONS[telemetry.activeWeapon].isGun;
+        const gapPx = Math.round(
+          Math.max(4, Math.min(28, (telemetry.aimActive ? 3.5 : 6.5) + telemetry.aimBloom * 220))
+        );
+        const tickLen = telemetry.aimActive ? 8 : 6;
+        const reticleColor =
+          telemetry.aimTargetKind === 'headshot'
+            ? '#fbbf24'
+            : telemetry.aimTargetKind === 'hostile' || telemetry.aimTargetKind === 'barrel'
+              ? '#f43f5e'
+              : telemetry.aimTargetKind === 'vehicle'
+                ? '#fb923c'
+                : '#ffffff';
+        const reloadCircumference = 2 * Math.PI * 16;
+        const reloadOffset = reloadCircumference * (1 - telemetry.reloadProgress);
+
+        return (
+          <div className="pointer-events-none fixed left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2">
+            {isGunEquipped ? (
+              <div className="relative flex h-20 w-20 items-center justify-center">
+                {telemetry.activeWeapon === 'shotgun' ? (
+                  <div
+                    className="rounded-full border-2 transition-all duration-75"
+                    style={{
+                      width: `${Math.max(20, gapPx * 2.2)}px`,
+                      height: `${Math.max(20, gapPx * 2.2)}px`,
+                      borderColor: reticleColor,
+                      boxShadow: '0 0 3px rgba(0,0,0,0.85)',
+                    }}
+                  />
+                ) : (
+                  <>
+                    {/* Left, Right, Top, Bottom dynamic bloom ticks */}
+                    <div
+                      className="absolute h-[2px] rounded-full transition-all duration-75"
+                      style={{
+                        width: `${tickLen}px`,
+                        right: `calc(50% + ${gapPx}px)`,
+                        backgroundColor: reticleColor,
+                        boxShadow: '0 0 3px rgba(0,0,0,0.9)',
+                      }}
+                    />
+                    <div
+                      className="absolute h-[2px] rounded-full transition-all duration-75"
+                      style={{
+                        width: `${tickLen}px`,
+                        left: `calc(50% + ${gapPx}px)`,
+                        backgroundColor: reticleColor,
+                        boxShadow: '0 0 3px rgba(0,0,0,0.9)',
+                      }}
+                    />
+                    <div
+                      className="absolute w-[2px] rounded-full transition-all duration-75"
+                      style={{
+                        height: `${tickLen}px`,
+                        bottom: `calc(50% + ${gapPx}px)`,
+                        backgroundColor: reticleColor,
+                        boxShadow: '0 0 3px rgba(0,0,0,0.9)',
+                      }}
+                    />
+                    <div
+                      className="absolute w-[2px] rounded-full transition-all duration-75"
+                      style={{
+                        height: `${tickLen}px`,
+                        top: `calc(50% + ${gapPx}px)`,
+                        backgroundColor: reticleColor,
+                        boxShadow: '0 0 3px rgba(0,0,0,0.9)',
+                      }}
+                    />
+                  </>
+                )}
+
+                {/* Precision Center Dot */}
+                <div
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{
+                    backgroundColor: reticleColor,
+                    boxShadow: '0 0 3px rgba(0,0,0,0.95)',
+                  }}
+                />
+
+                {/* Headshot Lock Inner Ring */}
+                {telemetry.aimTargetKind === 'headshot' && (
+                  <div className="absolute h-4 w-4 rounded-full border border-amber-300/90" />
+                )}
+
+                {/* Reload Progress SVG Ring */}
+                {telemetry.reloading && (
+                  <svg className="absolute h-10 w-10 -rotate-90" viewBox="0 0 40 40">
+                    <circle
+                      cx="20"
+                      cy="20"
+                      r="16"
+                      fill="none"
+                      stroke="rgba(15,23,42,0.65)"
+                      strokeWidth="2.5"
+                    />
+                    <circle
+                      cx="20"
+                      cy="20"
+                      r="16"
+                      fill="none"
+                      stroke="#fbbf24"
+                      strokeWidth="2.5"
+                      strokeDasharray={reloadCircumference}
+                      strokeDashoffset={reloadOffset}
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                )}
+              </div>
+            ) : (
+              <div
+                className={`h-2.5 w-2.5 rounded-full border transition-colors ${
+                  telemetry.activeVehicle?.type === 'tank'
+                    ? 'border-orange-300 bg-orange-500/80'
+                    : telemetry.ropeActive
+                      ? 'border-amber-300 bg-amber-400'
                       : telemetry.hasGrappleTarget
                         ? 'border-cyan-300 bg-cyan-400/75'
-                        : 'border-white/55 bg-transparent'
-              }`}
-            />
-          )}
-          {telemetry.hitMarker && (
-            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-rose-400 font-black text-base leading-none">
-              ✕
-            </div>
-          )}
-        </div>
-      )}
+                        : 'border-white/75 bg-black/25'
+                }`}
+              />
+            )}
+
+            {/* Dynamic Hitmarker + Headshot Critical Indicator */}
+            {(telemetry.hitMarker || telemetry.headshotMarker) && (
+              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
+                <span
+                  className={`font-black leading-none drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)] ${
+                    telemetry.headshotMarker
+                      ? 'text-xl text-amber-400'
+                      : 'text-base text-rose-400'
+                  }`}
+                >
+                  ✕
+                </span>
+                {telemetry.headshotMarker && (
+                  <span className="mt-3 rounded bg-amber-500/90 px-1.5 py-0.5 font-mono text-[9px] font-black tracking-widest text-slate-950 shadow">
+                    HEADSHOT
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* In-Game ROPIUM Top HUD */}
       {phase === 'playing' && (
@@ -786,11 +936,13 @@ export default function App() {
             <span className={isDark ? 'text-emerald-300 font-semibold' : 'text-emerald-700 font-semibold'}>
               {telemetry.activeVehicle
                 ? telemetry.activeVehicle.label
-                : `${WEAPONS[telemetry.activeWeapon].label}${
-                    WEAPONS[telemetry.activeWeapon].isGun
-                      ? ` ${telemetry.ammo}/${telemetry.maxAmmo}`
-                      : ''
-                  }`}
+                : telemetry.isSwimming
+                  ? 'Swimming'
+                  : `${WEAPONS[telemetry.activeWeapon].label}${
+                      WEAPONS[telemetry.activeWeapon].isGun
+                        ? ` ${telemetry.ammo}/${telemetry.maxAmmo}`
+                        : ''
+                    }`}
             </span>
           </div>
 
@@ -885,7 +1037,7 @@ export default function App() {
       {/* Desktop Controls Hint */}
       {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (
         <div className="pointer-events-none fixed bottom-4 left-1/2 z-10 hidden -translate-x-1/2 rounded-lg border border-white/10 bg-slate-950/80 px-3.5 py-1.5 font-mono text-[11px] text-slate-300 xl:block whitespace-nowrap">
-          WASD move/drive · J fire · Q aim · 1-5/Tab weapon · R reload · E rope · V vehicle · H horn · M map · Esc settings
+          WASD move/drive · J fire · RMB / Q aim · 1-5/Tab weapon · R reload · E rope · V vehicle · H horn · M map · Esc settings
         </div>
       )}
 

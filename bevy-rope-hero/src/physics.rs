@@ -1084,15 +1084,32 @@ pub(crate) fn fire_hero_weapon(
     weapons.muzzle_flash_timer = 0.08;
     sfx.push(SfxEvent::Gunshot(active));
 
+    let cam_origin = cam_tf.translation;
     let cam_fwd = cam_tf.forward().as_vec3();
     let cam_right = cam_tf.right().as_vec3();
     let cam_up = cam_tf.up().as_vec3();
     let muzzle = hero_pos.0 + Vec3::Y * 0.42 + cam_right * 0.36 + cam_fwd * 0.45;
     let filter = SpatialQueryFilter::default().with_excluded_entities([hero_entity]);
-    let spread_scale = if weapons.aim_held { 0.42 } else { 1.0 };
+    let spread_scale = if weapons.aim_held { 0.35 } else { 1.0 };
     let base_spread = active.spread() * spread_scale;
     let range = active.range();
     let elapsed = time.elapsed_secs();
+
+    // Compute zero-parallax camera-ray convergence aim_point (skipping behind hero)
+    let hero_rel = (hero_pos.0 - cam_origin).dot(cam_fwd);
+    let min_aim_t = (hero_rel + 0.5).max(1.0);
+    let aim_point = if let Ok(c_dir) = Dir3::new(cam_fwd) {
+        let mut target_t = range;
+        if let Some(h) = spatial_query.cast_ray(cam_origin, c_dir, range, true, &filter) {
+            if h.distance >= min_aim_t {
+                target_t = h.distance;
+            }
+        }
+        cam_origin + cam_fwd * target_t
+    } else {
+        muzzle + cam_fwd * range
+    };
+    let converged_fwd = (aim_point - muzzle).normalize_or(cam_fwd);
 
     let mut any_hit = false;
     let mut panic_near_shots = false;
@@ -1101,32 +1118,48 @@ pub(crate) fn fire_hero_weapon(
         let seed = elapsed * 31.7 + pellet as f32 * 1.91;
         let sx = (seed * 12.9898).sin() * base_spread;
         let sy = (seed * 78.233).cos() * base_spread;
-        let aim_vec = (cam_fwd + cam_right * sx + cam_up * sy).normalize_or_zero();
+        let aim_vec = (converged_fwd + cam_right * sx + cam_up * sy).normalize_or_zero();
         let Ok(dir) = Dir3::new(aim_vec) else {
             continue;
         };
 
         let world_hit = spatial_query.cast_ray(muzzle, dir, range, true, &filter);
         let mut best_dist = world_hit.map(|h| h.distance).unwrap_or(range);
-        let mut hit_npc: Option<Entity> = None;
+        let mut hit_npc: Option<(Entity, bool)> = None;
 
-        // Crisp ray-capsule check against alive Citizens & Hostile Guards (full vertical body 0.15m..1.75m)
+        // Crisp head-sphere + vertical capsule check against alive Citizens & Hostile Guards
         for (npc_ent, npc, npc_tf) in &npcs_q {
             if npc.respawn_timer > 0.0 {
                 continue;
             }
             let base = npc_tf.translation;
-            let to_base = base + Vec3::Y * 0.95 - muzzle;
+
+            // Head sphere (Y = base.y + 1.62, r = 0.30)
+            let head_center = base + Vec3::Y * 1.62;
+            let to_head = head_center - muzzle;
+            let h_proj = to_head.dot(aim_vec);
+            if h_proj > 0.4 && h_proj < best_dist {
+                let ray_pt = muzzle + aim_vec * h_proj;
+                if (ray_pt - head_center).length_squared() <= 0.30 * 0.30 {
+                    best_dist = h_proj;
+                    hit_npc = Some((npc_ent, true));
+                    continue;
+                }
+            }
+
+            // Torso capsule (0.15m..1.58m)
+            let to_base = base + Vec3::Y * 0.92 - muzzle;
             let proj = to_base.dot(aim_vec);
             if proj > 0.4 && proj < best_dist {
                 let ray_pt = muzzle + aim_vec * proj;
-                let clamped_y = ray_pt.y.clamp(base.y + 0.15, base.y + 1.75);
+                let clamped_y = ray_pt.y.clamp(base.y + 0.15, base.y + 1.58);
                 let capsule_pt = Vec3::new(base.x, clamped_y, base.z);
                 let assist_bonus = if settings.aim_assist { 0.24 } else { 0.0 };
-                let hit_radius = (if weapons.aim_held { 0.78 } else { 0.94 }) + assist_bonus;
+                let hit_radius = (if weapons.aim_held { 0.72 } else { 0.88 }) + assist_bonus;
                 if (ray_pt - capsule_pt).length_squared() <= hit_radius * hit_radius {
                     best_dist = proj;
-                    hit_npc = Some(npc_ent);
+                    let is_head = ray_pt.y >= base.y + 1.42;
+                    hit_npc = Some((npc_ent, is_head));
                 }
             }
         }
@@ -1142,21 +1175,26 @@ pub(crate) fn fire_hero_weapon(
             timer: if active == WeaponKind::Railgun {
                 0.22
             } else {
-                0.085
+                0.08
             },
         });
 
-        if let Some(npc_ent) = hit_npc {
+        if let Some((npc_ent, is_headshot)) = hit_npc {
             if let Ok((_, mut npc, _)) = npcs_q.get_mut(npc_ent) {
                 any_hit = true;
                 panic_near_shots = true;
-                npc.health -= active.damage();
+                let dmg = if is_headshot {
+                    active.damage() * 2.2
+                } else {
+                    active.damage()
+                };
+                npc.health -= dmg;
                 npc.panic_timer = 6.0;
                 if npc.health <= 0.0 {
                     npc.respawn_timer = 14.0;
                     vitals.kills += 1;
                     if npc.hostile {
-                        vitals.cash += 150;
+                        vitals.cash += if is_headshot { 225 } else { 150 };
                         vitals.add_wanted_heat(7.0);
                     } else {
                         vitals.add_wanted_heat(24.0);

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   MAP_HALF_EXTENT,
+  type BoatVehicle,
   type BuildingCollider,
   type DynamicPropBody,
   type EnergyCore,
@@ -24,8 +25,9 @@ import {
   type VehicleStyle,
   type WeaponId,
 } from './gameConfig';
+import { findNearestDryPoint, getSurfaceInfo } from './worldMapData';
 
-export type VehicleType = 'car' | 'helicopter' | 'tank';
+export type VehicleType = 'car' | 'helicopter' | 'tank' | 'boat';
 
 export interface ActiveVehicleRef {
   type: VehicleType;
@@ -38,6 +40,13 @@ export interface TankShell {
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   life: number;
+}
+
+export type AimTargetKind = 'none' | 'world' | 'vehicle' | 'barrel' | 'hostile' | 'headshot';
+
+export interface BulletImpact {
+  pos: THREE.Vector3;
+  kind: 'flesh' | 'metal' | 'concrete';
 }
 
 export interface BulletTracer {
@@ -75,6 +84,7 @@ export interface HeroPhysicsState {
   velocity: THREE.Vector3;
   yaw: number;
   grounded: boolean;
+  isSwimming: boolean;
   groundY: number;
   ropeActive: boolean;
   ropeAnchor: THREE.Vector3;
@@ -88,7 +98,10 @@ export interface HeroPhysicsState {
   totalCores: number;
   slamPendingImpact: boolean;
   shockwaveJustTriggered: THREE.Vector3 | null;
-  explosions: Array<{ pos: THREE.Vector3; scale: number; kind: 'fire' | 'plasma' | 'slam' }>;
+  explosions: Array<{ pos: THREE.Vector3; scale: number; kind: 'fire' | 'plasma' | 'slam' | 'splash' }>;
+  waterSplashQueue: Array<{ pos: THREE.Vector3; scale: number }>;
+  wakeFoamQueue: Array<{ pos: THREE.Vector3; scale: number }>;
+  wreckSmokeQueue: Array<{ pos: THREE.Vector3; burning: boolean }>;
   justLatched: boolean;
   justJumped: boolean;
   justSwingReleased: boolean;
@@ -124,8 +137,20 @@ export interface HeroPhysicsState {
   ammo: Record<WeaponId, number>;
   fireCooldown: number;
   reloadTimer: number;
+  reloadDuration: number;
   aimActive: boolean;
+  aimPoint: THREE.Vector3;
+  aimTargetKind: AimTargetKind;
+  aimTargetDist: number;
+  weaponBloom: number;
+  recoilKickPitch: number;
+  recoilKickYaw: number;
+  aimAssistYaw: number;
+  aimAssistPitch: number;
   hitMarkerTimer: number;
+  headshotMarkerTimer: number;
+  justHeadshot: boolean;
+  bulletImpacts: BulletImpact[];
   tracers: BulletTracer[];
   storylineId: StorylineId;
   missionStage: number;
@@ -158,7 +183,8 @@ function raycastBuildings(
   maxDist: number,
   colliders: BuildingCollider[],
   outPoint: THREE.Vector3,
-  outNormal: THREE.Vector3
+  outNormal: THREE.Vector3,
+  minDist = 3.0
 ): number | null {
   let closestT = maxDist;
   let hitFound = false;
@@ -198,7 +224,7 @@ function raycastBuildings(
     }
     tmax = Math.min(tmax, tzMax);
 
-    if (tmax >= Math.max(0, tmin) && tmin > 3.0 && tmin < closestT) {
+    if (tmax >= Math.max(0, tmin) && tmin > minDist && tmin < closestT) {
       closestT = tmin;
       hitFound = true;
       outPoint.copy(origin).addScaledVector(dir, tmin);
@@ -219,33 +245,47 @@ export function findGrappleTarget(
   camPitch: number,
   colliders: BuildingCollider[],
   outPoint: THREE.Vector3,
-  outNormal: THREE.Vector3
+  outNormal: THREE.Vector3,
+  cameraPos?: THREE.Vector3,
+  cameraForward?: THREE.Vector3
 ): number | null {
-  _origin.set(heroPos.x, heroPos.y + 1.5, heroPos.z);
+  // ZERO-PARALLAX: cast strictly along the exact live camera crosshair ray!
+  if (cameraPos && cameraForward) {
+    _origin.copy(cameraPos);
+    _dir.copy(cameraForward).normalize();
+  } else {
+    _origin.set(heroPos.x, heroPos.y + 1.55, heroPos.z);
+    const cp = Math.cos(camPitch);
+    _dir.set(-Math.sin(camYaw) * cp, Math.sin(camPitch), -Math.cos(camYaw) * cp).normalize();
+  }
 
-  const aimPitch = THREE.MathUtils.clamp(camPitch + 0.22, -0.2, 1.05);
-  const cp = Math.cos(aimPitch);
-  _dir.set(-Math.sin(camYaw) * cp, Math.sin(aimPitch), -Math.cos(camYaw) * cp).normalize();
+  const heroDistAlongRay =
+    (heroPos.x - _origin.x) * _dir.x +
+    (heroPos.y + 1.3 - _origin.y) * _dir.y +
+    (heroPos.z - _origin.z) * _dir.z;
+  const minT = Math.max(1.5, heroDistAlongRay + 1.2);
 
-  const direct = raycastBuildings(_origin, _dir, MAX_ROPE_RANGE, colliders, outPoint, outNormal);
-  if (direct !== null) return direct;
+  const direct = raycastBuildings(_origin, _dir, MAX_ROPE_RANGE, colliders, outPoint, outNormal, minT);
+  if (direct !== null) {
+    return heroPos.distanceTo(outPoint);
+  }
 
-  const offsets: Array<[number, number]> = [
-    [0, 0.24],
-    [0.18, 0.2],
-    [-0.18, 0.2],
-    [0.34, 0.28],
-    [-0.34, 0.28],
-    [0.5, 0.34],
-    [-0.5, 0.34],
+  // Tiny precision edge tolerance (< 2 deg) so roof corners remain responsive without latching off-screen!
+  const rightX = Math.cos(camYaw);
+  const rightZ = -Math.sin(camYaw);
+  const microOffsets: Array<[number, number]> = [
+    [0, 0.032],
+    [0, -0.024],
+    [0.028, 0.01],
+    [-0.028, 0.01],
   ];
-  for (let i = 0; i < offsets.length; i++) {
-    const yawOff = camYaw + offsets[i][0];
-    const pitchOff = Math.min(aimPitch + offsets[i][1], 1.15);
-    const cpo = Math.cos(pitchOff);
-    _dir.set(-Math.sin(yawOff) * cpo, Math.sin(pitchOff), -Math.cos(yawOff) * cpo).normalize();
-    const hit = raycastBuildings(_origin, _dir, MAX_ROPE_RANGE, colliders, outPoint, outNormal);
-    if (hit !== null) return hit;
+  for (let i = 0; i < microOffsets.length; i++) {
+    const [rx, ry] = microOffsets[i];
+    _camRight.set(_dir.x + rightX * rx, _dir.y + ry, _dir.z + rightZ * rx).normalize();
+    const hit = raycastBuildings(_origin, _camRight, MAX_ROPE_RANGE, colliders, outPoint, outNormal, minT);
+    if (hit !== null) {
+      return heroPos.distanceTo(outPoint);
+    }
   }
 
   return null;
@@ -303,7 +343,8 @@ export function findSafeTeleportY(
   z: number,
   colliders: BuildingCollider[]
 ): number {
-  let maxY = 0.28;
+  const surf = getSurfaceInfo(x, z);
+  let maxY = surf.isWater ? surf.waterY - 0.8 : surf.groundY + 0.1;
   for (let i = 0; i < colliders.length; i++) {
     const b = colliders[i];
     if (x >= b.minX - 1.5 && x <= b.maxX + 1.5 && z >= b.minZ - 1.5 && z <= b.maxZ + 1.5) {
@@ -366,12 +407,24 @@ function findNearestVehicle(
   heroPos: THREE.Vector3,
   cars: TrafficCar[],
   helicopters: HelicopterVehicle[],
-  tanks: TankVehicle[]
+  tanks: TankVehicle[],
+  boats: BoatVehicle[]
 ): ActiveVehicleRef | null {
-  let bestDistSq = 7.5 * 7.5;
+  let bestDistSq = 8.0 * 8.0;
   let best: ActiveVehicleRef | null = null;
 
+  for (let i = 0; i < boats.length; i++) {
+    if (boats[i].destroyed) continue;
+    const d2 = heroPos.distanceToSquared(boats[i].position);
+    const boardRange = boats[i].style === 'yacht' ? 14.5 : 10.5;
+    if (d2 < boardRange * boardRange && d2 < bestDistSq + 110) {
+      bestDistSq = d2;
+      best = { type: 'boat', index: i, label: boats[i].label };
+    }
+  }
+
   for (let i = 0; i < helicopters.length; i++) {
+    if (helicopters[i].destroyed) continue;
     const d2 = heroPos.distanceToSquared(helicopters[i].position);
     if (d2 < bestDistSq) {
       bestDistSq = d2;
@@ -380,6 +433,7 @@ function findNearestVehicle(
   }
 
   for (let i = 0; i < tanks.length; i++) {
+    if (tanks[i].destroyed) continue;
     const d2 = heroPos.distanceToSquared(tanks[i].position);
     if (d2 < bestDistSq) {
       bestDistSq = d2;
@@ -388,6 +442,7 @@ function findNearestVehicle(
   }
 
   for (let i = 0; i < cars.length; i++) {
+    if (cars[i].destroyed) continue;
     const d2 = heroPos.distanceToSquared(cars[i].position);
     if (d2 < bestDistSq) {
       bestDistSq = d2;
@@ -454,13 +509,17 @@ export function stepSimulation(
   cars: TrafficCar[],
   helicopters: HelicopterVehicle[],
   tanks: TankVehicle[],
+  boats: BoatVehicle[],
   cores: EnergyCore[],
   npcs: NpcCitizen[],
   pickups: SupplyPickup[],
   barrels: ExplosiveBarrel[],
   serviceZones: ServiceZone[],
   drivingMode: DrivingMode,
-  dt: number
+  dt: number,
+  cameraPos?: THREE.Vector3,
+  cameraForward?: THREE.Vector3,
+  muzzleWorldPos?: THREE.Vector3
 ) {
   state.justLatched = false;
   state.justJumped = false;
@@ -469,6 +528,7 @@ export function stepSimulation(
   state.justFiredCannon = false;
   state.justFiredGun = null;
   state.justHitTarget = false;
+  state.justHeadshot = false;
   state.justReloaded = false;
   state.justHonked = false;
   state.justCompletedMission = false;
@@ -478,10 +538,21 @@ export function stepSimulation(
   state.justCrashed = false;
   state.justScreeched = false;
   state.shockwaveJustTriggered = null;
+  state.recoilKickPitch = 0;
+  state.recoilKickYaw = 0;
+  state.aimAssistYaw = 0;
+  state.aimAssistPitch = 0;
   state.explosions.length = 0;
+  state.bulletImpacts.length = 0;
+  state.waterSplashQueue.length = 0;
+  state.wakeFoamQueue.length = 0;
+  state.wreckSmokeQueue.length = 0;
 
   if (state.damageFlash > 0) state.damageFlash = Math.max(0, state.damageFlash - dt);
   if (state.hitMarkerTimer > 0) state.hitMarkerTimer = Math.max(0, state.hitMarkerTimer - dt);
+  if (state.headshotMarkerTimer > 0) {
+    state.headshotMarkerTimer = Math.max(0, state.headshotMarkerTimer - dt);
+  }
   if (state.bannerTimer > 0) state.bannerTimer = Math.max(0, state.bannerTimer - dt);
   if (state.fireCooldown > 0) state.fireCooldown = Math.max(0, state.fireCooldown - dt);
 
@@ -506,6 +577,8 @@ export function stepSimulation(
         helicopters[state.activeVehicle.index].playerDriven = false;
       } else if (state.activeVehicle.type === 'tank') {
         tanks[state.activeVehicle.index].playerDriven = false;
+      } else if (state.activeVehicle.type === 'boat') {
+        boats[state.activeVehicle.index].playerDriven = false;
       }
       state.activeVehicle = null;
     }
@@ -521,6 +594,7 @@ export function stepSimulation(
       state.velocity.set(0, 0, 0);
       state.yaw = Math.PI;
       state.grounded = true;
+      state.isSwimming = false;
       state.groundY = 0.28;
       state.ropeActive = false;
       state.ropeTension = 0;
@@ -558,7 +632,8 @@ export function stepSimulation(
     input.reloadQueued = false;
     const spec = WEAPONS[state.activeWeapon];
     if (spec.isGun && state.reloadTimer <= 0 && state.ammo[state.activeWeapon] < spec.magSize) {
-      state.reloadTimer = 0.95;
+      state.reloadDuration = state.activeWeapon === 'shotgun' ? 1.25 : 0.95;
+      state.reloadTimer = state.reloadDuration;
       state.justReloaded = true;
     }
   }
@@ -576,12 +651,12 @@ export function stepSimulation(
     }
   }
 
-  // Detect nearby vehicle when on foot
+  // Detect nearby vehicle / boat when on foot (or swimming!)
   state.nearbyVehicle = state.activeVehicle
     ? null
-    : findNearestVehicle(state.position, cars, helicopters, tanks);
+    : findNearestVehicle(state.position, cars, helicopters, tanks, boats);
 
-  // Handle Enter / Exit Vehicle toggle
+  // Handle Enter / Exit Vehicle or Boat toggle
   if (input.vehicleToggleQueued) {
     input.vehicleToggleQueued = false;
     if (state.activeVehicle) {
@@ -590,20 +665,39 @@ export function stepSimulation(
         const car = cars[av.index];
         car.playerDriven = false;
         car.forwardSpeed = 0;
-        car.baseSpeed = 0; // Stays parked where player left it
-        findSafeExitPosition(car.position, car.yaw, 2.7, 0.25, colliders, state.position);
+        car.baseSpeed = 0;
+        findSafeExitPosition(car.position, car.yaw, 2.7, getSurfaceInfo(car.position.x, car.position.z).groundY, colliders, state.position);
       } else if (av.type === 'helicopter') {
         const heli = helicopters[av.index];
         heli.playerDriven = false;
         heli.engineOn = false;
-        findSafeExitPosition(heli.position, heli.yaw, 3.6, 0.25, colliders, state.position);
+        findSafeExitPosition(heli.position, heli.yaw, 3.6, getSurfaceInfo(heli.position.x, heli.position.z).groundY, colliders, state.position);
       } else if (av.type === 'tank') {
         const tank = tanks[av.index];
         tank.playerDriven = false;
         tank.forwardSpeed = 0;
-        findSafeExitPosition(tank.position, tank.yaw, 3.6, 0.25, colliders, state.position);
+        findSafeExitPosition(tank.position, tank.yaw, 3.6, getSurfaceInfo(tank.position.x, tank.position.z).groundY, colliders, state.position);
+      } else if (av.type === 'boat') {
+        const boat = boats[av.index];
+        boat.playerDriven = false;
+        boat.forwardSpeed *= 0.25;
+        // Prefer stepping onto nearby pier / dock / beach if close!
+        const dry = findNearestDryPoint(boat.position.x, boat.position.z);
+        const distToDry = Math.hypot(dry.x - boat.position.x, dry.z - boat.position.z);
+        if (distToDry < 12.0) {
+          const drySurf = getSurfaceInfo(dry.x, dry.z);
+          state.position.set(dry.x, drySurf.groundY + 0.1, dry.z);
+          state.isSwimming = false;
+        } else {
+          state.position.set(
+            boat.position.x + Math.cos(boat.yaw) * 3.8,
+            boat.waterBaseY - 1.1,
+            boat.position.z - Math.sin(boat.yaw) * 3.8
+          );
+          state.isSwimming = true;
+        }
       }
-      state.velocity.set(0, 2.5, 0);
+      state.velocity.set(0, 1.8, 0);
       state.activeVehicle = null;
       state.ropeActive = false;
     } else if (state.nearbyVehicle) {
@@ -611,6 +705,7 @@ export function stepSimulation(
       state.activeVehicle = { ...nv };
       state.ropeActive = false;
       state.ropeTension = 0;
+      state.isSwimming = false;
       state.slamPendingImpact = false;
       state.justEnteredVehicle = true;
       if (nv.type === 'car') {
@@ -627,6 +722,8 @@ export function stepSimulation(
       } else if (nv.type === 'tank') {
         const tank = tanks[nv.index];
         tank.playerDriven = true;
+      } else if (nv.type === 'boat') {
+        boats[nv.index].playerDriven = true;
       }
     }
   }
@@ -735,20 +832,44 @@ export function stepSimulation(
         -MAP_HALF_EXTENT,
         MAP_HALF_EXTENT
       );
-      car.position.y = 0.04;
+      const carSurf = getSurfaceInfo(car.position.x, car.position.z);
+      if (carSurf.isWater) {
+        // Cars CANNOT drive across open ocean/river/lake! Splash, stall & eject driver to swim!
+        state.waterSplashQueue.push({ pos: new THREE.Vector3(car.position.x, carSurf.waterY, car.position.z), scale: 1.65 });
+        car.playerDriven = false;
+        car.forwardSpeed = 0;
+        car.baseSpeed = 0;
+        car.position.y = carSurf.waterY - 1.3;
+        car.group.position.copy(car.position);
+        state.position.set(car.position.x, carSurf.waterY - 1.05, car.position.z);
+        state.velocity.set(0, 0.5, 0);
+        state.isSwimming = true;
+        state.activeVehicle = null;
+        state.bannerText = 'VEHICLE FLOODED IN WATER!';
+        state.bannerTimer = 2.4;
+      } else {
+        car.position.y = carSurf.groundY;
 
-      if (braking && Math.abs(car.forwardSpeed) > 10.5) {
-        state.justScreeched = true;
-      } else if (Math.abs(steerInput) > 0.6 && Math.abs(car.forwardSpeed) > 19.0) {
-        state.justScreeched = true;
-      }
-
-      if (resolveAABBEntityCollision(car.position, car.velocity, 2.2, colliders, 0.25)) {
-        if (Math.abs(car.forwardSpeed) > 12.0) {
-          state.justCrashed = true;
+        if (braking && Math.abs(car.forwardSpeed) > 10.5) {
+          state.justScreeched = true;
+        } else if (Math.abs(steerInput) > 0.6 && Math.abs(car.forwardSpeed) > 19.0) {
+          state.justScreeched = true;
         }
-        car.forwardSpeed *= -0.25;
+
+        if (resolveAABBEntityCollision(car.position, car.velocity, 2.2, colliders, 0.25)) {
+          if (Math.abs(car.forwardSpeed) > 12.0) {
+            state.justCrashed = true;
+            car.health -= Math.abs(car.forwardSpeed) * 0.65;
+            if (car.health <= 0 && !car.destroyed) {
+              destroyCar(state, car, props, cars, barrels, npcs, boats, helicopters, tanks);
+            }
+          }
+          car.forwardSpeed *= -0.25;
+        }
       }
+      if (!state.activeVehicle) {
+        // Ejected into water above
+      } else {
       // Solid pushback against tanks and grounded helicopters
       for (let t = 0; t < tanks.length; t++) {
         const dx = car.position.x - tanks[t].position.x;
@@ -779,16 +900,17 @@ export function stepSimulation(
       car.group.position.copy(car.position);
       car.group.rotation.set(0, car.yaw, 0);
 
-      if (input.slamQueued) {
-        input.slamQueued = false;
-        triggerShockwave(state, car.position, props, cars, barrels, npcs, state.activeVehicle.index);
-      }
+        if (input.slamQueued) {
+          input.slamQueued = false;
+          triggerShockwave(state, car.position, props, cars, barrels, npcs, state.activeVehicle.index, 'slam', helicopters, tanks, boats);
+        }
 
-      state.position.copy(car.position);
-      state.velocity.copy(car.velocity);
-      state.yaw = car.yaw;
-      state.grounded = true;
-      state.groundY = 0.04;
+        state.position.copy(car.position);
+        state.velocity.copy(car.velocity);
+        state.yaw = car.yaw;
+        state.grounded = true;
+        state.groundY = car.position.y;
+      }
     } else if (state.activeVehicle.type === 'helicopter') {
       const heli = helicopters[state.activeVehicle.index];
       heli.engineOn = true;
@@ -902,7 +1024,21 @@ export function stepSimulation(
         -MAP_HALF_EXTENT,
         MAP_HALF_EXTENT
       );
-      tank.position.y = 0.24;
+      const tankSurf = getSurfaceInfo(tank.position.x, tank.position.z);
+      if (tankSurf.isWater) {
+        state.waterSplashQueue.push({ pos: new THREE.Vector3(tank.position.x, tankSurf.waterY, tank.position.z), scale: 1.9 });
+        tank.playerDriven = false;
+        tank.forwardSpeed = 0;
+        tank.position.y = tankSurf.waterY - 1.5;
+        state.position.set(tank.position.x, tankSurf.waterY - 1.05, tank.position.z);
+        state.velocity.set(0, 0.5, 0);
+        state.isSwimming = true;
+        state.activeVehicle = null;
+        state.bannerText = 'TANK SUNK IN DEEP WATER!';
+        state.bannerTimer = 2.4;
+      } else {
+        tank.position.y = tankSurf.groundY;
+      }
 
       if (resolveAABBEntityCollision(tank.position, tank.velocity, 3.0, colliders, 0.1)) {
         tank.forwardSpeed *= -0.2;
@@ -921,25 +1057,25 @@ export function stepSimulation(
       tank.turret.rotation.y = tank.turretYaw;
       tank.group.updateMatrixWorld(true);
 
-      // Fire tank cannon on Slam / Fire button or Space
+      // Fire tank cannon on Slam / Fire button or Space (aligned to live camera aim!)
       if (tank.fireCooldown > 0) tank.fireCooldown = Math.max(0, tank.fireCooldown - dt);
-      if ((input.slamQueued || input.jumpQueued) && tank.fireCooldown <= 0) {
+      if ((input.slamQueued || input.jumpQueued || input.fireHeld) && tank.fireCooldown <= 0) {
         input.slamQueued = false;
         input.jumpQueued = false;
-        tank.fireCooldown = 0.65;
+        tank.fireCooldown = 0.72;
         tank.muzzlePoint.getWorldPosition(_muzzleWorld);
-        const worldTurretYaw = tank.yaw + tank.turretYaw;
-        const aimPitch = THREE.MathUtils.clamp(camPitch + 0.08, -0.15, 0.45);
-        const cp = Math.cos(aimPitch);
-        const shellVel = new THREE.Vector3(
-          Math.sin(worldTurretYaw) * cp * 88,
-          Math.sin(aimPitch) * 88 + 2.5,
-          Math.cos(worldTurretYaw) * cp * 88
-        );
+        const aimDir = cameraForward
+          ? cameraForward.clone().normalize()
+          : new THREE.Vector3(
+              -Math.sin(camYaw) * Math.cos(camPitch),
+              Math.sin(camPitch),
+              -Math.cos(camYaw) * Math.cos(camPitch)
+            ).normalize();
+        const shellVel = aimDir.multiplyScalar(92).add(new THREE.Vector3(0, 3.8, 0));
         state.shells.push({
           position: _muzzleWorld.clone(),
           velocity: shellVel,
-          life: 2.5,
+          life: 2.6,
         });
         state.justFiredCannon = true;
       } else {
@@ -947,65 +1083,398 @@ export function stepSimulation(
         input.jumpQueued = false;
       }
 
-      state.position.copy(tank.position);
-      state.velocity.copy(tank.velocity);
-      state.yaw = tank.yaw;
-      state.grounded = true;
-      state.groundY = 0.24;
+      if (state.activeVehicle) {
+        state.position.copy(tank.position);
+        state.velocity.copy(tank.velocity);
+        state.yaw = tank.yaw;
+        state.grounded = true;
+        state.groundY = tank.position.y;
+      }
+    } else if (state.activeVehicle.type === 'boat') {
+      // REAL SAILABLE BOAT / YACHT PHYSICS with wave bobbing, wake foam & strict water containment!
+      const boat = boats[state.activeVehicle.index];
+      const maxSpd =
+        boat.style === 'speedboat'
+          ? input.reelHeld ? 38 : 28
+          : boat.style === 'cruiser'
+            ? input.reelHeld ? 26 : 19
+            : input.reelHeld ? 20 : 14;
+      const throttle = input.gasHeld ? 1.0 : input.brakeHeld ? -0.55 : input.moveY;
+      const paddle = (input.steerRightHeld ? 1 : 0) - (input.steerLeftHeld ? 1 : 0);
+      const steer = Math.abs(paddle) > 0.01 ? paddle : input.moveX;
+      const turnRate = boat.style === 'speedboat' ? 2.15 : boat.style === 'cruiser' ? 1.45 : 0.95;
+
+      if (Math.abs(throttle) > 0.05) {
+        boat.forwardSpeed = THREE.MathUtils.clamp(
+          boat.forwardSpeed + throttle * (boat.style === 'speedboat' ? 24 : 13) * dt,
+          -8.0,
+          maxSpd
+        );
+      } else {
+        boat.forwardSpeed *= Math.max(0, 1 - 1.45 * dt);
+      }
+
+      const steerFactor = THREE.MathUtils.clamp(Math.abs(boat.forwardSpeed) / 4.0, 0.35, 1.0);
+      boat.yaw -= steer * turnRate * steerFactor * (boat.forwardSpeed >= -0.2 ? 1 : -1) * dt;
+
+      const fx = Math.sin(boat.yaw);
+      const fz = Math.cos(boat.yaw);
+      const nextX = THREE.MathUtils.clamp(boat.position.x + fx * boat.forwardSpeed * dt, -MAP_HALF_EXTENT + 18, MAP_HALF_EXTENT - 18);
+      const nextZ = THREE.MathUtils.clamp(boat.position.z + fz * boat.forwardSpeed * dt, -MAP_HALF_EXTENT + 18, MAP_HALF_EXTENT - 18);
+      const nextSurf = getSurfaceInfo(nextX, nextZ);
+
+      // Keep boat strictly inside water (prevent sailing onto concrete roads or dry beach!)
+      if (nextSurf.isWater && !nextSurf.onDeck) {
+        boat.position.x = nextX;
+        boat.position.z = nextZ;
+        boat.waterBaseY = nextSurf.waterY;
+      } else {
+        boat.forwardSpeed *= -0.18;
+      }
+
+      boat.bobPhase += dt * (1.8 + Math.abs(boat.forwardSpeed) * 0.08);
+      const waveY = Math.sin(boat.bobPhase) * 0.14;
+      boat.position.y = boat.waterBaseY + waveY;
+      boat.pitch = THREE.MathUtils.lerp(boat.pitch, -Math.max(0, boat.forwardSpeed) * 0.0055, Math.min(1, dt * 5));
+      boat.roll = THREE.MathUtils.lerp(boat.roll, -steer * Math.min(1, Math.abs(boat.forwardSpeed) / 14) * 0.18 + Math.cos(boat.bobPhase * 0.7) * 0.025, Math.min(1, dt * 5));
+
+      boat.group.position.copy(boat.position);
+      boat.group.rotation.order = 'YXZ';
+      boat.group.rotation.set(boat.pitch, boat.yaw, boat.roll);
+
+      if (Math.abs(boat.forwardSpeed) > 3.0) {
+        boat.wakeTimer -= dt;
+        if (boat.wakeTimer <= 0) {
+          boat.wakeTimer = boat.style === 'speedboat' ? 0.08 : 0.14;
+          const sternOff = boat.style === 'yacht' ? -8.5 : -4.4;
+          state.wakeFoamQueue.push({
+            pos: new THREE.Vector3(boat.position.x + fx * sternOff, boat.waterBaseY, boat.position.z + fz * sternOff),
+            scale: boat.style === 'yacht' ? 1.8 : 1.0,
+          });
+        }
+      }
+
+      boat.velocity.set(fx * boat.forwardSpeed, 0, fz * boat.forwardSpeed);
+      state.position.copy(boat.position);
+      state.velocity.copy(boat.velocity);
+      state.yaw = boat.yaw;
+      state.grounded = false;
+      state.isSwimming = false;
+      state.groundY = boat.waterBaseY;
     }
   } else {
-    // BRANCH B: Hero is ON FOOT (Guns + Aiming + Rope Swinging + Parkour + Slam)
+    // BRANCH B: Hero is ON FOOT (True Zero-Parallax TPS Aiming + Guns + Rope Swinging + Parkour + Slam)
     const spec = WEAPONS[state.activeWeapon];
-    state.aimActive = spec.isGun && input.aimHeld;
+    state.aimActive = spec.isGun && input.aimHeld && !state.ropeActive;
 
-    // On-foot gunfire with raycast against buildings, NPCs, cars, and dynamic props
+    // 1. Compute exact Camera-Ray Aim Convergence Point & Target Classification (Zero Parallax)
+    const cpAim = Math.cos(camPitch);
+    const rayOrig = cameraPos
+      ? cameraPos
+      : _origin.set(state.position.x, state.position.y + 1.65, state.position.z);
+    const rayFwd = cameraForward
+      ? cameraForward
+      : _dir
+          .set(-Math.sin(camYaw) * cpAim, Math.sin(camPitch), -Math.cos(camYaw) * cpAim)
+          .normalize();
+
+    // Minimum distance along camera ray so camera never locks onto targets behind the hero's back
+    const heroRelDist =
+      (state.position.x - rayOrig.x) * rayFwd.x +
+      (state.position.y + 1.35 - rayOrig.y) * rayFwd.y +
+      (state.position.z - rayOrig.z) * rayFwd.z;
+    const minAimT = Math.max(1.2, heroRelDist + 0.5);
+    const maxAimRange = spec.isGun ? Math.max(spec.range, 160) : 160;
+
+    let aimDist = maxAimRange;
+    let aimKind: AimTargetKind = 'none';
+
+    // Ground / sidewalk / bridge / ocean intersection along camera ray
+    if (rayFwd.y < -0.004) {
+      const groundLevel = state.grounded ? state.groundY : 0.04;
+      const groundT = (groundLevel - rayOrig.y) / rayFwd.y;
+      if (groundT > minAimT && groundT < aimDist) {
+        aimDist = groundT;
+        aimKind = 'world';
+      }
+    }
+
+    // Building AABB intersection
+    const bldgAimT = raycastBuildings(
+      rayOrig,
+      rayFwd,
+      aimDist,
+      colliders,
+      _hitPt,
+      _hitNormal,
+      minAimT
+    );
+    if (bldgAimT !== null && bldgAimT < aimDist) {
+      aimDist = bldgAimT;
+      aimKind = 'world';
+    }
+
+    // Vehicles (cars, helicopters, tanks, boats) — unified radii with gunfire hit loop!
+    for (let ci = 0; ci < cars.length; ci++) {
+      const c = cars[ci];
+      const cx = c.position.x - rayOrig.x;
+      const cy = c.position.y + 0.9 - rayOrig.y;
+      const cz = c.position.z - rayOrig.z;
+      const proj = cx * rayFwd.x + cy * rayFwd.y + cz * rayFwd.z;
+      if (proj > minAimT && proj < aimDist) {
+        const px = cx - rayFwd.x * proj;
+        const py = cy - rayFwd.y * proj;
+        const pz = cz - rayFwd.z * proj;
+        if (px * px + py * py + pz * pz <= 2.2 * 2.2) {
+          aimDist = proj;
+          aimKind = 'vehicle';
+        }
+      }
+    }
+    for (let hi = 0; hi < helicopters.length; hi++) {
+      const hh = helicopters[hi];
+      const cx = hh.position.x - rayOrig.x;
+      const cy = hh.position.y + 1.8 - rayOrig.y;
+      const cz = hh.position.z - rayOrig.z;
+      const proj = cx * rayFwd.x + cy * rayFwd.y + cz * rayFwd.z;
+      if (proj > minAimT && proj < aimDist) {
+        const px = cx - rayFwd.x * proj;
+        const py = cy - rayFwd.y * proj;
+        const pz = cz - rayFwd.z * proj;
+        if (px * px + py * py + pz * pz <= 3.1 * 3.1) {
+          aimDist = proj;
+          aimKind = 'vehicle';
+        }
+      }
+    }
+    for (let ti = 0; ti < tanks.length; ti++) {
+      const tk = tanks[ti];
+      const cx = tk.position.x - rayOrig.x;
+      const cy = tk.position.y + 1.4 - rayOrig.y;
+      const cz = tk.position.z - rayOrig.z;
+      const proj = cx * rayFwd.x + cy * rayFwd.y + cz * rayFwd.z;
+      if (proj > minAimT && proj < aimDist) {
+        const px = cx - rayFwd.x * proj;
+        const py = cy - rayFwd.y * proj;
+        const pz = cz - rayFwd.z * proj;
+        if (px * px + py * py + pz * pz <= 3.0 * 3.0) {
+          aimDist = proj;
+          aimKind = 'vehicle';
+        }
+      }
+    }
+
+    // Explosive Barrels
+    for (let bi = 0; bi < barrels.length; bi++) {
+      const br = barrels[bi];
+      if (br.respawnTimer > 0) continue;
+      const cx = br.position.x - rayOrig.x;
+      const cy = br.position.y + 0.62 - rayOrig.y;
+      const cz = br.position.z - rayOrig.z;
+      const proj = cx * rayFwd.x + cy * rayFwd.y + cz * rayFwd.z;
+      if (proj > minAimT && proj < aimDist) {
+        const px = cx - rayFwd.x * proj;
+        const py = cy - rayFwd.y * proj;
+        const pz = cz - rayFwd.z * proj;
+        if (px * px + py * py + pz * pz <= 0.85 * 0.85) {
+          aimDist = proj;
+          aimKind = 'barrel';
+        }
+      }
+    }
+
+    // NPCs (Head Sphere + Body Capsule) + Soft GTA ADS Target Magnet
+    let bestAssistDot = Math.cos(0.082); // ~4.7 deg cone
+    let assistTargetX = 0;
+    let assistTargetY = 0;
+    let assistTargetZ = 0;
+    let hasAssistTarget = false;
+
+    for (let ni = 0; ni < npcs.length; ni++) {
+      const npc = npcs[ni];
+      if (npc.respawnTimer > 0) continue;
+
+      // Head sphere test (Y = npc.y + 1.62, r = 0.28)
+      const hx = npc.position.x - rayOrig.x;
+      const hy = npc.position.y + 1.62 - rayOrig.y;
+      const hz = npc.position.z - rayOrig.z;
+      const hProj = hx * rayFwd.x + hy * rayFwd.y + hz * rayFwd.z;
+      let hitThisHead = false;
+      if (hProj > minAimT && hProj < aimDist) {
+        const px = hx - rayFwd.x * hProj;
+        const py = hy - rayFwd.y * hProj;
+        const pz = hz - rayFwd.z * hProj;
+        if (px * px + py * py + pz * pz <= 0.3 * 0.3) {
+          aimDist = hProj;
+          aimKind = 'headshot';
+          hitThisHead = true;
+        }
+      }
+
+      // Vertical torso capsule test (Y in [0.18, 1.56], r = 0.56)
+      if (!hitThisHead) {
+        const bx = npc.position.x - rayOrig.x;
+        const by = npc.position.y + 0.96 - rayOrig.y;
+        const bz = npc.position.z - rayOrig.z;
+        const bProj = bx * rayFwd.x + by * rayFwd.y + bz * rayFwd.z;
+        if (bProj > minAimT && bProj < aimDist) {
+          const hitX = rayOrig.x + rayFwd.x * bProj;
+          const hitY = rayOrig.y + rayFwd.y * bProj;
+          const hitZ = rayOrig.z + rayFwd.z * bProj;
+          const clampedY = THREE.MathUtils.clamp(hitY, npc.position.y + 0.18, npc.position.y + 1.56);
+          const dx = hitX - npc.position.x;
+          const dy = hitY - clampedY;
+          const dz = hitZ - npc.position.z;
+          if (dx * dx + dy * dy + dz * dz <= 0.56 * 0.56) {
+            aimDist = bProj;
+            aimKind = npc.hostile ? 'hostile' : 'world';
+          }
+        }
+      }
+
+      // Soft ADS target assist toward live hostiles within 85m
+      if (state.aimActive && npc.hostile && hProj > minAimT && hProj < 85) {
+        const tx = npc.position.x - rayOrig.x;
+        const ty = npc.position.y + 1.38 - rayOrig.y;
+        const tz = npc.position.z - rayOrig.z;
+        const dist = Math.hypot(tx, ty, tz);
+        if (dist > 1.5) {
+          const dot = (tx * rayFwd.x + ty * rayFwd.y + tz * rayFwd.z) / dist;
+          if (dot > bestAssistDot) {
+            bestAssistDot = dot;
+            assistTargetX = tx / dist;
+            assistTargetY = ty / dist;
+            assistTargetZ = tz / dist;
+            hasAssistTarget = true;
+          }
+        }
+      }
+    }
+
+    state.aimPoint.copy(rayOrig).addScaledVector(rayFwd, aimDist);
+    state.aimTargetKind = spec.isGun ? aimKind : 'none';
+    state.aimTargetDist = aimDist;
+
+    if (hasAssistTarget) {
+      const desiredYaw = Math.atan2(-assistTargetX, -assistTargetZ);
+      let dYaw = desiredYaw - camYaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const desiredPitch = Math.asin(THREE.MathUtils.clamp(assistTargetY, -0.95, 0.95));
+      const dPitch = desiredPitch - camPitch;
+      const pull = Math.min(1, 5.2 * dt);
+      state.aimAssistYaw = dYaw * pull;
+      state.aimAssistPitch = dPitch * pull;
+    }
+
+    // Dynamic Weapon Bloom (tightens on ADS, expands with movement & rapid fire, recovers smoothly)
+    const horizSpd = Math.hypot(state.velocity.x, state.velocity.z);
+    const baseBloom = spec.isGun ? spec.spread * (state.aimActive ? 0.35 : 0.95) : 0.01;
+    const moveBloom = THREE.MathUtils.clamp(horizSpd * 0.0018, 0, 0.028) * (state.aimActive ? 0.5 : 1.0);
+    const targetFloor = baseBloom + moveBloom;
+    state.weaponBloom = THREE.MathUtils.lerp(
+      Math.max(state.weaponBloom, targetFloor),
+      targetFloor,
+      1 - Math.exp(-9.5 * dt)
+    );
+
+    // 2. On-Foot Zero-Parallax Gunfire converging directly on state.aimPoint (disabled while swimming!)
     if (
       spec.isGun &&
+      !state.isSwimming &&
       input.fireHeld &&
       state.fireCooldown <= 0 &&
       state.reloadTimer <= 0
     ) {
       if (state.ammo[state.activeWeapon] <= 0) {
-        state.reloadTimer = 0.95;
+        state.reloadDuration = state.activeWeapon === 'shotgun' ? 1.25 : 0.95;
+        state.reloadTimer = state.reloadDuration;
         state.justReloaded = true;
       } else {
         state.ammo[state.activeWeapon] -= 1;
         state.fireCooldown = spec.fireInterval;
         state.justFiredGun = state.activeWeapon;
 
-        // Turn hero to face aim direction when shooting
+        // Turn hero smoothly into over-the-shoulder firing direction
         state.yaw = camYaw + Math.PI;
 
-        const cp = Math.cos(camPitch);
-        const baseFwd = new THREE.Vector3(
-          -Math.sin(camYaw) * cp,
-          Math.sin(camPitch),
-          -Math.cos(camYaw) * cp
-        ).normalize();
         const camRight = new THREE.Vector3(Math.cos(camYaw), 0, -Math.sin(camYaw));
-        const camUp = new THREE.Vector3().crossVectors(camRight, baseFwd).normalize();
+        const muzzle = muzzleWorldPos
+          ? muzzleWorldPos.clone()
+          : new THREE.Vector3(
+              state.position.x + camRight.x * 0.24 - Math.sin(camYaw) * 0.55,
+              state.position.y + 1.42,
+              state.position.z + camRight.z * 0.24 - Math.cos(camYaw) * 0.55
+            );
 
-        const muzzle = new THREE.Vector3(
-          state.position.x + camRight.x * 0.38 + baseFwd.x * 0.5,
-          state.position.y + 1.42,
-          state.position.z + camRight.z * 0.38 + baseFwd.z * 0.5
-        );
-        const spreadScale = state.aimActive ? 0.42 : 1.0;
+        // Converge bullet direction from actual 3D gun muzzle -> exact camera aimPoint!
+        const baseFwd = state.aimPoint.clone().sub(muzzle);
+        if (baseFwd.lengthSq() < 0.04) {
+          baseFwd.copy(rayFwd);
+        } else {
+          baseFwd.normalize();
+        }
+        const shotRight = new THREE.Vector3().crossVectors(baseFwd, new THREE.Vector3(0, 1, 0));
+        if (shotRight.lengthSq() < 0.001) shotRight.copy(camRight);
+        else shotRight.normalize();
+        const shotUp = new THREE.Vector3().crossVectors(shotRight, baseFwd).normalize();
+
+        // Weapon-specific camera recoil kick & bloom expansion
+        const adsRecoilMult = state.aimActive ? 0.62 : 1.0;
+        if (state.activeWeapon === 'pistol') {
+          state.recoilKickPitch = 0.018 * adsRecoilMult;
+          state.recoilKickYaw = (Math.random() - 0.5) * 0.008 * adsRecoilMult;
+          state.weaponBloom = Math.min(0.08, state.weaponBloom + 0.011);
+        } else if (state.activeWeapon === 'smg') {
+          state.recoilKickPitch = 0.013 * adsRecoilMult;
+          state.recoilKickYaw = (Math.random() - 0.5) * 0.012 * adsRecoilMult;
+          state.weaponBloom = Math.min(0.095, state.weaponBloom + 0.013);
+        } else if (state.activeWeapon === 'shotgun') {
+          state.recoilKickPitch = 0.048 * adsRecoilMult;
+          state.recoilKickYaw = (Math.random() - 0.5) * 0.022 * adsRecoilMult;
+          state.weaponBloom = Math.min(0.14, state.weaponBloom + 0.032);
+        } else if (state.activeWeapon === 'railgun') {
+          state.recoilKickPitch = 0.036 * adsRecoilMult;
+          state.recoilKickYaw = (Math.random() - 0.5) * 0.005 * adsRecoilMult;
+          state.weaponBloom = Math.min(0.05, state.weaponBloom + 0.006);
+        }
+
+        const effectiveSpread =
+          state.activeWeapon === 'shotgun'
+            ? spec.spread * (state.aimActive ? 0.65 : 1.0)
+            : state.weaponBloom;
 
         let hitSomething = false;
+        let scoredHeadshot = false;
         for (let p = 0; p < spec.pellets; p++) {
-          const sx = (Math.random() - 0.5) * 2 * spec.spread * spreadScale;
-          const sy = (Math.random() - 0.5) * 2 * spec.spread * spreadScale;
+          // First shot of precision weapons on ADS is dead-center accurate
+          const spreadAmt = p === 0 && state.aimActive && state.activeWeapon !== 'shotgun'
+            ? effectiveSpread * 0.35
+            : effectiveSpread;
+          const angle = Math.random() * Math.PI * 2;
+          const radius = Math.sqrt(Math.random()) * spreadAmt;
+          const sx = Math.cos(angle) * radius;
+          const sy = Math.sin(angle) * radius;
           const rayDir = baseFwd
             .clone()
-            .addScaledVector(camRight, sx)
-            .addScaledVector(camUp, sy)
+            .addScaledVector(shotRight, sx)
+            .addScaledVector(shotUp, sy)
             .normalize();
 
           let bestDist =
-            raycastBuildings(muzzle, rayDir, spec.range, colliders, _hitPt, _hitNormal) ??
+            raycastBuildings(muzzle, rayDir, spec.range, colliders, _hitPt, _hitNormal, 0.35) ??
             spec.range;
+          let hitGround = false;
+          if (rayDir.y < -0.005) {
+            const gLevel = state.grounded ? state.groundY : 0.04;
+            const gT = (gLevel - muzzle.y) / rayDir.y;
+            if (gT > 0.35 && gT < bestDist) {
+              bestDist = gT;
+              hitGround = true;
+            }
+          }
           let hitNpcIdx = -1;
+          let hitNpcHead = false;
           let hitCarIdx = -1;
           let hitPropIdx = -1;
           let hitBarrelIdx = -1;
@@ -1018,54 +1487,124 @@ export function stepSimulation(
             const cy = br.position.y + 0.6 - muzzle.y;
             const cz = br.position.z - muzzle.z;
             const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
-            if (proj > 0.5 && proj < bestDist) {
+            if (proj > 0.4 && proj < bestDist) {
               const px = cx - rayDir.x * proj;
               const py = cy - rayDir.y * proj;
               const pz = cz - rayDir.z * proj;
-              if (px * px + py * py + pz * pz <= 0.95 * 0.95) {
+              if (px * px + py * py + pz * pz <= 0.88 * 0.88) {
                 bestDist = proj;
                 hitBarrelIdx = bi;
               }
             }
           }
 
-          // Check NPCs
+          // Check NPCs (Precise Head Sphere + Torso Capsule!)
           for (let ni = 0; ni < npcs.length; ni++) {
             const npc = npcs[ni];
             if (npc.respawnTimer > 0) continue;
-            const cx = npc.position.x - muzzle.x;
-            const cy = npc.position.y + 0.95 - muzzle.y;
-            const cz = npc.position.z - muzzle.z;
-            const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
-            if (proj > 0.5 && proj < bestDist) {
-              const px = cx - rayDir.x * proj;
-              const py = cy - rayDir.y * proj;
-              const pz = cz - rayDir.z * proj;
-              const hitR = state.aimActive ? 0.92 : 1.12;
-              if (px * px + py * py + pz * pz <= hitR * hitR) {
-                bestDist = proj;
+
+            // Head sphere check first (Y = npc.y + 1.62, r = 0.30)
+            const hx = npc.position.x - muzzle.x;
+            const hy = npc.position.y + 1.62 - muzzle.y;
+            const hz = npc.position.z - muzzle.z;
+            const hProj = hx * rayDir.x + hy * rayDir.y + hz * rayDir.z;
+            if (hProj > 0.4 && hProj < bestDist) {
+              const px = hx - rayDir.x * hProj;
+              const py = hy - rayDir.y * hProj;
+              const pz = hz - rayDir.z * hProj;
+              if (px * px + py * py + pz * pz <= 0.32 * 0.32) {
+                bestDist = hProj;
                 hitBarrelIdx = -1;
                 hitNpcIdx = ni;
+                hitNpcHead = true;
+                continue;
+              }
+            }
+
+            // Torso/legs vertical capsule check
+            const bx = npc.position.x - muzzle.x;
+            const by = npc.position.y + 0.92 - muzzle.y;
+            const bz = npc.position.z - muzzle.z;
+            const bProj = bx * rayDir.x + by * rayDir.y + bz * rayDir.z;
+            if (bProj > 0.4 && bProj < bestDist) {
+              const hitX = muzzle.x + rayDir.x * bProj;
+              const hitY = muzzle.y + rayDir.y * bProj;
+              const hitZ = muzzle.z + rayDir.z * bProj;
+              const clampedY = THREE.MathUtils.clamp(hitY, npc.position.y + 0.16, npc.position.y + 1.54);
+              const dx = hitX - npc.position.x;
+              const dy = hitY - clampedY;
+              const dz = hitZ - npc.position.z;
+              const hitR = state.aimActive ? 0.62 : 0.74;
+              if (dx * dx + dy * dy + dz * dz <= hitR * hitR) {
+                bestDist = bProj;
+                hitBarrelIdx = -1;
+                hitNpcIdx = ni;
+                hitNpcHead = hitY >= npc.position.y + 1.42;
               }
             }
           }
 
-          // Check Cars
+          // Check Cars (unified 2.2m radius with aim reticle)
           for (let ci = 0; ci < cars.length; ci++) {
             const c = cars[ci];
             const cx = c.position.x - muzzle.x;
             const cy = c.position.y + 0.9 - muzzle.y;
             const cz = c.position.z - muzzle.z;
             const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
-            if (proj > 0.8 && proj < bestDist) {
+            if (proj > 0.6 && proj < bestDist) {
               const px = cx - rayDir.x * proj;
               const py = cy - rayDir.y * proj;
               const pz = cz - rayDir.z * proj;
-              if (px * px + py * py + pz * pz <= 2.3 * 2.3) {
+              if (px * px + py * py + pz * pz <= 2.2 * 2.2) {
                 bestDist = proj;
                 hitBarrelIdx = -1;
                 hitNpcIdx = -1;
+                hitNpcHead = false;
                 hitCarIdx = ci;
+              }
+            }
+          }
+
+          // Check Helicopters & Tanks (gunfire can now genuinely damage & destroy them!)
+          let hitHeliIdx = -1;
+          let hitTankIdx = -1;
+          for (let hi = 0; hi < helicopters.length; hi++) {
+            const hh = helicopters[hi];
+            const cx = hh.position.x - muzzle.x;
+            const cy = hh.position.y + 1.8 - muzzle.y;
+            const cz = hh.position.z - muzzle.z;
+            const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
+            if (proj > 0.6 && proj < bestDist) {
+              const px = cx - rayDir.x * proj;
+              const py = cy - rayDir.y * proj;
+              const pz = cz - rayDir.z * proj;
+              if (px * px + py * py + pz * pz <= 3.1 * 3.1) {
+                bestDist = proj;
+                hitBarrelIdx = -1;
+                hitNpcIdx = -1;
+                hitCarIdx = -1;
+                hitTankIdx = -1;
+                hitHeliIdx = hi;
+              }
+            }
+          }
+          for (let ti = 0; ti < tanks.length; ti++) {
+            const tk = tanks[ti];
+            const cx = tk.position.x - muzzle.x;
+            const cy = tk.position.y + 1.4 - muzzle.y;
+            const cz = tk.position.z - muzzle.z;
+            const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
+            if (proj > 0.6 && proj < bestDist) {
+              const px = cx - rayDir.x * proj;
+              const py = cy - rayDir.y * proj;
+              const pz = cz - rayDir.z * proj;
+              if (px * px + py * py + pz * pz <= 3.0 * 3.0) {
+                bestDist = proj;
+                hitBarrelIdx = -1;
+                hitNpcIdx = -1;
+                hitCarIdx = -1;
+                hitHeliIdx = -1;
+                hitTankIdx = ti;
               }
             }
           }
@@ -1077,15 +1616,18 @@ export function stepSimulation(
             const cy = pr.position.y - muzzle.y;
             const cz = pr.position.z - muzzle.z;
             const proj = cx * rayDir.x + cy * rayDir.y + cz * rayDir.z;
-            if (proj > 0.5 && proj < bestDist) {
+            if (proj > 0.4 && proj < bestDist) {
               const px = cx - rayDir.x * proj;
               const py = cy - rayDir.y * proj;
               const pz = cz - rayDir.z * proj;
-              if (px * px + py * py + pz * pz <= 1.25 * 1.25) {
+              if (px * px + py * py + pz * pz <= 1.2 * 1.2) {
                 bestDist = proj;
                 hitBarrelIdx = -1;
                 hitNpcIdx = -1;
+                hitNpcHead = false;
                 hitCarIdx = -1;
+                hitHeliIdx = -1;
+                hitTankIdx = -1;
                 hitPropIdx = pi;
               }
             }
@@ -1097,27 +1639,31 @@ export function stepSimulation(
             start: muzzle.clone(),
             end: endPt,
             color: spec.tracerColor,
-            timer: state.activeWeapon === 'railgun' ? 0.22 : 0.085,
+            timer: state.activeWeapon === 'railgun' ? 0.22 : 0.075,
           });
 
           if (hitBarrelIdx >= 0) {
             const br = barrels[hitBarrelIdx];
             hitSomething = true;
+            state.bulletImpacts.push({ pos: endPt.clone(), kind: 'metal' });
             br.health -= spec.damage;
             if (br.health <= 0 && br.respawnTimer <= 0) {
-              detonateBarrel(state, br, props, cars, barrels, npcs);
+              detonateBarrel(state, br, props, cars, barrels, npcs, boats, helicopters, tanks);
             }
           } else if (hitNpcIdx >= 0) {
             const npc = npcs[hitNpcIdx];
             hitSomething = true;
-            npc.health -= spec.damage;
+            const dmg = hitNpcHead ? spec.damage * 2.2 : spec.damage;
+            if (hitNpcHead) scoredHeadshot = true;
+            state.bulletImpacts.push({ pos: endPt.clone(), kind: 'flesh' });
+            npc.health -= dmg;
             npc.panicTimer = 6.0;
             if (npc.health <= 0) {
               npc.respawnTimer = 14.0;
               npc.group.visible = false;
               state.kills += 1;
               if (npc.hostile) {
-                state.cash += 150;
+                state.cash += hitNpcHead ? 225 : 150;
                 addWantedHeat(state, 7);
               } else {
                 addWantedHeat(state, 24);
@@ -1126,6 +1672,7 @@ export function stepSimulation(
           } else if (hitCarIdx >= 0) {
             const c = cars[hitCarIdx];
             hitSomething = true;
+            state.bulletImpacts.push({ pos: endPt.clone(), kind: 'metal' });
             const imp =
               state.activeWeapon === 'railgun'
                 ? 22
@@ -1135,35 +1682,68 @@ export function stepSimulation(
             c.velocity.addScaledVector(rayDir, imp);
             c.velocity.y = Math.max(c.velocity.y, imp * 0.25);
             c.stunTimer = Math.max(c.stunTimer, 1.8);
-            c.health -= spec.damage * 0.72;
+            c.health -= spec.damage * 0.85;
             addWantedHeat(state, 4);
             if (state.activeWeapon === 'railgun') {
               state.explosions.push({ pos: endPt.clone(), scale: 0.95, kind: 'plasma' });
             }
-            if (c.health <= 0) {
-              c.health = c.style === 'heavy' ? 180 : 100;
-              state.explosions.push({ pos: c.position.clone(), scale: 1.45, kind: 'fire' });
-              triggerShockwave(state, c.position, props, cars, barrels, npcs, -1, 'fire');
-              addWantedHeat(state, 18);
-              state.cash += 120;
+            if (c.health <= 0 && !c.destroyed) {
+              destroyCar(state, c, props, cars, barrels, npcs, boats, helicopters, tanks);
+            }
+          } else if (hitHeliIdx >= 0) {
+            const hh = helicopters[hitHeliIdx];
+            hitSomething = true;
+            state.bulletImpacts.push({ pos: endPt.clone(), kind: 'metal' });
+            hh.health -= spec.damage * 0.7;
+            if (hh.health <= 0 && !hh.destroyed) {
+              hh.destroyed = true;
+              charVehicleMeshes(hh.group);
+              triggerShockwave(state, hh.position, props, cars, barrels, npcs, -1, 'fire', helicopters, tanks, boats);
+              addWantedHeat(state, 22);
+              state.cash += 250;
+            }
+          } else if (hitTankIdx >= 0) {
+            const tk = tanks[hitTankIdx];
+            hitSomething = true;
+            state.bulletImpacts.push({ pos: endPt.clone(), kind: 'metal' });
+            tk.health -= spec.damage * 0.35;
+            if (tk.health <= 0 && !tk.destroyed) {
+              tk.destroyed = true;
+              charVehicleMeshes(tk.group);
+              triggerShockwave(state, tk.position, props, cars, barrels, npcs, -1, 'fire', helicopters, tanks, boats);
+              addWantedHeat(state, 28);
+              state.cash += 400;
             }
           } else if (hitPropIdx >= 0) {
             const pr = props[hitPropIdx];
             hitSomething = true;
+            state.bulletImpacts.push({ pos: endPt.clone(), kind: 'metal' });
             const imp = state.activeWeapon === 'railgun' ? 28 : 11;
             pr.velocity.addScaledVector(rayDir, imp);
             pr.velocity.y = Math.max(pr.velocity.y, 4.5);
             if (state.activeWeapon === 'railgun') {
               state.explosions.push({ pos: endPt.clone(), scale: 0.85, kind: 'plasma' });
             }
-          } else if (state.activeWeapon === 'railgun') {
-            state.explosions.push({ pos: endPt.clone(), scale: 0.75, kind: 'plasma' });
+          } else {
+            const endSurf = getSurfaceInfo(endPt.x, endPt.z);
+            if (endSurf.isWater && endPt.y <= endSurf.waterY + 0.6) {
+              state.waterSplashQueue.push({ pos: new THREE.Vector3(endPt.x, endSurf.waterY, endPt.z), scale: 0.45 });
+            } else if (hitGround || bestDist < spec.range - 0.1) {
+              state.bulletImpacts.push({ pos: endPt.clone(), kind: 'concrete' });
+            }
+            if (state.activeWeapon === 'railgun') {
+              state.explosions.push({ pos: endPt.clone(), scale: 0.75, kind: 'plasma' });
+            }
           }
         }
 
         if (hitSomething) {
-          state.hitMarkerTimer = 0.18;
+          state.hitMarkerTimer = 0.2;
           state.justHitTarget = true;
+          if (scoredHeadshot) {
+            state.headshotMarkerTimer = 0.36;
+            state.justHeadshot = true;
+          }
         }
         // Startle nearby citizens
         for (let ni = 0; ni < npcs.length; ni++) {
@@ -1175,14 +1755,18 @@ export function stepSimulation(
       }
     }
 
-    const candidateDist = findGrappleTarget(
-      state.position,
-      camYaw,
-      camPitch,
-      colliders,
-      _hitPt,
-      _hitNormal
-    );
+    const candidateDist = state.isSwimming
+      ? null
+      : findGrappleTarget(
+          state.position,
+          camYaw,
+          camPitch,
+          colliders,
+          _hitPt,
+          _hitNormal,
+          cameraPos,
+          cameraForward
+        );
     if (candidateDist !== null) {
       if (!state.candidateHit) state.candidateHit = new THREE.Vector3();
       if (!state.candidateNormal) state.candidateNormal = new THREE.Vector3();
@@ -1197,7 +1781,7 @@ export function stepSimulation(
       if (state.candidateHit && candidateDist !== null) {
         state.ropeActive = true;
         state.ropeAnchor.copy(state.candidateHit);
-        state.ropeRestLength = THREE.MathUtils.clamp(candidateDist * 0.86, 5.5, 135.0);
+        state.ropeRestLength = THREE.MathUtils.clamp(candidateDist * 0.88, 5.5, 145.0);
         state.ropeTension = 0.25;
         state.justLatched = true;
         if (state.grounded) {
@@ -1205,12 +1789,13 @@ export function stepSimulation(
           state.grounded = false;
         }
       } else if (state.ropeShotFlashTimer <= 0) {
-        const aimPitch = THREE.MathUtils.clamp(camPitch + 0.22, -0.2, 1.0);
-        const cp = Math.cos(aimPitch);
-        _dir.set(-Math.sin(camYaw) * cp, Math.sin(aimPitch), -Math.cos(camYaw) * cp).normalize();
-        state.ropeShotTarget.copy(state.position).addScaledVector(_dir, 55);
-        state.ropeShotTarget.y = Math.max(1.5, state.ropeShotTarget.y);
-        state.ropeShotFlashTimer = 0.16;
+        const missDir = cameraForward
+          ? cameraForward
+          : _dir.set(-Math.sin(camYaw) * Math.cos(camPitch), Math.sin(camPitch), -Math.cos(camYaw) * Math.cos(camPitch)).normalize();
+        const missOrig = cameraPos ? cameraPos : state.position;
+        state.ropeShotTarget.copy(missOrig).addScaledVector(missDir, 55);
+        state.ropeShotTarget.y = Math.max(0.5, state.ropeShotTarget.y);
+        state.ropeShotFlashTimer = 0.14;
       }
     } else if (!input.ropeHeld && state.ropeActive) {
       state.ropeActive = false;
@@ -1257,20 +1842,39 @@ export function stepSimulation(
     const h = dt / steps;
 
     for (let s = 0; s < steps; s++) {
-      state.velocity.y -= GRAVITY * h;
+      const preSurf = getSurfaceInfo(state.position.x, state.position.z);
+      const inWater = preSurf.isWater && state.position.y <= preSurf.waterY + 0.15;
+      state.isSwimming = inWater && !state.ropeActive;
 
-      if (state.grounded) {
-        const baseSpd = input.reelHeld ? 25.0 : 15.0;
-        const targetSpeed = baseSpd * charProfile.speedMult * (state.aimActive ? 0.65 : 1.0);
-        const targetVx = _moveDir.x * targetSpeed;
-        const targetVz = _moveDir.z * targetSpeed;
-        const accelRate = _moveDir.lengthSq() > 0.01 ? 14.0 : 10.0;
-        state.velocity.x += (targetVx - state.velocity.x) * Math.min(1, accelRate * h);
-        state.velocity.z += (targetVz - state.velocity.z) * Math.min(1, accelRate * h);
+      if (state.isSwimming) {
+        // Real Swimming Buoyancy — Hero floats chest-deep and swims across ocean/river/lake!
+        const swimTargetY = preSurf.waterY - 1.12;
+        const bob = (swimTargetY - state.position.y) * 9.0;
+        state.velocity.y += (bob - state.velocity.y * 4.5) * h;
+
+        const swimSpd = input.reelHeld ? 10.5 : 7.0;
+        state.velocity.x += (_moveDir.x * swimSpd - state.velocity.x) * Math.min(1, 5.5 * h);
+        state.velocity.z += (_moveDir.z * swimSpd - state.velocity.z) * Math.min(1, 5.5 * h);
+
+        if (input.ascendHeld && state.position.y > preSurf.waterY - 1.3) {
+          state.velocity.y += 4.5 * h;
+        }
       } else {
-        const airForce = state.ropeActive ? 38.0 : 19.0;
-        state.velocity.x += _moveDir.x * airForce * h;
-        state.velocity.z += _moveDir.z * airForce * h;
+        state.velocity.y -= GRAVITY * h;
+
+        if (state.grounded) {
+          const baseSpd = input.reelHeld ? 25.0 : 15.0;
+          const targetSpeed = baseSpd * charProfile.speedMult * (state.aimActive ? 0.65 : 1.0);
+          const targetVx = _moveDir.x * targetSpeed;
+          const targetVz = _moveDir.z * targetSpeed;
+          const accelRate = _moveDir.lengthSq() > 0.01 ? 14.0 : 10.0;
+          state.velocity.x += (targetVx - state.velocity.x) * Math.min(1, accelRate * h);
+          state.velocity.z += (targetVz - state.velocity.z) * Math.min(1, accelRate * h);
+        } else {
+          const airForce = state.ropeActive ? 38.0 : 19.0;
+          state.velocity.x += _moveDir.x * airForce * h;
+          state.velocity.z += _moveDir.z * airForce * h;
+        }
       }
 
       if (state.ropeActive) {
@@ -1340,19 +1944,28 @@ export function stepSimulation(
         state.velocity.z = Math.max(0, state.velocity.z);
       }
 
-      const onPlaza = state.position.x * state.position.x + state.position.z * state.position.z < 8.6 * 8.6;
-      const floorY = onPlaza ? 0.28 : 0.04;
+      // Authoritative surface height: plaza, sidewalks, bridges, Del Verano Pier, Marina Jetty, AND Sierra Kronos mountains!
+      const surf = getSurfaceInfo(state.position.x, state.position.z);
+      const floorY = surf.groundY;
       state.grounded = false;
-      state.groundY = floorY;
+      state.groundY = surf.isWater ? surf.waterY : floorY;
 
-      if (state.position.y <= floorY) {
-        state.position.y = floorY;
-        if (state.velocity.y < 0) state.velocity.y = 0;
-        state.grounded = true;
-        if (state.slamPendingImpact) {
-          state.slamPendingImpact = false;
-          triggerShockwave(state, state.position, props, cars, barrels, npcs, -1);
+      if (!surf.isWater) {
+        // Allow climbing straight out of water onto low shoreline / pier edge!
+        const stepUpTol = state.isSwimming ? 1.75 : 0.0;
+        if (state.position.y <= floorY && state.position.y >= floorY - stepUpTol - 2.0) {
+          state.position.y = floorY;
+          if (state.velocity.y < 0) state.velocity.y = 0;
+          state.grounded = true;
+          state.isSwimming = false;
+          if (state.slamPendingImpact) {
+            state.slamPendingImpact = false;
+            triggerShockwave(state, state.position, props, cars, barrels, npcs, -1, 'slam', helicopters, tanks, boats);
+          }
         }
+      } else if (state.slamPendingImpact && state.position.y <= surf.waterY + 0.1) {
+        state.slamPendingImpact = false;
+        state.waterSplashQueue.push({ pos: new THREE.Vector3(state.position.x, surf.waterY, state.position.z), scale: 1.55 });
       }
 
       for (let i = 0; i < colliders.length; i++) {
@@ -1410,7 +2023,16 @@ export function stepSimulation(
     }
 
     const horizSpeedSq = state.velocity.x * state.velocity.x + state.velocity.z * state.velocity.z;
-    if (horizSpeedSq > 1.2) {
+    const combatAimFacing =
+      WEAPONS[state.activeWeapon].isGun &&
+      (state.aimActive || input.fireHeld || state.fireCooldown > 0.02);
+    if (combatAimFacing) {
+      const targetYaw = camYaw + Math.PI;
+      let diff = targetYaw - state.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      state.yaw += diff * Math.min(1, 20 * dt);
+    } else if (horizSpeedSq > 1.2) {
       const targetYaw = Math.atan2(state.velocity.x, state.velocity.z);
       let diff = targetYaw - state.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1493,14 +2115,50 @@ export function stepSimulation(
     }
   }
 
-  // Update Tank Cannon Shells (explosions on ground, building, or car hit!)
+  // Idle Boat gentle buoyancy wave bobbing
+  for (let i = 0; i < boats.length; i++) {
+    const boat = boats[i];
+    if (boat.playerDriven) continue;
+    boat.bobPhase += dt * 1.45;
+    boat.position.y = boat.waterBaseY + Math.sin(boat.bobPhase) * 0.14;
+    boat.roll = Math.cos(boat.bobPhase * 0.72) * 0.025;
+    boat.forwardSpeed *= Math.max(0, 1 - 1.2 * dt);
+    boat.group.position.copy(boat.position);
+    boat.group.rotation.order = 'YXZ';
+    boat.group.rotation.set(0, boat.yaw, boat.roll);
+  }
+
+  // Persistent rising dark smoke / ember flame on destroyed cars & helicopters
+  for (let i = 0; i < cars.length; i++) {
+    const c = cars[i];
+    if (!c.destroyed) continue;
+    c.smokeTimer -= dt;
+    if (c.smokeTimer <= 0) {
+      c.smokeTimer = 0.22;
+      state.wreckSmokeQueue.push({ pos: c.position.clone(), burning: true });
+    }
+  }
+  for (let i = 0; i < helicopters.length; i++) {
+    const hh = helicopters[i];
+    if (!hh.destroyed) continue;
+    hh.smokeTimer -= dt;
+    if (hh.smokeTimer <= 0) {
+      hh.smokeTimer = 0.26;
+      state.wreckSmokeQueue.push({ pos: hh.position.clone(), burning: true });
+    }
+  }
+
+  // Update Tank Cannon Shells (explosions on terrain, building, car, helicopter, tank, OR water splash!)
   for (let i = state.shells.length - 1; i >= 0; i--) {
     const shell = state.shells[i];
     shell.life -= dt;
-    shell.velocity.y -= GRAVITY * 0.25 * dt;
+    shell.velocity.y -= GRAVITY * 0.28 * dt;
     shell.position.addScaledVector(shell.velocity, dt);
 
-    let exploded = shell.life <= 0 || shell.position.y <= 0.2;
+    const shellSurf = getSurfaceInfo(shell.position.x, shell.position.z);
+    let exploded = shell.life <= 0 || shell.position.y <= (shellSurf.isWater ? shellSurf.waterY : shellSurf.groundY + 0.15);
+    let hitWater = shellSurf.isWater && shell.position.y <= shellSurf.waterY + 0.25;
+
     if (!exploded) {
       for (let bIdx = 0; bIdx < colliders.length; bIdx++) {
         const b = colliders[bIdx];
@@ -1512,21 +2170,36 @@ export function stepSimulation(
           shell.position.y < b.maxY
         ) {
           exploded = true;
+          hitWater = false;
           break;
         }
       }
     }
     if (!exploded) {
       for (let cIdx = 0; cIdx < cars.length; cIdx++) {
-        if (shell.position.distanceToSquared(cars[cIdx].position) < 9.0) {
+        if (shell.position.distanceToSquared(cars[cIdx].position) < 10.5) {
           exploded = true;
+          hitWater = false;
+          break;
+        }
+      }
+    }
+    if (!exploded) {
+      for (let hIdx = 0; hIdx < helicopters.length; hIdx++) {
+        if (shell.position.distanceToSquared(helicopters[hIdx].position) < 14.0) {
+          exploded = true;
+          hitWater = false;
           break;
         }
       }
     }
 
     if (exploded) {
-      triggerShockwave(state, shell.position, props, cars, barrels, npcs, -1, 'fire');
+      if (hitWater) {
+        state.waterSplashQueue.push({ pos: new THREE.Vector3(shell.position.x, shellSurf.waterY, shell.position.z), scale: 2.3 });
+      } else {
+        triggerShockwave(state, shell.position, props, cars, barrels, npcs, -1, 'fire', helicopters, tanks, boats);
+      }
       state.shells.splice(i, 1);
     }
   }
@@ -1569,7 +2242,7 @@ export function stepSimulation(
       }
 
       if (car.stunTimer <= 0) {
-        if (car.baseSpeed > 0) {
+        if (!car.destroyed && car.baseSpeed > 0) {
           if (car.axis === 'z') {
             car.position.x = car.laneCoord;
             car.yaw = car.dir === 1 ? 0 : Math.PI;
@@ -1577,22 +2250,31 @@ export function stepSimulation(
             car.position.z = car.laneCoord;
             car.yaw = car.dir === 1 ? Math.PI / 2 : -Math.PI / 2;
           }
+          car.group.rotation.set(0, car.yaw, 0);
         }
-        car.group.rotation.set(0, car.yaw, 0);
-        car.position.y = 0.04;
+        const restSurf = getSurfaceInfo(car.position.x, car.position.z);
+        car.position.y = restSurf.isWater ? restSurf.waterY - 1.3 : restSurf.groundY;
         car.velocity.set(0, 0, 0);
         car.angularVelocity.set(0, 0, 0);
       }
-    } else if (car.baseSpeed > 0) {
-      car.position.y = 0.04;
+    } else if (!car.destroyed && car.baseSpeed > 0) {
       if (car.axis === 'z') {
         car.position.z += car.dir * car.baseSpeed * dt;
-        if (car.position.z > 210) car.position.z = -210;
-        if (car.position.z < -210) car.position.z = 210;
+        if (car.position.z > 340) car.position.z = -340;
+        if (car.position.z < -340) car.position.z = 340;
       } else {
         car.position.x += car.dir * car.baseSpeed * dt;
-        if (car.position.x > 210) car.position.x = -210;
-        if (car.position.x < -210) car.position.x = 210;
+        if (car.position.x > 420) car.position.x = -420;
+        if (car.position.x < -420) car.position.x = 420;
+      }
+      const aiSurf = getSurfaceInfo(car.position.x, car.position.z);
+      if (aiSurf.isWater) {
+        // Turn traffic around instead of driving over open ocean!
+        car.dir = car.dir === 1 ? -1 : 1;
+        car.yaw = car.axis === 'z' ? (car.dir === 1 ? 0 : Math.PI) : car.dir === 1 ? Math.PI / 2 : -Math.PI / 2;
+        car.group.rotation.set(0, car.yaw, 0);
+      } else {
+        car.position.y = aiSurf.groundY;
       }
     }
 
@@ -1719,11 +2401,23 @@ export function stepSimulation(
     const toHeroZ = state.position.z - npc.position.z;
     const dist = Math.hypot(toHeroX, toHeroZ);
 
-    if (npc.hostile && dist < 36 && state.position.y < 14) {
+    if (npc.hostile && dist < 38 && state.position.y < 14) {
       const aimX = dist > 0.1 ? toHeroX / dist : 0;
       const aimZ = dist > 0.1 ? toHeroZ / dist : 1;
       npc.group.rotation.y = Math.atan2(aimX, aimZ);
-      if (dist > 14) {
+
+      // TRUE LINE-OF-SIGHT WALL CHECK: guards cannot shoot straight through skyscrapers!
+      const npcEye = _origin.set(npc.position.x, npc.position.y + 1.45, npc.position.z);
+      const losDir = _dir.set(toHeroX, state.position.y + 1.1 - npcEye.y, toHeroZ);
+      const losDist = losDir.length();
+      let hasLineOfSight = true;
+      if (losDist > 0.5) {
+        losDir.divideScalar(losDist);
+        const wallT = raycastBuildings(npcEye, losDir, losDist - 0.5, colliders, _hitPt, _hitNormal, 0.4);
+        if (wallT !== null) hasLineOfSight = false;
+      }
+
+      if (dist > 14 || !hasLineOfSight) {
         dirX = aimX;
         dirZ = aimZ;
         spd = 3.8;
@@ -1731,7 +2425,7 @@ export function stepSimulation(
         spd = 0;
       }
       npc.fireCooldown -= dt;
-      if (npc.fireCooldown <= 0) {
+      if (npc.fireCooldown <= 0 && hasLineOfSight) {
         npc.fireCooldown = 1.5;
         if (state.tracers.length < 24) {
           state.tracers.push({
@@ -1741,7 +2435,7 @@ export function stepSimulation(
             timer: 0.14,
           });
         }
-        if (dist < 30 && !state.activeVehicle) {
+        if (dist < 32 && !state.activeVehicle) {
           applyPlayerDamage(state, 6);
         }
       }
@@ -1752,16 +2446,25 @@ export function stepSimulation(
     }
 
     if (spd > 0.1) {
-      npc.position.x += dirX * spd * dt;
-      npc.position.z += dirZ * spd * dt;
-      npc.walkPhase += dt * spd * 2.4;
-      npc.group.position.set(
-        npc.position.x,
-        0.04 + Math.abs(Math.sin(npc.walkPhase)) * 0.06,
-        npc.position.z
-      );
-      if (!npc.hostile) {
-        npc.group.rotation.y = Math.atan2(dirX, dirZ);
+      const nextNpcX = npc.position.x + dirX * spd * dt;
+      const nextNpcZ = npc.position.z + dirZ * spd * dt;
+      const npcSurf = getSurfaceInfo(nextNpcX, nextNpcZ);
+      // Keep NPCs from walking into water or inside skyscraper walls!
+      if (!npcSurf.isWater && !isInsideBuildingSide(nextNpcX, npcSurf.groundY, nextNpcZ, 0.55, colliders)) {
+        npc.position.x = nextNpcX;
+        npc.position.z = nextNpcZ;
+        npc.position.y = npcSurf.groundY;
+        npc.walkPhase += dt * spd * 2.4;
+        npc.group.position.set(
+          npc.position.x,
+          npc.position.y + Math.abs(Math.sin(npc.walkPhase)) * 0.05,
+          npc.position.z
+        );
+        if (!npc.hostile) {
+          npc.group.rotation.y = Math.atan2(dirX, dirZ);
+        }
+      } else {
+        npc.dir = npc.dir === 1 ? -1 : 1;
       }
       if (
         Math.abs(npc.position.x - npc.home.x) > 26 ||
@@ -1812,10 +2515,9 @@ export function stepSimulation(
     }
   }
 
-  // Interactive GTA Service Zones (Pay 'n' Spray & Ammu-Nation)
+  // Interactive GTA Service Zones (Pay 'n' Spray & Ammu-Nation — painted floor stencil stays flat & unrotated)
   for (let i = 0; i < serviceZones.length; i++) {
     const z = serviceZones[i];
-    z.ringMesh.rotation.z += dt * 1.1;
     if (z.cooldown > 0) {
       z.cooldown = Math.max(0, z.cooldown - dt);
       continue;
@@ -2064,19 +2766,88 @@ function resolveHeroCarCollision(
   }
 }
 
+/** Darkens destroyed vehicle paint/trim into authentic burnt-out charred soot metal */
+function charVehicleMeshes(group: THREE.Group) {
+  group.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      const next = mats.map((m) => {
+        if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+          const cloned = m.clone();
+          cloned.color.setHex(0x1f1d1b);
+          cloned.roughness = 0.96;
+          cloned.metalness = 0.14;
+          cloned.emissive.setHex(0x000000);
+          if ('clearcoat' in cloned) {
+            (cloned as THREE.MeshPhysicalMaterial).clearcoat = 0;
+          }
+          return cloned;
+        }
+        return m;
+      });
+      child.material = Array.isArray(child.material) ? next : next[0];
+    }
+  });
+}
+
+function destroyCar(
+  state: HeroPhysicsState,
+  car: TrafficCar,
+  props: DynamicPropBody[],
+  cars: TrafficCar[],
+  barrels: ExplosiveBarrel[],
+  npcs: NpcCitizen[],
+  boats?: BoatVehicle[],
+  helicopters?: HelicopterVehicle[],
+  tanks?: TankVehicle[]
+) {
+  if (car.destroyed) return;
+  car.destroyed = true;
+  car.health = 0;
+  car.baseSpeed = 0;
+  car.forwardSpeed = 0;
+  car.smokeTimer = 0.05;
+  charVehicleMeshes(car.group);
+
+  // If player was inside the burning car, eject & inflict heavy blast damage!
+  if (car.playerDriven) {
+    car.playerDriven = false;
+    state.activeVehicle = null;
+    state.position.set(car.position.x + 2.8, car.position.y + 1.2, car.position.z);
+    state.velocity.set(4.5, 8.5, 0);
+    applyPlayerDamage(state, 42);
+  }
+
+  // Launch wreck upwards with violent spin
+  car.velocity.y = Math.max(car.velocity.y, 11.5);
+  car.angularVelocity.set(
+    (Math.random() - 0.5) * 4.2,
+    (Math.random() - 0.5) * 4.5,
+    (Math.random() - 0.5) * 3.8
+  );
+  car.stunTimer = 4.5;
+
+  addWantedHeat(state, 18);
+  state.cash += 120;
+  triggerShockwave(state, car.position, props, cars, barrels, npcs, -1, 'fire', helicopters, tanks, boats);
+}
+
 function detonateBarrel(
   state: HeroPhysicsState,
   barrel: ExplosiveBarrel,
   props: DynamicPropBody[],
   cars: TrafficCar[],
   barrels: ExplosiveBarrel[],
-  npcs: NpcCitizen[]
+  npcs: NpcCitizen[],
+  boats?: BoatVehicle[],
+  helicopters?: HelicopterVehicle[],
+  tanks?: TankVehicle[]
 ) {
   barrel.respawnTimer = 18.0;
   barrel.group.visible = false;
   state.cash += 50;
   addWantedHeat(state, 10);
-  triggerShockwave(state, barrel.position, props, cars, barrels, npcs, -1, 'fire');
+  triggerShockwave(state, barrel.position, props, cars, barrels, npcs, -1, 'fire', helicopters, tanks, boats);
 }
 
 function triggerShockwave(
@@ -2087,22 +2858,30 @@ function triggerShockwave(
   barrels: ExplosiveBarrel[],
   npcs: NpcCitizen[],
   excludeCarIndex: number,
-  explosionKind: 'fire' | 'plasma' | 'slam' = 'slam'
+  explosionKind: 'fire' | 'plasma' | 'slam' = 'slam',
+  helicopters?: HelicopterVehicle[],
+  tanks?: TankVehicle[],
+  boats?: BoatVehicle[]
 ) {
+  const surf = getSurfaceInfo(origin.x, origin.z);
   state.shockwaveJustTriggered = origin.clone();
-  state.explosions.push({
-    pos: origin.clone(),
-    scale: explosionKind === 'fire' ? 1.55 : 1.15,
-    kind: explosionKind,
-  });
-  const radius = 21.0;
+  if (surf.isWater && origin.y < surf.waterY + 1.5) {
+    state.explosions.push({ pos: new THREE.Vector3(origin.x, surf.waterY, origin.z), scale: 1.85, kind: 'splash' });
+  } else {
+    state.explosions.push({
+      pos: origin.clone(),
+      scale: explosionKind === 'fire' ? 1.65 : 1.15,
+      kind: explosionKind,
+    });
+  }
+  const radius = explosionKind === 'fire' ? 24.0 : 19.0;
 
   // Chain-detonate nearby explosive barrels
   for (let i = 0; i < barrels.length; i++) {
     const br = barrels[i];
     if (br.respawnTimer > 0) continue;
-    if (br.position.distanceToSquared(origin) < 11.5 * 11.5) {
-      detonateBarrel(state, br, props, cars, barrels, npcs);
+    if (br.position.distanceToSquared(origin) < 12.5 * 12.5) {
+      detonateBarrel(state, br, props, cars, barrels, npcs, boats, helicopters, tanks);
     }
   }
 
@@ -2111,8 +2890,8 @@ function triggerShockwave(
     const npc = npcs[i];
     if (npc.respawnTimer > 0) continue;
     const dSq = npc.position.distanceToSquared(origin);
-    if (dSq < 15 * 15) {
-      npc.health -= explosionKind === 'fire' ? 95 : 55;
+    if (dSq < 16 * 16) {
+      npc.health -= explosionKind === 'fire' ? 115 : 55;
       npc.panicTimer = 6.0;
       if (npc.health <= 0) {
         npc.respawnTimer = 14.0;
@@ -2149,8 +2928,9 @@ function triggerShockwave(
     }
   }
 
+  // REAL GTA VEHICLE BLAST DAMAGE & CHAIN-REACTION DESTRUCTION!
   for (let i = 0; i < cars.length; i++) {
-    if (i === excludeCarIndex || cars[i].playerDriven) continue;
+    if (i === excludeCarIndex) continue;
     const car = cars[i];
     const dx = car.position.x - origin.x;
     const dz = car.position.z - origin.z;
@@ -2160,15 +2940,57 @@ function triggerShockwave(
       const falloff = Math.max(0.25, 1 - totalDist / radius);
       const nx = horizDist > 0.05 ? dx / horizDist : car.dir;
       const nz = horizDist > 0.05 ? dz / horizDist : 0;
-      car.velocity.x += nx * 22 * falloff;
-      car.velocity.z += nz * 22 * falloff;
-      car.velocity.y = Math.max(car.velocity.y, 11.5 * falloff);
+      car.velocity.x += nx * 24 * falloff;
+      car.velocity.z += nz * 24 * falloff;
+      car.velocity.y = Math.max(car.velocity.y, 12.5 * falloff);
       car.angularVelocity.set(
-        (Math.random() - 0.5) * 4.5,
-        (Math.random() - 0.5) * 5.0,
-        (Math.random() - 0.5) * 4.5
+        (Math.random() - 0.5) * 4.8,
+        (Math.random() - 0.5) * 5.2,
+        (Math.random() - 0.5) * 4.8
       );
-      car.stunTimer = 3.2;
+      car.stunTimer = Math.max(car.stunTimer, 3.4);
+
+      if (!car.destroyed && explosionKind !== 'slam') {
+        const blastDmg = (explosionKind === 'fire' ? 145 : 75) * falloff;
+        car.health -= blastDmg;
+        if (car.health <= 0) {
+          destroyCar(state, car, props, cars, barrels, npcs, boats, helicopters, tanks);
+        }
+      }
+    }
+  }
+
+  // Blast damage to Helicopters & Tanks
+  if (helicopters && explosionKind !== 'slam') {
+    for (let i = 0; i < helicopters.length; i++) {
+      const hh = helicopters[i];
+      if (hh.destroyed) continue;
+      const dist = hh.position.distanceTo(origin);
+      if (dist < radius) {
+        hh.health -= 120 * Math.max(0.25, 1 - dist / radius);
+        if (hh.health <= 0) {
+          hh.destroyed = true;
+          charVehicleMeshes(hh.group);
+          state.cash += 250;
+          addWantedHeat(state, 20);
+        }
+      }
+    }
+  }
+  if (tanks && explosionKind !== 'slam') {
+    for (let i = 0; i < tanks.length; i++) {
+      const tk = tanks[i];
+      if (tk.destroyed) continue;
+      const dist = tk.position.distanceTo(origin);
+      if (dist < radius) {
+        tk.health -= 95 * Math.max(0.25, 1 - dist / radius);
+        if (tk.health <= 0) {
+          tk.destroyed = true;
+          charVehicleMeshes(tk.group);
+          state.cash += 400;
+          addWantedHeat(state, 25);
+        }
+      }
     }
   }
 }

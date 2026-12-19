@@ -46,6 +46,13 @@ pub const GLB_LANDMARK_HOTEL: &str = "models/maps/hotel.glb";
 pub const GLB_LANDMARK_FIRE_STATION: &str = "models/maps/fire_station.glb";
 pub const GLB_LANDMARK_MALL: &str = "models/maps/shopping_mall.glb";
 pub const GLB_LANDMARK_STADIUM: &str = "models/maps/stadium.glb";
+pub const GLB_LANDMARK_AIRLINER: &str = "models/maps/airliner.glb";
+pub const GLB_LANDMARK_ATC_TOWER: &str = "models/maps/atc_tower.glb";
+pub const GLB_LANDMARK_CARGO_SHIP: &str = "models/maps/cargo_ship.glb";
+pub const GLB_LANDMARK_YACHT: &str = "models/maps/yacht.glb";
+pub const GLB_LANDMARK_LIFEGUARD: &str = "models/maps/lifeguard_tower.glb";
+pub const GLB_LANDMARK_BARN: &str = "models/maps/barn.glb";
+pub const GLB_MAP_PINE_TREE: &str = "models/maps/pine_tree.glb";
 
 pub const GLB_PROP_TRAFFIC_LIGHT: &str = "models/props/semaforo.glb";
 pub const GLB_PROP_STREET_LAMP: &str = "models/props/poste_luz.glb";
@@ -53,6 +60,7 @@ pub const GLB_PROP_HYDRANT: &str = "models/props/hydrant.glb";
 pub const GLB_PROP_BUS_STOP: &str = "models/props/bus_stop.glb";
 pub const GLB_PROP_BENCH: &str = "models/props/bench.glb";
 pub const GLB_PROP_BARREL: &str = "models/props/barrel.glb";
+pub const GLB_PROP_CONTAINER: &str = "models/props/shipping_container.glb";
 
 #[allow(dead_code)]
 pub const GLB_FULL_CITY_MAP: &str = "models/maps/city.glb";
