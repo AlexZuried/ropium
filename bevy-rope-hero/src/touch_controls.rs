@@ -6,9 +6,10 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::city::{CoreScore, MAP_HALF_EXTENT, RADAR_HALF_EXTENT};
 use crate::game_state::{
-    DrivingControlMode, GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter,
-    SHOP_ARMOR_VEST_PRICE, SHOP_MEDKIT_PRICE, StoryMissionState, UiTheme, WeaponKind,
-    WeaponLoadout,
+    DROP_ZONES, DrivingControlMode, GEM_CASH_EXCHANGE_CASH, GEM_CASH_EXCHANGE_GEMS, GamePhase,
+    GameSession, GameSettings, HubTab, PlayerProfileState, PlayerVitals, SHOP_ARMOR_VEST_PRICE,
+    SHOP_MEDKIT_PRICE, SelectedCharacter, StoryMissionState, TOTAL_ACHIEVEMENTS, UiTheme,
+    WeaponKind, WeaponLoadout,
 };
 use crate::hero::Hero;
 use crate::physics::{ActiveVehicle, RopeState, VehicleKind, WaypointState};
@@ -78,7 +79,9 @@ pub(crate) enum LeftControlKind {
 pub(crate) enum OverlayKind {
     Loading,
     MainMenu,
+    Hub,
     Settings,
+    Victory,
     Wasted,
     MapModal,
     VehicleBtn,
@@ -104,6 +107,24 @@ pub(crate) enum HudTextKind {
     SettingsSens,
     SettingsChar,
     SettingsStory,
+    SettingsArmory,
+    SettingsSupply,
+    SettingsExitMenu,
+    HubHeader,
+    HubStatus,
+    HubTab0,
+    HubTab1,
+    HubTab2,
+    HubTab3,
+    HubTab4,
+    HubSlot0,
+    HubSlot1,
+    HubSlot2,
+    HubSlot3,
+    HubSlot4,
+    HubSlot5,
+    VictoryTitle,
+    VictoryReward,
 }
 
 #[derive(Component)]
@@ -1168,7 +1189,7 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         ))
         .with_children(|panel| {
             panel.spawn((
-                Text::new("ROPIUM // TERMINAL"),
+                Text::new("ROPIUM"),
                 TextFont::from_font_size(24.0),
                 TextColor(Color::srgb(0.14, 0.98, 0.64)),
             ));
@@ -1187,7 +1208,7 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     BackgroundColor(Color::srgb(0.08, 0.84, 0.54)),
                 ))
                 .with_child((
-                    Text::new("> START GAME"),
+                    Text::new("PLAY NOW"),
                     TextFont::from_font_size(15.0),
                     TextColor(Color::srgb(0.02, 0.06, 0.08)),
                 ));
@@ -1236,7 +1257,7 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     TextColor(Color::srgb(0.98, 0.86, 0.32)),
                 ));
 
-            // Row 4: THEME | SETTINGS
+            // Row 4: THEME | GAME HUB
             panel
                 .spawn(Node {
                     width: Val::Percent(100.0),
@@ -1280,14 +1301,14 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                         BackgroundColor(Color::srgba(0.08, 0.13, 0.20, 0.92)),
                     ))
                     .with_child((
-                        Text::new("SETTINGS"),
+                        Text::new("GAME HUB"),
                         TextFont::from_font_size(12.0),
                         TextColor(Color::srgb(0.18, 0.98, 0.68)),
                     ));
                 });
         });
 
-    // ROPIUM Settings Modal Overlay (340x300 centered panel)
+    // ROPIUM Mobile Game Menu & Armory Hub (360x300 centered 2-column grid, 44px touch targets)
     commands
         .spawn((
             OverlayKind::Settings,
@@ -1296,10 +1317,10 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(50.0),
                 top: Val::Percent(50.0),
-                width: Val::Px(340.0),
+                width: Val::Px(360.0),
                 height: Val::Px(300.0),
                 margin: UiRect {
-                    left: Val::Px(-170.0),
+                    left: Val::Px(-180.0),
                     top: Val::Px(-150.0),
                     ..default()
                 },
@@ -1308,7 +1329,7 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 justify_content: JustifyContent::SpaceBetween,
                 padding: UiRect::all(Val::Px(12.0)),
                 border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(12.0)),
+                border_radius: BorderRadius::all(Val::Px(14.0)),
                 ..default()
             },
             BorderColor::all(Color::srgba(0.14, 0.98, 0.64, 0.85)),
@@ -1316,48 +1337,390 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         ))
         .with_children(|panel| {
             panel.spawn((
-                Text::new("ROPIUM // SETTINGS"),
-                TextFont::from_font_size(18.0),
+                Text::new("ROPIUM GAME MENU"),
+                TextFont::from_font_size(15.0),
                 TextColor(Color::srgb(0.14, 0.98, 0.64)),
             ));
 
-            let rows: [(HudTextKind, &str); 6] = [
-                (HudTextKind::SettingsTheme, "UI THEME: DARK"),
-                (HudTextKind::SettingsDriving, "DRIVING: GTA PEDALS"),
-                (HudTextKind::SettingsAudio, "AUDIO SFX: ON (80%)"),
-                (HudTextKind::SettingsSens, "SENSITIVITY: NORMAL"),
-                (HudTextKind::SettingsChar, "AGENT: VEX"),
-                (HudTextKind::SettingsStory, "STORY: SHADOW PROTOCOL"),
+            let grid_rows: [[(HudTextKind, &str); 2]; 4] = [
+                [
+                    (HudTextKind::SettingsTheme, "THEME: DARK"),
+                    (HudTextKind::SettingsDriving, "DRIVE: PEDALS"),
+                ],
+                [
+                    (HudTextKind::SettingsAudio, "AUDIO: ON"),
+                    (HudTextKind::SettingsSens, "LOOK: NORMAL"),
+                ],
+                [
+                    (HudTextKind::SettingsChar, "AGENT: VEX"),
+                    (HudTextKind::SettingsStory, "STORY: SHADOW"),
+                ],
+                [
+                    (HudTextKind::SettingsArmory, "ARMORY: +AMMO"),
+                    (HudTextKind::SettingsSupply, "SUPPLY: VEST $150"),
+                ],
             ];
 
-            for (kind, initial) in rows {
+            for pair in grid_rows {
                 panel
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(30.0),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(6.0)),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },
-                        BorderColor::all(Color::srgba(0.45, 0.62, 0.78, 0.55)),
-                        BackgroundColor(Color::srgba(0.08, 0.13, 0.22, 0.90)),
-                    ))
-                    .with_child((
-                        kind,
-                        Text::new(initial),
-                        TextFont::from_font_size(11.5),
-                        TextColor(Color::srgb(0.92, 0.97, 1.0)),
-                    ));
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(44.0),
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(8.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for (kind, initial) in pair {
+                            let is_shop = matches!(
+                                kind,
+                                HudTextKind::SettingsArmory | HudTextKind::SettingsSupply
+                            );
+                            row.spawn((
+                                Node {
+                                    width: Val::Percent(50.0),
+                                    height: Val::Px(44.0),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                                    padding: UiRect::horizontal(Val::Px(6.0)),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                BorderColor::all(if is_shop {
+                                    Color::srgba(0.98, 0.72, 0.22, 0.75)
+                                } else {
+                                    Color::srgba(0.45, 0.62, 0.78, 0.55)
+                                }),
+                                BackgroundColor(if is_shop {
+                                    Color::srgba(0.16, 0.12, 0.05, 0.92)
+                                } else {
+                                    Color::srgba(0.08, 0.13, 0.22, 0.90)
+                                }),
+                            ))
+                            .with_child((
+                                kind,
+                                Text::new(initial),
+                                TextFont::from_font_size(10.5),
+                                TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                            ));
+                        }
+                    });
             }
 
             panel
-                .spawn((
-                    Node {
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(44.0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|footer| {
+                    footer
+                        .spawn((
+                            Node {
+                                width: Val::Percent(50.0),
+                                height: Val::Px(44.0),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BorderColor::all(Color::srgba(0.94, 0.34, 0.34, 0.75)),
+                            BackgroundColor(Color::srgba(0.18, 0.05, 0.07, 0.92)),
+                        ))
+                        .with_child((
+                            HudTextKind::SettingsExitMenu,
+                            Text::new("EXIT TO MENU"),
+                            TextFont::from_font_size(11.5),
+                            TextColor(Color::srgb(1.0, 0.84, 0.84)),
+                        ));
+
+                    footer
+                        .spawn((
+                            Node {
+                                width: Val::Percent(50.0),
+                                height: Val::Px(44.0),
+                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.08, 0.84, 0.54)),
+                        ))
+                        .with_child((
+                            Text::new("RESUME GAME"),
+                            TextFont::from_font_size(12.5),
+                            TextColor(Color::srgb(0.02, 0.06, 0.08)),
+                        ));
+                });
+        });
+
+    // ROPIUM Mobile Game App Hub (460x304 centered, fits 820x360 landscape)
+    commands
+        .spawn((
+            OverlayKind::Hub,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                width: Val::Px(460.0),
+                height: Val::Px(304.0),
+                margin: UiRect {
+                    left: Val::Px(-230.0),
+                    top: Val::Px(-152.0),
+                    ..default()
+                },
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::FlexStart,
+                row_gap: Val::Px(6.0),
+                padding: UiRect {
+                    left: Val::Px(12.0),
+                    right: Val::Px(12.0),
+                    top: Val::Px(10.0),
+                    bottom: Val::Px(10.0),
+                },
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(14.0)),
+                ..default()
+            },
+            BorderColor::all(Color::srgba(0.14, 0.98, 0.64, 0.85)),
+            BackgroundColor(Color::srgba(0.03, 0.06, 0.10, 0.96)),
+        ))
+        .with_children(|panel| {
+            // Header (24px)
+            panel.spawn((
+                HudTextKind::HubHeader,
+                Node {
+                    height: Val::Px(24.0),
+                    ..default()
+                },
+                Text::new("ROPIUM HUB · LV1 · $500 · 65G"),
+                TextFont::from_font_size(13.5),
+                TextColor(Color::srgb(0.14, 0.98, 0.64)),
+            ));
+
+            // 5 Tabs Row (34px)
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(34.0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|tabs| {
+                    let tab_defs: [(HudTextKind, &str); 5] = [
+                        (HudTextKind::HubTab0, "LOBBY"),
+                        (HudTextKind::HubTab1, "LEVELS"),
+                        (HudTextKind::HubTab2, "REWARDS"),
+                        (HudTextKind::HubTab3, "SHOP"),
+                        (HudTextKind::HubTab4, "PROFILE"),
+                    ];
+                    for (kind, label) in tab_defs {
+                        tabs.spawn((
+                            Node {
+                                width: Val::Percent(20.0),
+                                height: Val::Px(34.0),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(7.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BorderColor::all(Color::srgba(0.32, 0.56, 0.72, 0.65)),
+                            BackgroundColor(Color::srgba(0.06, 0.11, 0.18, 0.92)),
+                        ))
+                        .with_child((
+                            kind,
+                            Text::new(label),
+                            TextFont::from_font_size(10.0),
+                            TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                        ));
+                    }
+                });
+
+            // 3x2 Interactive Grid (44px per row)
+            let slot_rows: [[HudTextKind; 2]; 3] = [
+                [HudTextKind::HubSlot0, HudTextKind::HubSlot1],
+                [HudTextKind::HubSlot2, HudTextKind::HubSlot3],
+                [HudTextKind::HubSlot4, HudTextKind::HubSlot5],
+            ];
+            for pair in slot_rows {
+                panel
+                    .spawn(Node {
                         width: Val::Percent(100.0),
-                        height: Val::Px(34.0),
+                        height: Val::Px(44.0),
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(8.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for kind in pair {
+                            row.spawn((
+                                Node {
+                                    width: Val::Percent(50.0),
+                                    height: Val::Px(44.0),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                                    padding: UiRect::horizontal(Val::Px(8.0)),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                BorderColor::all(Color::srgba(0.45, 0.62, 0.78, 0.55)),
+                                BackgroundColor(Color::srgba(0.08, 0.13, 0.22, 0.92)),
+                            ))
+                            .with_child((
+                                kind,
+                                Text::new("—"),
+                                TextFont::from_font_size(10.5),
+                                TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                            ));
+                        }
+                    });
+            }
+
+            // Status strip (18px)
+            panel.spawn((
+                HudTextKind::HubStatus,
+                Node {
+                    height: Val::Px(18.0),
+                    ..default()
+                },
+                Text::new("Local save ready"),
+                TextFont::from_font_size(10.5),
+                TextColor(Color::srgb(0.98, 0.84, 0.36)),
+            ));
+
+            // Footer: BACK | PLAY NOW (40px)
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(40.0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|footer| {
+                    footer
+                        .spawn((
+                            Node {
+                                width: Val::Percent(40.0),
+                                height: Val::Px(40.0),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BorderColor::all(Color::srgba(0.55, 0.68, 0.82, 0.65)),
+                            BackgroundColor(Color::srgba(0.08, 0.12, 0.19, 0.92)),
+                        ))
+                        .with_child((
+                            Text::new("BACK"),
+                            TextFont::from_font_size(12.0),
+                            TextColor(Color::srgb(0.90, 0.95, 1.0)),
+                        ));
+                    footer
+                        .spawn((
+                            Node {
+                                width: Val::Percent(60.0),
+                                height: Val::Px(40.0),
+                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.08, 0.84, 0.54)),
+                        ))
+                        .with_child((
+                            Text::new("PLAY NOW"),
+                            TextFont::from_font_size(13.0),
+                            TextColor(Color::srgb(0.02, 0.06, 0.08)),
+                        ));
+                });
+        });
+
+    // Mission Arc Victory Overlay (340x206 centered)
+    commands
+        .spawn((
+            OverlayKind::Victory,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                width: Val::Px(340.0),
+                height: Val::Px(206.0),
+                margin: UiRect {
+                    left: Val::Px(-170.0),
+                    top: Val::Px(-103.0),
+                    ..default()
+                },
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                padding: UiRect::all(Val::Px(16.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(14.0)),
+                ..default()
+            },
+            BorderColor::all(Color::srgb(0.98, 0.78, 0.20)),
+            BackgroundColor(Color::srgba(0.04, 0.07, 0.11, 0.96)),
+        ))
+        .with_children(|vic| {
+            vic.spawn((
+                Text::new("VICTORY"),
+                TextFont::from_font_size(26.0),
+                TextColor(Color::srgb(0.98, 0.80, 0.24)),
+            ));
+            vic.spawn((
+                HudTextKind::VictoryTitle,
+                Text::new("Mission Arc Complete"),
+                TextFont::from_font_size(13.0),
+                TextColor(Color::srgb(0.94, 0.98, 1.0)),
+            ));
+            vic.spawn((
+                HudTextKind::VictoryReward,
+                Text::new("+$1400 · +35 Gems · +260 XP"),
+                TextFont::from_font_size(12.0),
+                TextColor(Color::srgb(0.18, 0.98, 0.68)),
+            ));
+            vic.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(42.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|row| {
+                row.spawn((
+                    Node {
+                        width: Val::Percent(45.0),
+                        height: Val::Px(42.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BorderColor::all(Color::srgba(0.55, 0.68, 0.82, 0.7)),
+                    BackgroundColor(Color::srgba(0.08, 0.13, 0.20, 0.92)),
+                ))
+                .with_child((
+                    Text::new("OPEN HUB"),
+                    TextFont::from_font_size(12.0),
+                    TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                ));
+                row.spawn((
+                    Node {
+                        width: Val::Percent(55.0),
+                        height: Val::Px(42.0),
                         border_radius: BorderRadius::all(Val::Px(8.0)),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
@@ -1366,10 +1729,11 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     BackgroundColor(Color::srgb(0.08, 0.84, 0.54)),
                 ))
                 .with_child((
-                    Text::new("RESUME GAME"),
-                    TextFont::from_font_size(13.0),
+                    Text::new("CONTINUE"),
+                    TextFont::from_font_size(12.5),
                     TextColor(Color::srgb(0.02, 0.06, 0.08)),
                 ));
+            });
         });
 
     // WASTED Recovery Banner Overlay
@@ -1460,6 +1824,213 @@ pub fn handle_map_tap(
     }
 }
 
+fn handle_hub_slot_tap(
+    slot: usize,
+    profile: &mut PlayerProfileState,
+    session: &mut GameSession,
+    settings: &mut GameSettings,
+    selected_char: &mut SelectedCharacter,
+    mission: &mut StoryMissionState,
+    vitals: &mut PlayerVitals,
+    weapons: &mut WeaponLoadout,
+    waypoint: &mut WaypointState,
+) {
+    match profile.hub_tab {
+        HubTab::Lobby => match slot {
+            0 => {
+                profile.active_mode = profile.active_mode.next();
+                profile.status_line = format!("Mode: {}", profile.active_mode.label());
+            }
+            1 => {
+                selected_char.id = selected_char.id.next();
+                selected_char.dirty = true;
+                profile.status_line = format!("Operative: {}", selected_char.id.profile().name);
+            }
+            2 => {
+                let next_story = mission.storyline.next();
+                mission.select_storyline(next_story, vitals.kills, 0);
+                profile.status_line = format!("Arc: {}", next_story.title());
+            }
+            3 => {
+                profile.drop_zone_index = (profile.drop_zone_index + 1) % DROP_ZONES.len();
+                let (name, _) = DROP_ZONES[profile.drop_zone_index];
+                profile.status_line = format!("Drop zone: {name}");
+            }
+            4 => {
+                profile.unread_notifications = 0;
+                profile.status_line = "Notifications cleared".into();
+            }
+            _ => {
+                session.return_to_playing = false;
+                session.phase = GamePhase::Settings;
+            }
+        },
+        HubTab::Levels => {
+            if slot == 5 {
+                profile.level_page = u8::from(profile.level_page == 0);
+                profile.status_line = if profile.level_page == 0 {
+                    "Levels 1-5"
+                } else {
+                    "Levels 6-9"
+                }
+                .into();
+            } else {
+                let base = if profile.level_page == 0 { 0 } else { 5 };
+                let idx = base + slot;
+                if idx < 9 {
+                    let (arc, stage) = PlayerProfileState::storyline_and_stage_for_level(idx);
+                    mission.select_storyline(arc, vitals.kills, 0);
+                    mission.stage = stage;
+                    let (_, coords) = DROP_ZONES[profile.drop_zone_index % DROP_ZONES.len()];
+                    if profile.drop_zone_index != 0 {
+                        waypoint.pending_teleport = Some(coords);
+                    }
+                    profile.status_line = format!("Deployed Level {}", idx + 1);
+                    session.phase = GamePhase::Playing;
+                }
+            }
+        }
+        HubTab::Rewards => match slot {
+            0 => {
+                let _ = profile.claim_daily(vitals);
+            }
+            1 => {
+                let _ = profile.claim_pending_rewards(vitals);
+            }
+            2 => {
+                let owned_guns = weapons.owned.iter().filter(|&&o| o).count();
+                let _ = profile.claim_next_achievement(vitals, owned_guns);
+            }
+            3 => {
+                profile.unread_notifications = 0;
+                profile.status_line = "Alerts marked read".into();
+            }
+            4 => {
+                profile.status_line = format!(
+                    "Cleared {}/9 · Streak D{}",
+                    profile.completed_level_count(),
+                    profile.daily_streak
+                );
+            }
+            _ => {
+                profile.status_line = format!(
+                    "XP {}/{} to LV{}",
+                    profile.xp,
+                    PlayerProfileState::xp_for_level(profile.level),
+                    profile.level + 1
+                );
+            }
+        },
+        HubTab::Shop => match slot {
+            0 => {
+                let next_unowned = WeaponKind::ALL
+                    .into_iter()
+                    .find(|wk| !weapons.owned[wk.index()]);
+                let bought = if let Some(wk) = next_unowned {
+                    if weapons.buy_weapon(wk, &mut vitals.cash) {
+                        profile.status_line = format!("Unlocked {}", wk.label());
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !bought {
+                    let target = if weapons.active.is_gun() {
+                        weapons.active
+                    } else {
+                        WeaponKind::Pistol
+                    };
+                    if weapons.buy_ammo(target, &mut vitals.cash) {
+                        profile.status_line =
+                            format!("+{} {} ammo", target.ammo_pack_size(), target.label());
+                    } else {
+                        profile.status_line = "Not enough cash".into();
+                    }
+                }
+            }
+            1 => {
+                let target = if weapons.active.is_gun() {
+                    weapons.active
+                } else {
+                    WeaponKind::Pistol
+                };
+                if weapons.buy_ammo(target, &mut vitals.cash) {
+                    profile.status_line =
+                        format!("+{} {} ammo", target.ammo_pack_size(), target.label());
+                } else {
+                    profile.status_line = format!("Need ${}", target.ammo_pack_price());
+                }
+            }
+            2 => {
+                if vitals.armor < vitals.max_armor && vitals.cash >= SHOP_ARMOR_VEST_PRICE {
+                    vitals.cash -= SHOP_ARMOR_VEST_PRICE;
+                    vitals.armor = vitals.max_armor;
+                    profile.status_line = "Armor restored".into();
+                } else {
+                    profile.status_line = format!("Armor full or need ${SHOP_ARMOR_VEST_PRICE}");
+                }
+            }
+            3 => {
+                if vitals.health < vitals.max_health && vitals.cash >= SHOP_MEDKIT_PRICE {
+                    vitals.cash -= SHOP_MEDKIT_PRICE;
+                    vitals.health = vitals.max_health;
+                    profile.status_line = "Health restored".into();
+                } else {
+                    profile.status_line = format!("Health full or need ${SHOP_MEDKIT_PRICE}");
+                }
+            }
+            4 => {
+                if profile.gems >= GEM_CASH_EXCHANGE_GEMS {
+                    profile.gems -= GEM_CASH_EXCHANGE_GEMS;
+                    vitals.cash = vitals.cash.saturating_add(GEM_CASH_EXCHANGE_CASH);
+                    profile.status_line =
+                        format!("Exchanged {GEM_CASH_EXCHANGE_GEMS}G -> +${GEM_CASH_EXCHANGE_CASH}");
+                } else {
+                    profile.status_line = format!("Need {GEM_CASH_EXCHANGE_GEMS}G");
+                }
+            }
+            _ => {
+                let owned_guns = weapons.owned.iter().filter(|&&o| o).count();
+                profile.status_line = format!("Inventory: {owned_guns}/7 weapons");
+            }
+        },
+        HubTab::Profile => match slot {
+            0 => {
+                profile.status_line = format!(
+                    "{} · LV{} · KOs {}",
+                    profile.display_name, profile.level, vitals.kills
+                );
+            }
+            1 => {
+                settings.graphics_quality = settings.graphics_quality.next();
+                profile.status_line = format!("Graphics: {}", settings.graphics_quality.label());
+            }
+            2 => {
+                settings.music_enabled = !settings.music_enabled;
+                profile.status_line = format!(
+                    "Music: {}",
+                    if settings.music_enabled { "ON" } else { "MUTED" }
+                );
+            }
+            3 => {
+                let _ = profile.save_local_snapshot(vitals, settings);
+            }
+            4 => {
+                settings.theme = match settings.theme {
+                    UiTheme::Dark => UiTheme::Light,
+                    UiTheme::Light => UiTheme::Dark,
+                };
+                profile.status_line = "Theme switched".into();
+            }
+            _ => {
+                profile.status_line = "WASD/Joy Move · E Rope · J Fire · V Veh".into();
+            }
+        },
+    }
+}
+
 fn handle_menu_or_settings_tap(
     pos: Vec2,
     w: f32,
@@ -1468,7 +2039,10 @@ fn handle_menu_or_settings_tap(
     settings: &mut GameSettings,
     selected_char: &mut SelectedCharacter,
     mission: &mut StoryMissionState,
-    vitals: &PlayerVitals,
+    vitals: &mut PlayerVitals,
+    weapons: &mut WeaponLoadout,
+    waypoint: &mut WaypointState,
+    profile: Option<&mut PlayerProfileState>,
 ) {
     let cx = w * 0.5;
     let cy = h * 0.5;
@@ -1495,13 +2069,15 @@ fn handle_menu_or_settings_tap(
                 };
             } else {
                 session.return_to_playing = false;
-                session.phase = GamePhase::Settings;
+                session.phase = GamePhase::Hub;
             }
         }
-    } else if session.phase == GamePhase::Settings {
-        let top = cy - 150.0;
+    } else if session.phase == GamePhase::Hub {
+        let left = cx - 230.0;
+        let top = cy - 152.0;
+        let rel_x = pos.x - left;
         let rel_y = pos.y - top;
-        if (pos.x - cx).abs() > 175.0 || rel_y < 0.0 || rel_y > 300.0 {
+        if rel_x < 0.0 || rel_x > 460.0 || rel_y < 0.0 || rel_y > 304.0 {
             session.phase = if session.return_to_playing {
                 GamePhase::Playing
             } else {
@@ -1509,34 +2085,150 @@ fn handle_menu_or_settings_tap(
             };
             return;
         }
-        if rel_y >= 36.0 && rel_y < 72.0 {
-            settings.theme = match settings.theme {
-                UiTheme::Dark => UiTheme::Light,
-                UiTheme::Light => UiTheme::Dark,
-            };
-        } else if rel_y >= 72.0 && rel_y < 108.0 {
-            settings.driving_mode = match settings.driving_mode {
-                DrivingControlMode::Pedals => DrivingControlMode::Joystick,
-                DrivingControlMode::Joystick => DrivingControlMode::Pedals,
-            };
-        } else if rel_y >= 108.0 && rel_y < 144.0 {
-            settings.sound_enabled = !settings.sound_enabled;
-        } else if rel_y >= 144.0 && rel_y < 180.0 {
-            settings.look_sensitivity = if settings.look_sensitivity < 0.8 {
-                1.0
-            } else if settings.look_sensitivity < 1.25 {
-                1.45
+        if let Some(p) = profile {
+            if rel_y >= 34.0 && rel_y < 78.0 {
+                let inner_w = 436.0;
+                let tab_idx = (((rel_x - 12.0) / inner_w) * 5.0).floor().clamp(0.0, 4.0) as usize;
+                p.hub_tab = match tab_idx {
+                    0 => HubTab::Lobby,
+                    1 => HubTab::Levels,
+                    2 => HubTab::Rewards,
+                    3 => HubTab::Shop,
+                    _ => HubTab::Profile,
+                };
+            } else if rel_y >= 78.0 && rel_y < 230.0 {
+                let row = if rel_y < 127.0 {
+                    0
+                } else if rel_y < 177.0 {
+                    1
+                } else {
+                    2
+                };
+                let col = usize::from(pos.x >= cx);
+                handle_hub_slot_tap(
+                    row * 2 + col,
+                    p,
+                    session,
+                    settings,
+                    selected_char,
+                    mission,
+                    vitals,
+                    weapons,
+                    waypoint,
+                );
+            } else if rel_y >= 248.0 {
+                if rel_x < 12.0 + 436.0 * 0.40 {
+                    session.phase = if session.return_to_playing {
+                        GamePhase::Playing
+                    } else {
+                        GamePhase::MainMenu
+                    };
+                } else {
+                    if p.drop_zone_index != 0 {
+                        let (_, coords) = DROP_ZONES[p.drop_zone_index % DROP_ZONES.len()];
+                        waypoint.pending_teleport = Some(coords);
+                    }
+                    session.phase = GamePhase::Playing;
+                }
+            }
+        } else if rel_y >= 248.0 {
+            session.phase = if rel_x < 12.0 + 436.0 * 0.40 {
+                GamePhase::MainMenu
             } else {
-                0.65
+                GamePhase::Playing
             };
-        } else if rel_y >= 180.0 && rel_y < 216.0 {
-            selected_char.id = selected_char.id.next();
-            selected_char.dirty = true;
-        } else if rel_y >= 216.0 && rel_y < 252.0 {
-            let next_story = mission.storyline.next();
-            mission.select_storyline(next_story, vitals.kills, 0);
-        } else if rel_y >= 252.0 {
-            session.phase = GamePhase::Playing;
+        }
+    } else if session.phase == GamePhase::Victory {
+        let top = cy - 103.0;
+        let rel_y = pos.y - top;
+        if (pos.x - cx).abs() > 175.0 || rel_y < 0.0 || rel_y > 206.0 {
+            return;
+        }
+        if rel_y >= 130.0 {
+            if pos.x < cx - 12.0 {
+                session.return_to_playing = true;
+                session.phase = GamePhase::Hub;
+            } else {
+                session.phase = GamePhase::Playing;
+            }
+        }
+    } else if session.phase == GamePhase::Settings {
+        let top = cy - 150.0;
+        let rel_y = pos.y - top;
+        if (pos.x - cx).abs() > 184.0 || rel_y < 0.0 || rel_y > 300.0 {
+            session.phase = if session.return_to_playing {
+                GamePhase::Playing
+            } else {
+                GamePhase::MainMenu
+            };
+            return;
+        }
+        let is_left = pos.x < cx;
+        if rel_y >= 34.0 && rel_y < 86.0 {
+            if is_left {
+                settings.theme = match settings.theme {
+                    UiTheme::Dark => UiTheme::Light,
+                    UiTheme::Light => UiTheme::Dark,
+                };
+            } else {
+                settings.driving_mode = match settings.driving_mode {
+                    DrivingControlMode::Pedals => DrivingControlMode::Joystick,
+                    DrivingControlMode::Joystick => DrivingControlMode::Pedals,
+                };
+            }
+        } else if rel_y >= 86.0 && rel_y < 138.0 {
+            if is_left {
+                settings.sound_enabled = !settings.sound_enabled;
+            } else {
+                settings.look_sensitivity = if settings.look_sensitivity < 0.8 {
+                    1.0
+                } else if settings.look_sensitivity < 1.25 {
+                    1.45
+                } else {
+                    0.65
+                };
+            }
+        } else if rel_y >= 138.0 && rel_y < 190.0 {
+            if is_left {
+                selected_char.id = selected_char.id.next();
+                selected_char.dirty = true;
+            } else {
+                let next_story = mission.storyline.next();
+                mission.select_storyline(next_story, vitals.kills, 0);
+            }
+        } else if rel_y >= 190.0 && rel_y < 242.0 {
+            if is_left {
+                // Buy next unowned weapon if affordable; otherwise buy ammo for active gun
+                let next_unowned = WeaponKind::ALL
+                    .into_iter()
+                    .find(|wk| !weapons.owned[wk.index()]);
+                let bought_weapon = if let Some(wk) = next_unowned {
+                    weapons.buy_weapon(wk, &mut vitals.cash)
+                } else {
+                    false
+                };
+                if !bought_weapon {
+                    let ammo_target = if weapons.active.is_gun() {
+                        weapons.active
+                    } else {
+                        WeaponKind::Pistol
+                    };
+                    let _ = weapons.buy_ammo(ammo_target, &mut vitals.cash);
+                }
+            } else if vitals.armor < vitals.max_armor && vitals.cash >= SHOP_ARMOR_VEST_PRICE {
+                vitals.cash -= SHOP_ARMOR_VEST_PRICE;
+                vitals.armor = vitals.max_armor;
+            } else if vitals.health < vitals.max_health && vitals.cash >= SHOP_MEDKIT_PRICE {
+                vitals.cash -= SHOP_MEDKIT_PRICE;
+                vitals.health = vitals.max_health;
+            }
+        } else if rel_y >= 242.0 {
+            if is_left {
+                session.return_to_playing = false;
+                session.phase = GamePhase::MainMenu;
+            } else {
+                session.phase = GamePhase::Playing;
+            }
         }
     }
 }
@@ -1555,6 +2247,7 @@ fn gather_mobile_touch_and_keyboard_input(
     active_vehicle: Res<ActiveVehicle>,
     mut weapons: ResMut<WeaponLoadout>,
     mut waypoint: ResMut<WaypointState>,
+    mut profile: Option<ResMut<PlayerProfileState>>,
     mut state: ResMut<TouchInputState>,
 ) {
     let Ok(window) = windows.single() else {
@@ -1569,7 +2262,7 @@ fn gather_mobile_touch_and_keyboard_input(
         raw_mouse_delta += motion.delta;
     }
 
-    // Handle Loading / MainMenu / Settings / Wasted overlays before gameplay controls
+    // Handle Loading / MainMenu / Hub / Settings / Victory / Wasted overlays before gameplay controls
     if session.phase != GamePhase::Playing {
         state.move_axis = Vec2::ZERO;
         state.look_delta = Vec2::ZERO;
@@ -1586,12 +2279,22 @@ fn gather_mobile_touch_and_keyboard_input(
             session.phase = GamePhase::Playing;
             return;
         }
-        if session.phase == GamePhase::Settings && keys.just_pressed(KeyCode::Escape) {
+        if (session.phase == GamePhase::Settings || session.phase == GamePhase::Hub)
+            && keys.just_pressed(KeyCode::Escape)
+        {
             session.phase = if session.return_to_playing {
                 GamePhase::Playing
             } else {
                 GamePhase::MainMenu
             };
+            return;
+        }
+        if session.phase == GamePhase::Victory
+            && (keys.just_pressed(KeyCode::Enter)
+                || keys.just_pressed(KeyCode::Space)
+                || keys.just_pressed(KeyCode::Escape))
+        {
+            session.phase = GamePhase::Playing;
             return;
         }
 
@@ -1604,7 +2307,10 @@ fn gather_mobile_touch_and_keyboard_input(
                 &mut settings,
                 &mut selected_char,
                 &mut mission,
-                &vitals,
+                &mut vitals,
+                &mut weapons,
+                &mut waypoint,
+                profile.as_deref_mut(),
             );
         }
         if mouse_buttons.just_pressed(MouseButton::Left) {
@@ -1617,7 +2323,10 @@ fn gather_mobile_touch_and_keyboard_input(
                     &mut settings,
                     &mut selected_char,
                     &mut mission,
-                    &vitals,
+                    &mut vitals,
+                    &mut weapons,
+                    &mut waypoint,
+                    profile.as_deref_mut(),
                 );
             }
         }
@@ -2374,7 +3083,9 @@ pub(crate) fn update_vitals_and_menus_hud(
     settings: Res<GameSettings>,
     selected_char: Res<SelectedCharacter>,
     vitals: Res<PlayerVitals>,
+    weapons: Res<WeaponLoadout>,
     mission: Res<StoryMissionState>,
+    profile_opt: Option<Res<PlayerProfileState>>,
     mut overlays_q: Query<(&OverlayKind, &mut Visibility, &mut BackgroundColor)>,
     mut bars_q: Query<(&BarFillKind, &mut Node)>,
     mut texts_q: Query<(&HudTextKind, &mut Text)>,
@@ -2419,8 +3130,34 @@ pub(crate) fn update_vitals_and_menus_hud(
                     bg.0 = panel_bg;
                 }
             }
+            OverlayKind::Hub => {
+                let target = if session.phase == GamePhase::Hub {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target {
+                    *vis = target;
+                }
+                if bg.0 != panel_bg {
+                    bg.0 = panel_bg;
+                }
+            }
             OverlayKind::Settings => {
                 let target = if session.phase == GamePhase::Settings {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target {
+                    *vis = target;
+                }
+                if bg.0 != panel_bg {
+                    bg.0 = panel_bg;
+                }
+            }
+            OverlayKind::Victory => {
+                let target = if session.phase == GamePhase::Victory {
                     Visibility::Visible
                 } else {
                     Visibility::Hidden
@@ -2489,6 +3226,110 @@ pub(crate) fn update_vitals_and_menus_hud(
         "NORMAL"
     };
 
+    let hub_slots: [String; 6] = if let Some(p) = profile_opt.as_deref() {
+        match p.hub_tab {
+            HubTab::Lobby => {
+                let (zone_name, _) = DROP_ZONES[p.drop_zone_index % DROP_ZONES.len()];
+                let short_story = mission
+                    .storyline
+                    .title()
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("STORY");
+                [
+                    format!("MODE: {}", p.active_mode.label()),
+                    format!("AGENT: {}", profile.name),
+                    format!("ARC: {short_story}"),
+                    format!("DROP: {zone_name}"),
+                    format!("ALERTS: {}", p.unread_notifications),
+                    "SETTINGS".into(),
+                ]
+            }
+            HubTab::Levels => {
+                let base = if p.level_page == 0 { 0 } else { 5 };
+                let level_label = |offset: usize| -> String {
+                    let idx = base + offset;
+                    if idx >= 9 {
+                        return "—".into();
+                    }
+                    let done = if p.completed_levels[idx] { "★" } else { "·" };
+                    let (arc, stg) = PlayerProfileState::storyline_and_stage_for_level(idx);
+                    let short = arc.title().split_whitespace().next().unwrap_or("L");
+                    format!("L{} {short} M{} {done}", idx + 1, stg + 1)
+                };
+                [
+                    level_label(0),
+                    level_label(1),
+                    level_label(2),
+                    level_label(3),
+                    level_label(4),
+                    if p.level_page == 0 {
+                        "PAGE 1/2 →".into()
+                    } else {
+                        "← PAGE 2/2".into()
+                    },
+                ]
+            }
+            HubTab::Rewards => [
+                if p.daily_claimed_today {
+                    "DAILY: CLAIMED".into()
+                } else {
+                    format!("CLAIM DAY {}", ((p.daily_streak.saturating_sub(1)) % 7) + 1)
+                },
+                format!("VAULT: {}", p.pending_rewards_count),
+                format!("BADGES {}/{}", p.claimed_achievement_count(), TOTAL_ACHIEVEMENTS),
+                format!("CLEAR ALERTS ({})", p.unread_notifications),
+                format!("CLEARED: {}/9", p.completed_level_count()),
+                format!(
+                    "XP {}/{}",
+                    p.xp,
+                    PlayerProfileState::xp_for_level(p.level)
+                ),
+            ],
+            HubTab::Shop => {
+                let next_gun = WeaponKind::ALL
+                    .into_iter()
+                    .find(|wk| !weapons.owned[wk.index()]);
+                let gun_lbl = if let Some(wk) = next_gun {
+                    format!("BUY {} ${}", wk.label(), wk.price())
+                } else {
+                    "ALL GUNS OWNED".into()
+                };
+                let ammo_gun = if weapons.active.is_gun() {
+                    weapons.active
+                } else {
+                    WeaponKind::Pistol
+                };
+                let owned_guns = weapons.owned.iter().filter(|&&o| o).count();
+                [
+                    gun_lbl,
+                    format!("AMMO ${} ({})", ammo_gun.ammo_pack_price(), ammo_gun.label()),
+                    format!("ARMOR ${SHOP_ARMOR_VEST_PRICE}"),
+                    format!("MEDKIT ${SHOP_MEDKIT_PRICE}"),
+                    format!("{GEM_CASH_EXCHANGE_GEMS}G → +${GEM_CASH_EXCHANGE_CASH}"),
+                    format!("OWNED: {owned_guns}/7"),
+                ]
+            }
+            HubTab::Profile => [
+                format!("{} · LV{}", p.display_name, p.level),
+                format!("GFX: {}", settings.graphics_quality.label()),
+                format!("MUSIC: {}", if settings.music_enabled { "ON" } else { "OFF" }),
+                "SAVE LOCAL".into(),
+                format!("THEME: {theme_lbl}"),
+                "CONTROLS HELP".into(),
+            ],
+        }
+    } else {
+        [
+            "MODE: STORY".into(),
+            format!("AGENT: {}", profile.name),
+            "ARC: SHADOW".into(),
+            "DROP: Plaza".into(),
+            "ALERTS: 0".into(),
+            "SETTINGS".into(),
+        ]
+    };
+
     for (kind, mut text) in &mut texts_q {
         let next: Option<String> = match kind {
             HudTextKind::LoadingPct => Some(format!(
@@ -2499,15 +3340,130 @@ pub(crate) fn update_vitals_and_menus_hud(
             HudTextKind::MenuChar => Some(format!("AGENT: {} — {}", profile.name, profile.codename)),
             HudTextKind::MenuStory => Some(format!("STORY: {}", mission.storyline.title())),
             HudTextKind::MenuTheme => Some(format!("THEME: {theme_lbl}")),
-            HudTextKind::SettingsTheme => Some(format!("UI THEME: {theme_lbl}")),
-            HudTextKind::SettingsDriving => Some(format!("DRIVING: {drive_lbl}")),
+            HudTextKind::SettingsTheme => Some(format!("THEME: {theme_lbl}")),
+            HudTextKind::SettingsDriving => Some(format!("DRIVE: {drive_lbl}")),
             HudTextKind::SettingsAudio => Some(format!(
-                "AUDIO SFX: {}",
+                "AUDIO: {}",
                 if settings.sound_enabled { "ON" } else { "MUTED" }
             )),
-            HudTextKind::SettingsSens => Some(format!("SENSITIVITY: {sens_lbl}")),
-            HudTextKind::SettingsChar => Some(format!("AGENT: {} ({})", profile.name, profile.codename)),
-            HudTextKind::SettingsStory => Some(format!("STORY: {}", mission.storyline.title())),
+            HudTextKind::SettingsSens => Some(format!("LOOK: {sens_lbl}")),
+            HudTextKind::SettingsChar => Some(format!("AGENT: {}", profile.name)),
+            HudTextKind::SettingsStory => {
+                let short = mission.storyline.title().split_whitespace().next().unwrap_or("STORY");
+                Some(format!("STORY: {short}"))
+            }
+            HudTextKind::SettingsArmory => {
+                if let Some(next_gun) = WeaponKind::ALL
+                    .into_iter()
+                    .find(|wk| !weapons.owned[wk.index()])
+                {
+                    if vitals.cash >= next_gun.price() {
+                        Some(format!("BUY {} ${}", next_gun.label(), next_gun.price()))
+                    } else {
+                        let ammo_gun = if weapons.active.is_gun() {
+                            weapons.active
+                        } else {
+                            WeaponKind::Pistol
+                        };
+                        Some(format!(
+                            "AMMO ${} | {}",
+                            ammo_gun.ammo_pack_price(),
+                            vitals.cash
+                        ))
+                    }
+                } else {
+                    let ammo_gun = if weapons.active.is_gun() {
+                        weapons.active
+                    } else {
+                        WeaponKind::Pistol
+                    };
+                    Some(format!(
+                        "+AMMO ${} ({})",
+                        ammo_gun.ammo_pack_price(),
+                        weapons.reserve_ammo[ammo_gun.index()]
+                    ))
+                }
+            }
+            HudTextKind::SettingsSupply => {
+                if vitals.armor < vitals.max_armor {
+                    Some(format!("ARMOR ${SHOP_ARMOR_VEST_PRICE}"))
+                } else if vitals.health < vitals.max_health {
+                    Some(format!("MEDKIT ${SHOP_MEDKIT_PRICE}"))
+                } else {
+                    Some(format!("FULL · ${}", vitals.cash))
+                }
+            }
+            HudTextKind::SettingsExitMenu => Some("EXIT TO MENU".to_string()),
+            HudTextKind::HubHeader => {
+                if let Some(p) = profile_opt.as_deref() {
+                    Some(format!(
+                        "ROPIUM HUB · LV{} · ${} · {}G",
+                        p.level, vitals.cash, p.gems
+                    ))
+                } else {
+                    Some(format!("ROPIUM HUB · ${}", vitals.cash))
+                }
+            }
+            HudTextKind::HubStatus => {
+                profile_opt.as_deref().map(|p| p.status_line.clone())
+            }
+            HudTextKind::HubTab0 => Some(
+                if matches!(profile_opt.as_deref().map(|p| p.hub_tab), Some(HubTab::Lobby) | None) {
+                    "[LOBBY]".into()
+                } else {
+                    "LOBBY".into()
+                },
+            ),
+            HudTextKind::HubTab1 => Some(
+                if matches!(profile_opt.as_deref().map(|p| p.hub_tab), Some(HubTab::Levels)) {
+                    "[LEVELS]".into()
+                } else {
+                    "LEVELS".into()
+                },
+            ),
+            HudTextKind::HubTab2 => Some(
+                if matches!(profile_opt.as_deref().map(|p| p.hub_tab), Some(HubTab::Rewards)) {
+                    "[REWARDS]".into()
+                } else {
+                    "REWARDS".into()
+                },
+            ),
+            HudTextKind::HubTab3 => Some(
+                if matches!(profile_opt.as_deref().map(|p| p.hub_tab), Some(HubTab::Shop)) {
+                    "[SHOP]".into()
+                } else {
+                    "SHOP".into()
+                },
+            ),
+            HudTextKind::HubTab4 => Some(
+                if matches!(profile_opt.as_deref().map(|p| p.hub_tab), Some(HubTab::Profile)) {
+                    "[PROFILE]".into()
+                } else {
+                    "PROFILE".into()
+                },
+            ),
+            HudTextKind::HubSlot0 => Some(hub_slots[0].clone()),
+            HudTextKind::HubSlot1 => Some(hub_slots[1].clone()),
+            HudTextKind::HubSlot2 => Some(hub_slots[2].clone()),
+            HudTextKind::HubSlot3 => Some(hub_slots[3].clone()),
+            HudTextKind::HubSlot4 => Some(hub_slots[4].clone()),
+            HudTextKind::HubSlot5 => Some(hub_slots[5].clone()),
+            HudTextKind::VictoryTitle => {
+                profile_opt.as_deref().map(|p| p.victory_title.clone())
+            }
+            HudTextKind::VictoryReward => profile_opt.as_deref().map(|p| {
+                if p.victory_leveled_up {
+                    format!(
+                        "+${} · +{}G · +{}XP · LV{}!",
+                        p.victory_cash, p.victory_gems, p.victory_xp, p.level
+                    )
+                } else {
+                    format!(
+                        "+${} · +{}G · +{}XP",
+                        p.victory_cash, p.victory_gems, p.victory_xp
+                    )
+                }
+            }),
             _ => None,
         };
         if let Some(val) = next {

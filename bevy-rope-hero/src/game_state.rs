@@ -9,10 +9,93 @@ pub enum GamePhase {
     #[default]
     Loading,
     MainMenu,
+    Hub,
     Playing,
     Settings,
+    Victory,
     Wasted,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GraphicsQuality {
+    Performance,
+    #[default]
+    Balanced,
+    High,
+}
+
+impl GraphicsQuality {
+    pub fn next(self) -> Self {
+        match self {
+            GraphicsQuality::Performance => GraphicsQuality::Balanced,
+            GraphicsQuality::Balanced => GraphicsQuality::High,
+            GraphicsQuality::High => GraphicsQuality::Performance,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GraphicsQuality::Performance => "PERF",
+            GraphicsQuality::Balanced => "BALANCED",
+            GraphicsQuality::High => "HIGH",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GameModeKind {
+    #[default]
+    Story,
+    Sandbox,
+    Naval,
+    Desert,
+    Survival,
+}
+
+impl GameModeKind {
+    pub fn next(self) -> Self {
+        match self {
+            GameModeKind::Story => GameModeKind::Sandbox,
+            GameModeKind::Sandbox => GameModeKind::Naval,
+            GameModeKind::Naval => GameModeKind::Desert,
+            GameModeKind::Desert => GameModeKind::Survival,
+            GameModeKind::Survival => GameModeKind::Story,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GameModeKind::Story => "STORY",
+            GameModeKind::Sandbox => "SANDBOX",
+            GameModeKind::Naval => "NAVAL",
+            GameModeKind::Desert => "DESERT",
+            GameModeKind::Survival => "SURVIVAL",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HubTab {
+    #[default]
+    Lobby,
+    Levels,
+    Rewards,
+    Shop,
+    Profile,
+}
+
+pub const DROP_ZONES: [(&str, Vec2); 6] = [
+    ("Central Plaza", Vec2::new(0.0, 0.0)),
+    ("Pacific Marina", Vec2::new(-610.0, 42.0)),
+    ("SVIA Airport", Vec2::new(-250.0, 412.0)),
+    ("Dustwater", Vec2::new(2450.0, -35.0)),
+    ("Pinecrest Peak", Vec2::new(-320.0, -2450.0)),
+    ("Fort Bastion", Vec2::new(-1450.0, -1650.0)),
+];
+
+pub const GEM_CASH_EXCHANGE_GEMS: u32 = 20;
+pub const GEM_CASH_EXCHANGE_CASH: u32 = 600;
+pub const TOTAL_ACHIEVEMENTS: u32 = 14;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum UiTheme {
@@ -55,6 +138,9 @@ pub struct GameSettings {
     pub driving_mode: DrivingControlMode,
     pub sound_enabled: bool,
     pub master_volume: f32,
+    pub music_enabled: bool,
+    pub music_volume: f32,
+    pub graphics_quality: GraphicsQuality,
     pub look_sensitivity: f32,
     pub aim_assist: bool,
 }
@@ -66,6 +152,9 @@ impl Default for GameSettings {
             driving_mode: DrivingControlMode::Pedals,
             sound_enabled: true,
             master_volume: 0.8,
+            music_enabled: true,
+            music_volume: 0.4,
+            graphics_quality: GraphicsQuality::Balanced,
             look_sensitivity: 1.0,
             aim_assist: true,
         }
@@ -656,16 +745,392 @@ impl StoryMissionState {
     }
 }
 
+#[derive(Resource)]
+pub struct PlayerProfileState {
+    pub display_name: String,
+    pub xp: u32,
+    pub level: u32,
+    pub gems: u32,
+    pub daily_streak: u32,
+    pub daily_claimed_today: bool,
+    pub completed_levels: [bool; 9],
+    pub level_stars: [u8; 9],
+    pub claimed_achievements: u32,
+    pub pending_cash: u32,
+    pub pending_gems: u32,
+    pub pending_xp: u32,
+    pub pending_rewards_count: u32,
+    pub unread_notifications: u32,
+    pub active_mode: GameModeKind,
+    pub drop_zone_index: usize,
+    pub hub_tab: HubTab,
+    pub level_page: u8,
+    pub best_speed: u32,
+    pub status_line: String,
+    pub victory_title: String,
+    pub victory_cash: u32,
+    pub victory_gems: u32,
+    pub victory_xp: u32,
+    pub victory_leveled_up: bool,
+    pub auto_victory_overlay: bool,
+}
+
+impl Default for PlayerProfileState {
+    fn default() -> Self {
+        Self {
+            display_name: "Operative".into(),
+            xp: 0,
+            level: 1,
+            gems: 65,
+            daily_streak: 1,
+            daily_claimed_today: false,
+            completed_levels: [false; 9],
+            level_stars: [0; 9],
+            claimed_achievements: 0,
+            pending_cash: 250,
+            pending_gems: 15,
+            pending_xp: 120,
+            pending_rewards_count: 1,
+            unread_notifications: 2,
+            active_mode: GameModeKind::Story,
+            drop_zone_index: 0,
+            hub_tab: HubTab::Lobby,
+            level_page: 0,
+            best_speed: 0,
+            status_line: "Local save ready".into(),
+            victory_title: String::new(),
+            victory_cash: 0,
+            victory_gems: 0,
+            victory_xp: 0,
+            victory_leveled_up: false,
+            auto_victory_overlay: false,
+        }
+    }
+}
+
+impl PlayerProfileState {
+    pub fn xp_for_level(level: u32) -> u32 {
+        220 + level.saturating_sub(1) * 140
+    }
+
+    pub fn add_xp(&mut self, amount: u32) -> bool {
+        let prev = self.level;
+        self.xp = self.xp.saturating_add(amount);
+        loop {
+            let need = Self::xp_for_level(self.level);
+            if self.xp >= need {
+                self.xp -= need;
+                self.level = self.level.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+        self.level > prev
+    }
+
+    pub fn story_level_index(storyline: StorylineId, stage: u8) -> usize {
+        let arc = match storyline {
+            StorylineId::ShadowProtocol => 0,
+            StorylineId::StreetKing => 1,
+            StorylineId::CityGuardian => 2,
+        };
+        (arc * 3 + (stage.min(2) as usize)).min(8)
+    }
+
+    pub fn storyline_and_stage_for_level(idx: usize) -> (StorylineId, u8) {
+        let clamped = idx.min(8);
+        let storyline = match clamped / 3 {
+            0 => StorylineId::ShadowProtocol,
+            1 => StorylineId::StreetKing,
+            _ => StorylineId::CityGuardian,
+        };
+        (storyline, (clamped % 3) as u8)
+    }
+
+    pub fn completed_level_count(&self) -> usize {
+        self.completed_levels.iter().filter(|&&done| done).count()
+    }
+
+    pub fn claimed_achievement_count(&self) -> u32 {
+        self.claimed_achievements.count_ones().min(TOTAL_ACHIEVEMENTS)
+    }
+
+    pub fn claim_daily(&mut self, vitals: &mut PlayerVitals) -> bool {
+        if self.daily_claimed_today {
+            self.status_line = "Daily reward already claimed".into();
+            return false;
+        }
+        let day = ((self.daily_streak.saturating_sub(1)) % 7) + 1;
+        let cash = 200 + day * 125;
+        let gems = 5 + day * 4;
+        let xp = 100 + day * 45;
+        vitals.cash = vitals.cash.saturating_add(cash);
+        self.gems = self.gems.saturating_add(gems);
+        let leveled = self.add_xp(xp);
+        self.daily_claimed_today = true;
+        self.daily_streak = (day % 7) + 1;
+        self.unread_notifications = self.unread_notifications.saturating_sub(1);
+        self.status_line = if leveled {
+            format!("Day {day}: +${cash} +{gems}G LV{}", self.level)
+        } else {
+            format!("Day {day}: +${cash} +{gems}G +{xp}XP")
+        };
+        true
+    }
+
+    pub fn claim_pending_rewards(&mut self, vitals: &mut PlayerVitals) -> bool {
+        if self.pending_rewards_count == 0 {
+            self.status_line = "Vault empty".into();
+            return false;
+        }
+        let c = self.pending_cash;
+        let g = self.pending_gems;
+        let x = self.pending_xp;
+        vitals.cash = vitals.cash.saturating_add(c);
+        self.gems = self.gems.saturating_add(g);
+        let leveled = self.add_xp(x);
+        self.pending_cash = 0;
+        self.pending_gems = 0;
+        self.pending_xp = 0;
+        self.pending_rewards_count = 0;
+        self.unread_notifications = self.unread_notifications.saturating_sub(1);
+        self.status_line = if leveled {
+            format!("Claimed +${c} +{g}G LV{}", self.level)
+        } else {
+            format!("Claimed +${c} +{g}G +{x}XP")
+        };
+        true
+    }
+
+    pub fn claim_next_achievement(&mut self, vitals: &mut PlayerVitals, owned_guns: usize) -> bool {
+        let checks: [(u32, bool, u32, u32, &str); 6] = [
+            (0, self.completed_level_count() >= 1, 250, 10, "First Mission"),
+            (1, vitals.kills >= 1, 200, 8, "First Contact"),
+            (2, vitals.kills >= 5, 450, 15, "Enforcer"),
+            (3, owned_guns >= 4, 350, 12, "Arsenal"),
+            (4, self.level >= 2, 300, 12, "Level Up"),
+            (5, self.completed_level_count() >= 3, 700, 25, "Arc Clear"),
+        ];
+        for (bit, unlocked, cash, gems, label) in checks {
+            let mask = 1_u32 << bit;
+            if unlocked && (self.claimed_achievements & mask) == 0 {
+                self.claimed_achievements |= mask;
+                vitals.cash = vitals.cash.saturating_add(cash);
+                self.gems = self.gems.saturating_add(gems);
+                self.status_line = format!("{label}: +${cash} +{gems}G");
+                return true;
+            }
+        }
+        self.status_line = format!(
+            "Badges: {}/{}",
+            self.claimed_achievement_count(),
+            TOTAL_ACHIEVEMENTS
+        );
+        false
+    }
+
+    pub fn record_mission_completion(
+        &mut self,
+        storyline: StorylineId,
+        stage: u8,
+        title: &str,
+        cash_reward: u32,
+        was_full_arc: bool,
+    ) {
+        let idx = Self::story_level_index(storyline, stage);
+        self.completed_levels[idx] = true;
+        self.level_stars[idx] = self.level_stars[idx].max(if was_full_arc { 3 } else { 2 });
+        let gem_reward = if was_full_arc { 35 } else { 12 };
+        let xp_reward = if was_full_arc { 260 } else { 140 };
+        self.gems = self.gems.saturating_add(gem_reward);
+        let leveled = self.add_xp(xp_reward);
+        self.pending_cash = self.pending_cash.saturating_add(cash_reward / 4);
+        self.pending_gems = self.pending_gems.saturating_add(4);
+        self.pending_xp = self.pending_xp.saturating_add(45);
+        self.pending_rewards_count = self.pending_rewards_count.saturating_add(1);
+        self.unread_notifications = self.unread_notifications.saturating_add(1);
+        self.victory_title = title.to_string();
+        self.victory_cash = cash_reward;
+        self.victory_gems = gem_reward;
+        self.victory_xp = xp_reward;
+        self.victory_leveled_up = leveled;
+        self.status_line = format!("Cleared {title}");
+    }
+
+    pub fn save_local_snapshot(&mut self, vitals: &PlayerVitals, settings: &GameSettings) -> bool {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        {
+            let completed_mask: u32 = self
+                .completed_levels
+                .iter()
+                .enumerate()
+                .fold(0_u32, |acc, (i, &d)| if d { acc | (1 << i) } else { acc });
+            let theme_id = match settings.theme {
+                UiTheme::Dark => 0,
+                UiTheme::Light => 1,
+            };
+            let gfx_id = match settings.graphics_quality {
+                GraphicsQuality::Performance => 0,
+                GraphicsQuality::Balanced => 1,
+                GraphicsQuality::High => 2,
+            };
+            let data = format!(
+                "level={}\nxp={}\ngems={}\ncash={}\nkills={}\nstreak={}\ndaily={}\nach={}\ncomp={}\np_cash={}\np_gems={}\np_xp={}\np_cnt={}\ntheme={}\ngfx={}\nmusic={}\n",
+                self.level,
+                self.xp,
+                self.gems,
+                vitals.cash,
+                vitals.kills,
+                self.daily_streak,
+                u8::from(self.daily_claimed_today),
+                self.claimed_achievements,
+                completed_mask,
+                self.pending_cash,
+                self.pending_gems,
+                self.pending_xp,
+                self.pending_rewards_count,
+                theme_id,
+                gfx_id,
+                u8::from(settings.music_enabled),
+            );
+            if std::fs::write("ropium_save.txt", data).is_ok() {
+                self.status_line = "Saved to ropium_save.txt".into();
+                return true;
+            }
+            self.status_line = "Local save failed".into();
+            return false;
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        {
+            let _ = (vitals, settings);
+            self.status_line = "Local save unavailable on this target".into();
+            false
+        }
+    }
+
+    pub fn load_local_snapshot(&mut self, vitals: &mut PlayerVitals, settings: &mut GameSettings) {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        {
+            let Ok(text) = std::fs::read_to_string("ropium_save.txt") else {
+                return;
+            };
+            for line in text.lines() {
+                let Some((k, v)) = line.split_once('=') else {
+                    continue;
+                };
+                match k.trim() {
+                    "level" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.level = n.max(1);
+                        }
+                    }
+                    "xp" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.xp = n;
+                        }
+                    }
+                    "gems" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.gems = n;
+                        }
+                    }
+                    "cash" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            vitals.cash = n;
+                        }
+                    }
+                    "kills" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            vitals.kills = n;
+                        }
+                    }
+                    "streak" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.daily_streak = n.clamp(1, 7);
+                        }
+                    }
+                    "daily" => self.daily_claimed_today = v.trim() == "1",
+                    "ach" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.claimed_achievements = n;
+                        }
+                    }
+                    "comp" => {
+                        if let Ok(mask) = v.trim().parse::<u32>() {
+                            for i in 0..9 {
+                                self.completed_levels[i] = (mask & (1 << i)) != 0;
+                                if self.completed_levels[i] && self.level_stars[i] == 0 {
+                                    self.level_stars[i] = 2;
+                                }
+                            }
+                        }
+                    }
+                    "p_cash" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.pending_cash = n;
+                        }
+                    }
+                    "p_gems" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.pending_gems = n;
+                        }
+                    }
+                    "p_xp" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.pending_xp = n;
+                        }
+                    }
+                    "p_cnt" => {
+                        if let Ok(n) = v.trim().parse::<u32>() {
+                            self.pending_rewards_count = n;
+                        }
+                    }
+                    "theme" => {
+                        settings.theme = if v.trim() == "1" {
+                            UiTheme::Light
+                        } else {
+                            UiTheme::Dark
+                        };
+                    }
+                    "gfx" => {
+                        settings.graphics_quality = match v.trim() {
+                            "0" => GraphicsQuality::Performance,
+                            "2" => GraphicsQuality::High,
+                            _ => GraphicsQuality::Balanced,
+                        };
+                    }
+                    "music" => settings.music_enabled = v.trim() != "0",
+                    _ => {}
+                }
+            }
+            self.status_line = "Loaded local save".into();
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        {
+            let _ = (vitals, settings);
+        }
+    }
+}
+
 pub struct GameStatePlugin;
 
 impl Plugin for GameStatePlugin {
     fn build(&self, app: &mut App) {
+        let mut settings = GameSettings::default();
+        let mut vitals = PlayerVitals::default();
+        let mut profile = PlayerProfileState {
+            auto_victory_overlay: true,
+            ..default()
+        };
+        profile.load_local_snapshot(&mut vitals, &mut settings);
+
         app.init_resource::<GameSession>()
-            .init_resource::<GameSettings>()
+            .insert_resource(settings)
             .init_resource::<SelectedCharacter>()
             .init_resource::<WeaponLoadout>()
-            .init_resource::<PlayerVitals>()
+            .insert_resource(vitals)
             .init_resource::<StoryMissionState>()
+            .insert_resource(profile)
             .add_systems(Update, tick_loading_and_vitals);
     }
 }

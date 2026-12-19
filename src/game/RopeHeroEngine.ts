@@ -39,6 +39,12 @@ import {
   type InputControls,
 } from './physics';
 import { findNearestDryPoint, isWaterAt, WATER_LEVEL_OCEAN } from './worldMapData';
+import {
+  createFloatingOrigin,
+  maybeRebaseFloatingOrigin,
+  updateWorldChunks,
+  type FloatingOriginState,
+} from './worldStreaming';
 
 export interface MinimapSnapshot {
   heroX: number;
@@ -95,6 +101,9 @@ export interface TelemetrySnapshot {
   missionStage: number;
   missionLabel: string;
   bannerText: string;
+  originRebases: number;
+  streamedChunks: number;
+  totalChunks: number;
   minimap: MinimapSnapshot;
 }
 
@@ -147,6 +156,10 @@ export class RopeHeroEngine {
   private isSoftwareGl: boolean;
 
   private city: CityWorld;
+  private worldRoot: THREE.Group;
+  private origin: FloatingOriginState = createFloatingOrigin();
+  private chunkStreamTimer = 0;
+  private activeDetailedChunks = 0;
   private heroRig: HeroRig;
   private audio: GameAudio;
   private explosions: ExplosionManager;
@@ -219,6 +232,8 @@ export class RopeHeroEngine {
   private _up = new THREE.Vector3(0, 1, 0);
   private _camDesiredPos = new THREE.Vector3();
   private _camDesiredTarget = new THREE.Vector3();
+  private _camGlobalPos = new THREE.Vector3();
+  private _renderTarget = new THREE.Vector3();
   private _camFwd = new THREE.Vector3(0, 0, -1);
   private _muzzlePos = new THREE.Vector3();
   private _lookQuat = new THREE.Quaternion();
@@ -400,12 +415,16 @@ export class RopeHeroEngine {
       this.composer.addPass(new OutputPass());
     }
 
-    this.explosions = new ExplosionManager(this.scene);
+    this.worldRoot = new THREE.Group();
+    this.worldRoot.name = 'floating_origin_world_root';
+    this.scene.add(this.worldRoot);
+
+    this.explosions = new ExplosionManager(this.worldRoot);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     setGlbMaxAnisotropy(maxAniso);
     this.city = buildCityWorld(maxAniso, this.isSoftwareGl, onAssetProgress);
-    this.scene.add(this.city.root);
+    this.worldRoot.add(this.city.root);
 
     this.buildingFootprints = this.city.colliders.map((b) => ({
       x: b.center.x,
@@ -415,8 +434,8 @@ export class RopeHeroEngine {
     }));
 
     this.heroRig = createHeroRig(this.isSoftwareGl);
-    this.scene.add(this.heroRig.root);
-    this.scene.add(this.heroRig.contactShadow);
+    this.worldRoot.add(this.heroRig.root);
+    this.worldRoot.add(this.heroRig.contactShadow);
 
     const ropeGeo = new THREE.CylinderGeometry(0.07, 0.07, 1, 8);
     const ropeMat = new THREE.MeshStandardMaterial({
@@ -428,7 +447,7 @@ export class RopeHeroEngine {
     });
     this.ropeMesh = new THREE.Mesh(ropeGeo, ropeMat);
     this.ropeMesh.visible = false;
-    this.scene.add(this.ropeMesh);
+    this.worldRoot.add(this.ropeMesh);
 
     const anchorGeo = new THREE.SphereGeometry(0.45, 12, 10);
     const anchorMat = new THREE.MeshStandardMaterial({
@@ -438,7 +457,7 @@ export class RopeHeroEngine {
     });
     this.anchorMarker = new THREE.Mesh(anchorGeo, anchorMat);
     this.anchorMarker.visible = false;
-    this.scene.add(this.anchorMarker);
+    this.worldRoot.add(this.anchorMarker);
 
     const reticleGeo = new THREE.RingGeometry(0.55, 0.78, 28);
     const reticleMat = new THREE.MeshBasicMaterial({
@@ -450,7 +469,7 @@ export class RopeHeroEngine {
     });
     this.targetReticle = new THREE.Mesh(reticleGeo, reticleMat);
     this.targetReticle.visible = false;
-    this.scene.add(this.targetReticle);
+    this.worldRoot.add(this.targetReticle);
 
     const shockGeo = new THREE.RingGeometry(0.8, 1.4, 36);
     const shockMat = new THREE.MeshBasicMaterial({
@@ -463,7 +482,7 @@ export class RopeHeroEngine {
     this.shockwaveRing = new THREE.Mesh(shockGeo, shockMat);
     this.shockwaveRing.rotation.x = -Math.PI / 2;
     this.shockwaveRing.visible = false;
-    this.scene.add(this.shockwaveRing);
+    this.worldRoot.add(this.shockwaveRing);
 
     // Subtle realistic low-key waypoint & mission beacons (no garish opaque arcade laser pillars)
     const beamGeo = new THREE.CylinderGeometry(0.18, 0.35, 42, 12, 1, true);
@@ -476,7 +495,7 @@ export class RopeHeroEngine {
     });
     this.waypointBeam = new THREE.Mesh(beamGeo, beamMat);
     this.waypointBeam.visible = false;
-    this.scene.add(this.waypointBeam);
+    this.worldRoot.add(this.waypointBeam);
 
     const mBeamGeo = new THREE.CylinderGeometry(0.28, 0.55, 36, 12, 1, true);
     const mBeamMat = new THREE.MeshBasicMaterial({
@@ -488,7 +507,7 @@ export class RopeHeroEngine {
     });
     this.missionBeam = new THREE.Mesh(mBeamGeo, mBeamMat);
     this.missionBeam.visible = true;
-    this.scene.add(this.missionBeam);
+    this.worldRoot.add(this.missionBeam);
 
     this.tracerPositions = new Float32Array(MAX_TRACERS * 2 * 3);
     this.tracerColors = new Float32Array(MAX_TRACERS * 2 * 3);
@@ -503,7 +522,7 @@ export class RopeHeroEngine {
     });
     this.tracerLines = new THREE.LineSegments(tracerGeo, tracerMat);
     this.tracerLines.frustumCulled = false;
-    this.scene.add(this.tracerLines);
+    this.worldRoot.add(this.tracerLines);
 
     this.shellGeo = new THREE.SphereGeometry(0.32, 10, 8);
     this.shellMat = new THREE.MeshStandardMaterial({
@@ -522,7 +541,7 @@ export class RopeHeroEngine {
     for (let i = 0; i < 24; i++) {
       const m = new THREE.Mesh(this.brassGeo, this.brassMat);
       m.visible = false;
-      this.scene.add(m);
+      this.worldRoot.add(m);
       this.brassPool.push({
         mesh: m,
         vel: new THREE.Vector3(),
@@ -539,7 +558,7 @@ export class RopeHeroEngine {
     for (let i = 0; i < 36; i++) {
       const m = new THREE.Mesh(this.impactGeo, this.impactSparkMat);
       m.visible = false;
-      this.scene.add(m);
+      this.worldRoot.add(m);
       this.impactPool.push({
         mesh: m,
         vel: new THREE.Vector3(),
@@ -687,6 +706,18 @@ export class RopeHeroEngine {
     this.settings = { ...settings };
     this.audio.setMuted(!settings.soundEnabled);
     this.audio.setVolume(settings.volume);
+    if (!this.isSoftwareGl) {
+      const nativeDpr = window.devicePixelRatio || 1;
+      const maxDpr =
+        settings.graphicsQuality === 'performance'
+          ? 1
+          : settings.graphicsQuality === 'high'
+            ? Math.min(nativeDpr, 2)
+            : Math.min(nativeDpr, 1.5);
+      this.renderer.setPixelRatio(maxDpr);
+      this.composer?.setPixelRatio(maxDpr);
+      this.keyLight.castShadow = settings.graphicsQuality !== 'performance';
+    }
   }
 
   public setCharacter(id: CharacterId) {
@@ -707,6 +738,77 @@ export class RopeHeroEngine {
     const spec = getStorylineSpec(id);
     this.physics.bannerText = `${spec.title} ACTIVE`;
     this.physics.bannerTimer = 2.4;
+  }
+
+  public setMissionStage(id: StorylineId, stageIndex: number) {
+    const spec = getStorylineSpec(id);
+    const clamped = Math.max(0, Math.min(spec.stages.length - 1, stageIndex));
+    this.physics.storylineId = id;
+    this.physics.missionStage = clamped;
+    this.physics.killsAtStageStart = this.physics.kills;
+    this.physics.coresAtStageStart = this.physics.coresCollected;
+    const stage = spec.stages[clamped];
+    this.physics.waypoint = { x: stage.target.x, z: stage.target.z };
+    this.physics.bannerText = `${spec.title} · STAGE ${clamped + 1}`;
+    this.physics.bannerTimer = 2.6;
+  }
+
+  public grantCash(amount: number, reason?: string) {
+    if (!Number.isFinite(amount) || amount === 0) return;
+    this.physics.cash = Math.max(0, Math.round(this.physics.cash + amount));
+    if (reason) {
+      this.physics.bannerText = reason;
+      this.physics.bannerTimer = 2.2;
+    }
+  }
+
+  public addOwnedWeapon(id: WeaponId) {
+    const spec = WEAPONS[id];
+    this.physics.ownedWeapons[id] = true;
+    this.physics.ammo[id] = Math.max(this.physics.ammo[id] ?? 0, spec.magSize);
+    this.physics.reserveAmmo[id] = Math.max(this.physics.reserveAmmo[id] ?? 0, spec.startingReserve);
+    this.physics.activeWeapon = id;
+    syncHeroWeaponVisual(this.heroRig, id);
+  }
+
+  public hydrateProgress(snapshot: {
+    cash?: number;
+    ownedWeapons?: Partial<Record<WeaponId, boolean>>;
+    reserveAmmo?: Partial<Record<WeaponId, number>>;
+    characterId?: CharacterId;
+    storylineId?: StorylineId;
+  }) {
+    if (typeof snapshot.cash === 'number' && Number.isFinite(snapshot.cash)) {
+      this.physics.cash = Math.max(0, Math.round(snapshot.cash));
+    }
+    if (snapshot.ownedWeapons) {
+      for (const key of Object.keys(WEAPONS) as WeaponId[]) {
+        if (snapshot.ownedWeapons[key]) {
+          this.physics.ownedWeapons[key] = true;
+        }
+      }
+    }
+    if (snapshot.reserveAmmo) {
+      for (const key of Object.keys(WEAPONS) as WeaponId[]) {
+        const val = snapshot.reserveAmmo[key];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          this.physics.reserveAmmo[key] = Math.max(0, Math.round(val));
+        }
+      }
+    }
+    if (snapshot.characterId) {
+      this.setCharacter(snapshot.characterId);
+    }
+    if (snapshot.storylineId) {
+      this.selectStoryline(snapshot.storylineId);
+    }
+    syncHeroWeaponVisual(this.heroRig, this.physics.activeWeapon);
+  }
+
+  public restoreFullVitals() {
+    this.physics.health = this.physics.maxHealth;
+    this.physics.armor = this.physics.maxArmor;
+    this.physics.wantedStars = 0;
   }
 
   public setWeapon(id: WeaponId) {
@@ -949,6 +1051,8 @@ export class RopeHeroEngine {
 
   private drawRopeBeam(target: THREE.Vector3, showAnchor: boolean) {
     this.heroRig.gauntletTip.getWorldPosition(this._ropeStart);
+    this._ropeStart.x += this.origin.offsetX;
+    this._ropeStart.z += this.origin.offsetZ;
     this._ropeDir.subVectors(target, this._ropeStart);
     const len = this._ropeDir.length();
     this._ropeMid.copy(this._ropeStart).addScaledVector(this._ropeDir, 0.5);
@@ -1000,7 +1104,11 @@ export class RopeHeroEngine {
     if (weapon === 'railgun' || weapon === 'rope') return;
     const item = this.brassPool[this.brassCursor];
     this.brassCursor = (this.brassCursor + 1) % this.brassPool.length;
-    item.mesh.position.copy(origin);
+    item.mesh.position.set(
+      origin.x + this.origin.offsetX,
+      origin.y,
+      origin.z + this.origin.offsetZ
+    );
     item.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
     item.mesh.scale.setScalar(weapon === 'shotgun' ? 1.55 : 1.0);
     item.mesh.visible = true;
@@ -1106,8 +1214,17 @@ export class RopeHeroEngine {
       const alpha = 1 - Math.exp(-6 * dt);
       this.camTarget.lerp(this._camDesiredTarget, alpha);
       this.camPos.lerp(this._camDesiredPos, alpha);
-      this.camera.position.copy(this.camPos);
-      this.camera.lookAt(this.camTarget);
+      this.camera.position.set(
+        this.camPos.x - this.origin.offsetX,
+        this.camPos.y,
+        this.camPos.z - this.origin.offsetZ
+      );
+      this._renderTarget.set(
+        this.camTarget.x - this.origin.offsetX,
+        this.camTarget.y,
+        this.camTarget.z - this.origin.offsetZ
+      );
+      this.camera.lookAt(this._renderTarget);
     } else if (!this.paused) {
       const lookScale = this.settings.sensitivity * (this.physics.aimActive ? 0.56 : 1.0);
       const userLooked =
@@ -1138,6 +1255,13 @@ export class RopeHeroEngine {
       }
       this.camera.getWorldDirection(this._camFwd);
       getHeroMuzzleWorldPosition(this.heroRig, this._muzzlePos);
+      this._muzzlePos.x += this.origin.offsetX;
+      this._muzzlePos.z += this.origin.offsetZ;
+      this._camGlobalPos.set(
+        this.camera.position.x + this.origin.offsetX,
+        this.camera.position.y,
+        this.camera.position.z + this.origin.offsetZ
+      );
 
       stepSimulation(
         this.physics,
@@ -1157,10 +1281,29 @@ export class RopeHeroEngine {
         this.city.serviceZones,
         this.settings.drivingMode,
         dt,
-        this.camera.position,
+        this._camGlobalPos,
         this._camFwd,
         this._muzzlePos
       );
+
+      // Phase 2 Stage 2.1: Floating-Origin Rebasing (> 2,048 m from current render origin)
+      maybeRebaseFloatingOrigin(
+        this.origin,
+        this.physics.position.x,
+        this.physics.position.z,
+        this.worldRoot
+      );
+
+      // Phase 2 Stage 2.2: Regional Tile / Chunk Streaming with hysteresis
+      this.chunkStreamTimer -= dt;
+      if (this.chunkStreamTimer <= 0) {
+        this.chunkStreamTimer = 0.3;
+        this.activeDetailedChunks = updateWorldChunks(
+          this.city.chunks,
+          this.physics.position.x,
+          this.physics.position.z
+        );
+      }
 
       // Apply per-shot tactical camera recoil climb + soft GTA ADS target assist
       if (this.physics.recoilKickPitch !== 0 || this.physics.recoilKickYaw !== 0) {
@@ -1320,7 +1463,7 @@ export class RopeHeroEngine {
 
       for (let ei = 0; ei < this.physics.explosions.length; ei++) {
         const exp = this.physics.explosions[ei];
-        this.explosions.spawn(exp.pos, exp.scale, exp.kind, this.camera.position);
+        this.explosions.spawn(exp.pos, exp.scale, exp.kind, this._camGlobalPos);
         if (exp.kind !== 'splash') {
           this.audio.playExplosion(exp.scale);
         }
@@ -1449,7 +1592,7 @@ export class RopeHeroEngine {
       // Sync tank shell visuals
       while (this.shellMeshes.length < this.physics.shells.length) {
         const m = new THREE.Mesh(this.shellGeo, this.shellMat);
-        this.scene.add(m);
+        this.worldRoot.add(m);
         this.shellMeshes.push(m);
       }
       for (let i = 0; i < this.shellMeshes.length; i++) {
@@ -1577,8 +1720,17 @@ export class RopeHeroEngine {
       this.camTarget.lerp(this._camDesiredTarget, camAlpha);
       this.camPos.lerp(this._camDesiredPos, camAlpha);
       const shake = this.explosions.getShakeOffset();
-      this.camera.position.copy(this.camPos).add(shake);
-      this.camera.lookAt(this.camTarget);
+      this.camera.position.set(
+        this.camPos.x - this.origin.offsetX + shake.x,
+        this.camPos.y + shake.y,
+        this.camPos.z - this.origin.offsetZ + shake.z
+      );
+      this._renderTarget.set(
+        this.camTarget.x - this.origin.offsetX,
+        this.camTarget.y,
+        this.camTarget.z - this.origin.offsetZ
+      );
+      this.camera.lookAt(this._renderTarget);
       this.skyDome.position.copy(this.camera.position);
 
       const targetFov = adsOn
@@ -1594,12 +1746,15 @@ export class RopeHeroEngine {
       }
 
       if (!this.isSoftwareGl) {
+        const hx = this.physics.position.x - this.origin.offsetX;
+        const hy = this.physics.position.y;
+        const hz = this.physics.position.z - this.origin.offsetZ;
         this.keyLight.position.set(
-          this.physics.position.x + this._keyLightOffset.x,
-          this.physics.position.y + this._keyLightOffset.y,
-          this.physics.position.z + this._keyLightOffset.z
+          hx + this._keyLightOffset.x,
+          hy + this._keyLightOffset.y,
+          hz + this._keyLightOffset.z
         );
-        this.keyLight.target.position.copy(this.physics.position);
+        this.keyLight.target.position.set(hx, hy, hz);
       }
 
       this.telemetryTimer += dt;
@@ -1647,6 +1802,9 @@ export class RopeHeroEngine {
           missionStage: this.physics.missionStage,
           missionLabel: stageInfo?.label ?? 'Free Roam',
           bannerText: this.physics.bannerTimer > 0 ? this.physics.bannerText : '',
+          originRebases: this.origin.rebaseCount,
+          streamedChunks: this.activeDetailedChunks,
+          totalChunks: this.city.chunks.length,
           minimap: {
             heroX: this.physics.position.x,
             heroZ: this.physics.position.z,

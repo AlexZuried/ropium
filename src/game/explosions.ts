@@ -113,7 +113,7 @@ function createScorchTexture(): THREE.CanvasTexture {
  * (zero cartoon flat spheres or low-poly dodecahedron rocks!).
  */
 export class ExplosionManager {
-  private scene: THREE.Scene;
+  private scene: THREE.Object3D;
   private fireTex: THREE.CanvasTexture;
   private smokeTex: THREE.CanvasTexture;
   private splashTex: THREE.CanvasTexture;
@@ -135,7 +135,7 @@ export class ExplosionManager {
   private shakeTime = 0;
   private _shakeOut = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Object3D) {
     this.scene = scene;
     this.fireTex = createSoftCloudTexture(
       17,

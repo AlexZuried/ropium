@@ -16,6 +16,7 @@ use crate::game_state::{
 };
 use crate::physics::{ActiveVehicle, RopeState, VehicleKind};
 use crate::touch_controls::TouchInputState;
+use crate::world_streaming::FloatingOrigin;
 
 #[derive(Component)]
 pub struct Hero;
@@ -220,6 +221,7 @@ fn sync_character_appearance(
     rig_q: Query<Entity, With<HeroVisualRoot>>,
     old_char_q: Query<Entity, With<HeroGlbCharacter>>,
     hero_tf_q: Query<&Transform, With<Hero>>,
+    origin: Option<Res<FloatingOrigin>>,
     mut gun_q: Query<(&HeroWeaponGlb, &mut Visibility)>,
 ) {
     if selected.dirty {
@@ -243,9 +245,13 @@ fn sync_character_appearance(
         }
     }
 
+    let off = origin.as_deref().map(|o| o.offset).unwrap_or(Vec3::ZERO);
     let swimming = hero_tf_q
         .single()
-        .map(|tf| is_in_deep_water(tf.translation.x, tf.translation.z) && tf.translation.y < 1.2)
+        .map(|tf| {
+            is_in_deep_water(tf.translation.x + off.x, tf.translation.z + off.z)
+                && tf.translation.y < 1.2
+        })
         .unwrap_or(false);
 
     for (w_glb, mut vis) in &mut gun_q {
@@ -310,6 +316,7 @@ pub(crate) fn animate_hero_limbs(
     rope: Res<RopeState>,
     vehicle: Res<ActiveVehicle>,
     weapons: Res<WeaponLoadout>,
+    origin: Option<Res<FloatingOrigin>>,
     cam_q: Query<&HeroCamera>,
     hero_q: Query<(&Transform, &LinearVelocity), With<Hero>>,
     mut rig_q: Query<&mut Transform, (With<HeroVisualRoot>, Without<Hero>, Without<HeroWeaponGlb>)>,
@@ -323,8 +330,9 @@ pub(crate) fn animate_hero_limbs(
         return;
     };
     let planar_speed = Vec2::new(vel.x, vel.z).length();
-    let swimming =
-        is_in_deep_water(hero_tf.translation.x, hero_tf.translation.z) && hero_tf.translation.y < 1.2;
+    let off = origin.as_deref().map(|o| o.offset).unwrap_or(Vec3::ZERO);
+    let swimming = is_in_deep_water(hero_tf.translation.x + off.x, hero_tf.translation.z + off.z)
+        && hero_tf.translation.y < 1.2;
     let airborne = !swimming && (vel.y.abs() > 2.1 || rope.active);
 
     let desired = if swimming {

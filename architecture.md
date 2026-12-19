@@ -36,7 +36,7 @@
 
 ---
 
-## Phase 1 — Foundation: 24 km Multi-Biome World, Swimming, Rig Fix, Inventory, Police & Game UI *(Current / Active)*
+## Phase 1 — Foundation: 24 km Multi-Biome World, Swimming, Rig Fix, Inventory, Police & Game UI *(Completed — TS & Rust/Bevy)*
 
 - **Stage 1.1 — 24 km × 24 km Multi-Biome Geography & Atlas**
   - Expand `WORLD_HALF_EXTENT` from `960 m` to `12,000 m` (`24 km × 24 km`).
@@ -59,18 +59,18 @@
   - Citizens take lethal weapon & vehicle impact damage, drop cash, panic nearby pedestrians, and immediately escalate **Wanted Stars**.
   - Active **police response system**: shooting or running over citizens triggers responding officers who pursue on foot (with wall line-of-sight checks) and dynamically redeploy near the player when wanted heat climbs.
 - **Stage 1.5 — In-Game Interfaces: Pause/Exit Menu & Character Switcher**
-  - Build `GameMenuModal.tsx` (`Esc`) with **Resume**, **Switch Character** (instant swap between *VEX*, *KIRA*, *BRUTUS*, and *NOVA* mid-session without losing progress), **Inventory & Shop**, **24 km Atlas**, **Settings**, **Respawn**, and **Exit to Title Menu**.
+  - Build mobile-first `GameMenuModal.tsx` (`Esc`) and native Bevy 2-column Game Menu & Armory Hub with **Resume**, **Switch Character** (instant swap between *VEX*, *KIRA*, *BRUTUS*, and *NOVA* mid-session), **Inventory & Shop**, **Fast Travel**, **Settings**, and **Exit to Title Menu**.
 
 ---
 
-## Phase 2 — Floating-Origin Streaming & High-Detail Regional World Building
+## Phase 2 — Floating-Origin Streaming & High-Detail Regional World Building *(Completed — TS & Rust/Bevy)*
 
 - **Stage 2.1 — Floating-Origin Precision Rebasing**
-  - Rebase world space dynamically when player distance from origin exceeds `2,048 m` so shadow cascades, vertices, and physics maintain sub-millimeter precision across the full `24 km` world.
+  - Rebase render origin dynamically when player distance from origin exceeds `2,048 m` (snapped to a `256 m` grid in `worldStreaming.ts` and `world_streaming.rs`) so shadow cascades, vertices, and physics maintain sub-millimeter precision across the full `24 km` world.
 - **Stage 2.2 — Tile-Based Chunk Streaming & LOD Pyramids**
-  - Stream `1 km × 1 km` terrain/prop chunks with HLOD silhouettes for distant cities, mountain ranges, desert mesas, and islands.
+  - Stream detail prop/settlement chunks paired with distant HLOD silhouettes using `1.14×` hysteresis (`updateWorldChunks` / `update_world_chunks`) across desert mesas, mountain peaks, harbor, and outer islands.
 - **Stage 2.3 — Populated Desert Towns, Mountain Outposts & Island Settlements**
-  - Add desert gas station/motel strip, solar array, canyon bridge, mountain ski lodge/radio tower, lighthouse interiors, harbor cranes, and island bandit camps.
+  - Add **Dustwater Junction** (gas station, motel, water tower), **Mojave Solar Array**, **Redrock Canyon Arch Bridge**, **Pinecrest Summit** (ski lodge, radio tower, pines), **Port Verano** extended quay/watchtower, **Lighthouse Cay** dock & cottage, **Obsidian Isle** bandit camp, **Palm Atoll** cabanas & pier, and **Fort Bastion** radar bunker — mirrored in both Three.js and Rust/Bevy.
 
 ---
 

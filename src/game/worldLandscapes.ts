@@ -11,6 +11,7 @@ import {
   loadPhotogrammetryPbrSet,
 } from './textures';
 import { createRealisticWaterMaterial } from './waterShader';
+import { createChunkPair, type WorldChunkEntry } from './worldStreaming';
 import {
   AIRPORT_SPEC,
   DEL_VERANO_PIER,
@@ -51,6 +52,7 @@ export interface LandscapeBuildContext {
 
 export interface LandscapeResult {
   waterMaterials: THREE.ShaderMaterial[];
+  chunks: WorldChunkEntry[];
 }
 
 function addBoxCollider(
@@ -1289,6 +1291,328 @@ export function buildGrandGtaLandscape(ctx: LandscapeBuildContext): LandscapeRes
     }
   }
 
+  // ── 12. PHASE 2 STAGE 2.2 & 2.3: STREAMED REGIONAL SETTLEMENTS & OUTPOSTS ───
+  const chunks: WorldChunkEntry[] = [];
+
+  // Reusable architectural materials for settlements (varied roughness & metalness)
+  const stuccoDesertMat = new THREE.MeshStandardMaterial({ color: 0xd9c29f, roughness: 0.92, metalness: 0.02 });
+  const roofTrimMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.65, metalness: 0.35 });
+  const fuelCanopyMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.42, metalness: 0.25 });
+  const steelTowerMat = new THREE.MeshStandardMaterial({ color: 0x7c8794, roughness: 0.44, metalness: 0.72 });
+  const solarGlassMat = new THREE.MeshStandardMaterial({ color: 0x102a45, roughness: 0.14, metalness: 0.85 });
+  const warmWindowMat = new THREE.MeshStandardMaterial({ color: 0xffe4a1, emissive: 0xd97706, emissiveIntensity: 0.65, roughness: 0.25 });
+  const neonRedMat = new THREE.MeshStandardMaterial({ color: 0xff6b6b, emissive: 0xef4444, emissiveIntensity: 1.5, roughness: 0.2 });
+  const timberMat = new THREE.MeshStandardMaterial({ color: 0x6b472a, roughness: 0.88, metalness: 0.04 });
+  const canvasTentMat = new THREE.MeshStandardMaterial({ color: 0xb59b71, roughness: 0.95, metalness: 0.0 });
+  const bunkerConcreteMat = new THREE.MeshStandardMaterial({ color: 0x6e757d, roughness: 0.9, metalness: 0.08 });
+  const pineTrunkMat = new THREE.MeshStandardMaterial({ color: 0x4f3522, roughness: 0.94 });
+  const pineNeedleMat = new THREE.MeshStandardMaterial({ color: 0x2d4c32, roughness: 0.9 });
+  disposables.push(
+    stuccoDesertMat, roofTrimMat, fuelCanopyMat, steelTowerMat, solarGlassMat,
+    warmWindowMat, neonRedMat, timberMat, canvasTentMat, bunkerConcreteMat,
+    pineTrunkMat, pineNeedleMat
+  );
+
+  // A. Dustwater Junction — Redrock Desert Town (2450, 0)
+  {
+    const baseY = Math.max(0.2, sampleTerrainHeight(2450, -35));
+    const chunk = createChunkPair(root, 'dustwater_town', 'Dustwater Junction', 2450, -35, 1950, 0xc2a882, 95, 12, 65, baseY, disposables);
+    const g = chunk.detailGroup;
+
+    // Gas Station (canopy + fascia + 4 columns + convenience store + 4 fuel pumps)
+    const gsX = 2420, gsZ = -48;
+    const gsY = Math.max(0.2, sampleTerrainHeight(gsX, gsZ));
+    const gsPad = new THREE.Mesh(new THREE.BoxGeometry(34, 0.35, 22), concretePierMat);
+    gsPad.position.set(gsX, gsY + 0.15, gsZ);
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(24, 1.1, 14), stuccoDesertMat);
+    canopy.position.set(gsX, gsY + 6.4, gsZ + 2);
+    const canopyBand = new THREE.Mesh(new THREE.BoxGeometry(24.3, 0.55, 14.3), fuelCanopyMat);
+    canopyBand.position.set(gsX, gsY + 6.9, gsZ + 2);
+    g.add(gsPad, canopy, canopyBand);
+    const colGeo = new THREE.CylinderGeometry(0.32, 0.36, 6.2, 8);
+    for (const cx of [-9, 9]) {
+      for (const cz of [-3.5, 7.5]) {
+        const col = new THREE.Mesh(colGeo, steelTowerMat);
+        col.position.set(gsX + cx, gsY + 3.1, gsZ + cz);
+        g.add(col);
+      }
+    }
+    const store = new THREE.Mesh(new THREE.BoxGeometry(16, 4.6, 8), stuccoDesertMat);
+    store.position.set(gsX, gsY + 2.5, gsZ - 9.5);
+    const storeWin = new THREE.Mesh(new THREE.BoxGeometry(11, 2.0, 0.25), warmWindowMat);
+    storeWin.position.set(gsX, gsY + 2.4, gsZ - 5.4);
+    const pumpGeo = new THREE.BoxGeometry(0.9, 1.7, 0.7);
+    for (const px of [-5.5, 0, 5.5]) {
+      const pump = new THREE.Mesh(pumpGeo, fuelCanopyMat);
+      pump.position.set(gsX + px, gsY + 1.1, gsZ + 2);
+      g.add(pump);
+    }
+    const signPole = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 13, 8), steelTowerMat);
+    signPole.position.set(gsX - 16, gsY + 6.5, gsZ + 9);
+    const signBox = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.8, 0.8), neonRedMat);
+    signBox.position.set(gsX - 16, gsY + 13.5, gsZ + 9);
+    g.add(store, storeWin, signPole, signBox);
+    addBoxCollider(colliders, gsX, gsZ - 9.5, 16, 5, 8, gsY);
+
+    // Desert Motel Strip (L-shape rooms + porch + AC units + neon sign)
+    const mtX = 2505, mtZ = -46;
+    const mtY = Math.max(0.2, sampleTerrainHeight(mtX, mtZ));
+    const motelMain = new THREE.Mesh(new THREE.BoxGeometry(36, 4.8, 9), stuccoDesertMat);
+    motelMain.position.set(mtX, mtY + 2.4, mtZ);
+    const motelRoof = new THREE.Mesh(new THREE.BoxGeometry(37.4, 0.8, 12.2), roofTrimMat);
+    motelRoof.position.set(mtX, mtY + 5.1, mtZ + 1.2);
+    const motelWing = new THREE.Mesh(new THREE.BoxGeometry(9, 4.8, 22), stuccoDesertMat);
+    motelWing.position.set(mtX + 14.5, mtY + 2.4, mtZ + 13);
+    const motelWingRoof = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.8, 23.2), roofTrimMat);
+    motelWingRoof.position.set(mtX + 14.5, mtY + 5.1, mtZ + 13);
+    const acGeo = new THREE.BoxGeometry(1.6, 0.9, 1.4);
+    for (let i = -2; i <= 2; i++) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.8, 0.2), warmWindowMat);
+      win.position.set(mtX + i * 6.5, mtY + 2.3, mtZ + 4.55);
+      const ac = new THREE.Mesh(acGeo, steelTowerMat);
+      ac.position.set(mtX + i * 6.5, mtY + 5.9, mtZ);
+      g.add(win, ac);
+    }
+    const motelSign = new THREE.Mesh(new THREE.BoxGeometry(6.5, 2.2, 0.65), warmWindowMat);
+    motelSign.position.set(mtX - 18, mtY + 9.2, mtZ + 12);
+    const motelPole = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 9.2, 8), steelTowerMat);
+    motelPole.position.set(mtX - 18, mtY + 4.6, mtZ + 12);
+    g.add(motelMain, motelRoof, motelWing, motelWingRoof, motelSign, motelPole);
+    addBoxCollider(colliders, mtX, mtZ, 36, 5.5, 9, mtY);
+    addBoxCollider(colliders, mtX + 14.5, mtZ + 13, 9, 5.5, 22, mtY);
+
+    // Elevated Steel Water Tower
+    const wtX = 2472, wtZ = -84;
+    const wtY = Math.max(0.2, sampleTerrainHeight(wtX, wtZ));
+    const tankBody = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.2, 6.2, 12), steelTowerMat);
+    tankBody.position.set(wtX, wtY + 15.5, wtZ);
+    const tankRoof = new THREE.Mesh(new THREE.ConeGeometry(4.6, 2.8, 12), roofTrimMat);
+    tankRoof.position.set(wtX, wtY + 20.0, wtZ);
+    const legGeo = new THREE.CylinderGeometry(0.22, 0.26, 13.5, 6);
+    for (let li = 0; li < 4; li++) {
+      const a = (li * Math.PI) / 2 + Math.PI / 4;
+      const leg = new THREE.Mesh(legGeo, steelTowerMat);
+      leg.position.set(wtX + Math.cos(a) * 3.1, wtY + 6.7, wtZ + Math.sin(a) * 3.1);
+      g.add(leg);
+    }
+    g.add(tankBody, tankRoof);
+    addBoxCollider(colliders, wtX, wtZ, 7, 19, 7, wtY);
+    chunks.push(chunk);
+  }
+
+  // B. Mojave Solar Array & Canyon Arch Bridge (3100, -420) & (3650, 0)
+  {
+    const baseY = Math.max(0.2, sampleTerrainHeight(3100, -420));
+    const chunk = createChunkPair(root, 'mojave_solar', 'Mojave Solar Array', 3100, -420, 2100, 0x1e3a5f, 120, 5, 84, baseY, disposables);
+    const g = chunk.detailGroup;
+    const panelGeo = new THREE.BoxGeometry(11.5, 0.25, 4.6);
+    const postGeo = new THREE.CylinderGeometry(0.22, 0.26, 2.4, 6);
+    const instPanels = new THREE.InstancedMesh(panelGeo, solarGlassMat, 36);
+    const instPosts = new THREE.InstancedMesh(postGeo, steelTowerMat, 36);
+    const dummyS = new THREE.Object3D();
+    let idxS = 0;
+    for (let rx = -2; rx <= 3; rx++) {
+      for (let rz = -2; rz <= 3; rz++) {
+        const px = 3100 + rx * 17;
+        const pz = -420 + rz * 13;
+        const py = Math.max(0.2, sampleTerrainHeight(px, pz));
+        dummyS.position.set(px, py + 2.45, pz);
+        dummyS.rotation.set(0.42, 0, 0);
+        dummyS.scale.setScalar(1);
+        dummyS.updateMatrix();
+        instPanels.setMatrixAt(idxS, dummyS.matrix);
+
+        dummyS.position.set(px, py + 1.2, pz);
+        dummyS.rotation.set(0, 0, 0);
+        dummyS.updateMatrix();
+        instPosts.setMatrixAt(idxS, dummyS.matrix);
+        idxS += 1;
+      }
+    }
+    instPanels.instanceMatrix.needsUpdate = true;
+    instPosts.instanceMatrix.needsUpdate = true;
+    instPanels.computeBoundingSphere();
+    instPosts.computeBoundingSphere();
+    g.add(instPanels, instPosts);
+    disposables.push(panelGeo, postGeo);
+    chunks.push(chunk);
+
+    // Canyon Arch Bridge spanning dry ravine east of Dustwater Junction
+    const cbY = Math.max(0.2, sampleTerrainHeight(3650, 0));
+    const cbChunk = createChunkPair(root, 'canyon_bridge', 'Redrock Canyon Arch Bridge', 3650, 0, 2200, 0x9a4b36, 118, 22, 24, cbY, disposables);
+    const deckB = new THREE.Mesh(new THREE.BoxGeometry(118, 1.4, 24), concretePierMat);
+    deckB.position.set(3650, cbY + 0.55, 0);
+    const archB = new THREE.Mesh(new THREE.TorusGeometry(46, 1.15, 8, 24, Math.PI), bridgeSteelMat);
+    archB.position.set(3650, cbY - 12, -11.5);
+    const archB2 = archB.clone();
+    archB2.position.z = 11.5;
+    cbChunk.detailGroup.add(deckB, archB, archB2);
+    chunks.push(cbChunk);
+  }
+
+  // C. Pinecrest Summit — Northern Sierra Alpine Ski Lodge, Radio Tower & Pine Grove (-320, -2450)
+  {
+    const baseY = Math.max(12, sampleTerrainHeight(-320, -2450));
+    const chunk = createChunkPair(root, 'pinecrest_summit', 'Pinecrest Summit Outpost', -320, -2450, 2300, 0x5c4b3c, 70, 26, 70, baseY, disposables);
+    const g = chunk.detailGroup;
+
+    // A-Frame Alpine Ski Lodge
+    const lodgeBase = new THREE.Mesh(new THREE.BoxGeometry(26, 6.2, 18), timberMat);
+    lodgeBase.position.set(-345, baseY + 3.1, -2445);
+    const roofPrism = new THREE.Mesh(new THREE.ConeGeometry(18.5, 11.5, 4), roofTrimMat);
+    roofPrism.position.set(-345, baseY + 11.6, -2445);
+    roofPrism.rotation.y = Math.PI / 4;
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(2.6, 13.5, 2.6), bunkerConcreteMat);
+    chimney.position.set(-335, baseY + 9.2, -2450);
+    const lodgeWin = new THREE.Mesh(new THREE.BoxGeometry(16, 3.2, 0.35), warmWindowMat);
+    lodgeWin.position.set(-345, baseY + 3.4, -2435.9);
+    g.add(lodgeBase, roofPrism, chimney, lodgeWin);
+    addBoxCollider(colliders, -345, -2445, 26, 12, 18, baseY);
+
+    // Tall Lattice Radio Transmission Tower + red aviation beacons
+    const rtX = -290, rtZ = -2465;
+    const rtY = Math.max(12, sampleTerrainHeight(rtX, rtZ));
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 2.8, 54, 4), steelTowerMat);
+    mast.position.set(rtX, rtY + 27, rtZ);
+    const beaconTop = new THREE.Mesh(new THREE.SphereGeometry(1.15, 8, 8), neonRedMat);
+    beaconTop.position.set(rtX, rtY + 54.5, rtZ);
+    const beaconMid = new THREE.Mesh(new THREE.SphereGeometry(0.75, 8, 8), neonRedMat);
+    beaconMid.position.set(rtX, rtY + 34, rtZ);
+    const shed = new THREE.Mesh(new THREE.BoxGeometry(8.5, 3.8, 6.5), bunkerConcreteMat);
+    shed.position.set(rtX + 7, rtY + 1.9, rtZ);
+    g.add(mast, beaconTop, beaconMid, shed);
+    addBoxCollider(colliders, rtX, rtZ, 5, 54, 5, rtY);
+    addBoxCollider(colliders, rtX + 7, rtZ, 8.5, 4, 6.5, rtY);
+
+    // 64 Instanced Alpine Pine Trees across Pinecrest foothills
+    const trunkGeo = new THREE.CylinderGeometry(0.4, 0.58, 6.0, 6);
+    const coneGeo = new THREE.ConeGeometry(3.8, 12.5, 7);
+    const trunks = new THREE.InstancedMesh(trunkGeo, pineTrunkMat, 64);
+    const crowns = new THREE.InstancedMesh(coneGeo, pineNeedleMat, 64);
+    const dPine = new THREE.Object3D();
+    for (let i = 0; i < 64; i++) {
+      const ang = (i * 2.39996) % (Math.PI * 2);
+      const rad = 28 + ((i * 37) % 190);
+      const tx = -320 + Math.cos(ang) * rad;
+      const tz = -2450 + Math.sin(ang) * rad;
+      const ty = Math.max(2, sampleTerrainHeight(tx, tz));
+      const sc = 0.8 + ((i * 13) % 10) * 0.08;
+      dPine.position.set(tx, ty + 3.0 * sc, tz);
+      dPine.rotation.set(0, ang, 0);
+      dPine.scale.setScalar(sc);
+      dPine.updateMatrix();
+      trunks.setMatrixAt(i, dPine.matrix);
+
+      dPine.position.set(tx, ty + 9.2 * sc, tz);
+      dPine.updateMatrix();
+      crowns.setMatrixAt(i, dPine.matrix);
+    }
+    trunks.instanceMatrix.needsUpdate = true;
+    crowns.instanceMatrix.needsUpdate = true;
+    trunks.computeBoundingSphere();
+    crowns.computeBoundingSphere();
+    g.add(trunks, crowns);
+    disposables.push(trunkGeo, coneGeo);
+    chunks.push(chunk);
+  }
+
+  // D. Port Verano Extended Container Watchtower & Quay Gantry (530, 415)
+  {
+    const chunk = createChunkPair(root, 'port_verano_ext', 'Port Verano Control Quay', 530, 415, 1400, 0x4b5563, 48, 18, 28, 0, disposables);
+    const g = chunk.detailGroup;
+    const dockPier = new THREE.Mesh(new THREE.BoxGeometry(52, 1.2, 22), concretePierMat);
+    dockPier.position.set(530, 0.25, 422);
+    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(7.5, 18, 7.5), bunkerConcreteMat);
+    towerBase.position.set(516, 9.0, 418);
+    const towerCab = new THREE.Mesh(new THREE.BoxGeometry(10.5, 4.2, 10.5), towerGlassMat);
+    towerCab.position.set(516, 19.6, 418);
+    const gantry = new THREE.Mesh(new THREE.BoxGeometry(24, 1.8, 3.2), bridgeSteelMat);
+    gantry.position.set(542, 15.5, 424);
+    g.add(dockPier, towerBase, towerCab, gantry);
+    addBoxCollider(colliders, 516, 418, 8, 21, 8, 0);
+    chunks.push(chunk);
+  }
+
+  // E. Outer Island Settlements (Lighthouse Cay Dock, Obsidian Isle Bandit Camp, Palm Atoll Cabanas, Fort Bastion Radar Bunker)
+  {
+    // Lighthouse Cay Wooden Dock & Keeper Cottage (-2200, 5200)
+    const lhIsl = OUTER_ISLANDS.find((i) => i.id === 'lighthouse_cay');
+    if (lhIsl) {
+      const ly = Math.max(0.4, sampleTerrainHeight(lhIsl.x, lhIsl.z));
+      const ch = createChunkPair(root, 'lighthouse_cay', 'Lighthouse Cay Dock', lhIsl.x, lhIsl.z, 2200, 0xe2e8f0, 40, 20, 40, ly, disposables);
+      const cottage = new THREE.Mesh(new THREE.BoxGeometry(14, 5.2, 10), lhWhiteMat);
+      cottage.position.set(lhIsl.x + 18, ly + 2.6, lhIsl.z + 10);
+      const cRoof = new THREE.Mesh(new THREE.ConeGeometry(10.5, 4.2, 4), lhStripeMat);
+      cRoof.position.set(lhIsl.x + 18, ly + 7.2, lhIsl.z + 10);
+      cRoof.rotation.y = Math.PI / 4;
+      const dock = new THREE.Mesh(new THREE.BoxGeometry(46, 0.8, 8.5), woodMat);
+      dock.position.set(lhIsl.x + lhIsl.radiusX * 0.88, 0.75, lhIsl.z);
+      ch.detailGroup.add(cottage, cRoof, dock);
+      addBoxCollider(colliders, lhIsl.x + 18, lhIsl.z + 10, 14, 6, 10, ly);
+      chunks.push(ch);
+    }
+
+    // Obsidian Isle Bandit Camp (4900, 4800)
+    const obs = OUTER_ISLANDS.find((i) => i.id === 'obsidian_isle');
+    if (obs) {
+      const oy = Math.max(1.0, sampleTerrainHeight(obs.x + 120, obs.z - 80));
+      const ch = createChunkPair(root, 'obsidian_camp', 'Obsidian Bandit Camp', obs.x + 120, obs.z - 80, 2200, 0x5c4738, 52, 14, 48, oy, disposables);
+      const wtBase = new THREE.Mesh(new THREE.BoxGeometry(4.6, 11, 4.6), timberMat);
+      wtBase.position.set(obs.x + 120, oy + 5.5, obs.z - 80);
+      const wtRoof = new THREE.Mesh(new THREE.ConeGeometry(4.6, 3.0, 4), roofTrimMat);
+      wtRoof.position.set(obs.x + 120, oy + 12.5, obs.z - 80);
+      wtRoof.rotation.y = Math.PI / 4;
+      ch.detailGroup.add(wtBase, wtRoof);
+      addBoxCollider(colliders, obs.x + 120, obs.z - 80, 4.8, 12, 4.8, oy);
+      for (const [dx, dz] of [[-18, 12], [16, 14], [-10, -20]]) {
+        const tent = new THREE.Mesh(new THREE.ConeGeometry(4.8, 3.8, 4), canvasTentMat);
+        tent.position.set(obs.x + 120 + dx, oy + 1.9, obs.z - 80 + dz);
+        ch.detailGroup.add(tent);
+      }
+      const fire = new THREE.Mesh(new THREE.SphereGeometry(1.1, 8, 8), neonRedMat);
+      fire.position.set(obs.x + 120, oy + 0.8, obs.z - 66);
+      ch.detailGroup.add(fire);
+      chunks.push(ch);
+    }
+
+    // Palm Atoll Cabana Dock (-4600, 2600)
+    const palm = OUTER_ISLANDS.find((i) => i.id === 'palm_atoll');
+    if (palm) {
+      const py = Math.max(0.5, sampleTerrainHeight(palm.x, palm.z));
+      const ch = createChunkPair(root, 'palm_atoll', 'Palm Atoll Cabanas', palm.x, palm.z, 2100, 0xcab084, 52, 8, 38, py, disposables);
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(44, 0.7, 7.5), woodMat);
+      pier.position.set(palm.x + palm.radiusX * 0.86, 0.7, palm.z);
+      ch.detailGroup.add(pier);
+      for (let i = -1; i <= 1; i++) {
+        const hut = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 3.8, 3.6, 6), timberMat);
+        hut.position.set(palm.x + i * 16, py + 1.8, palm.z + 18);
+        const thatch = new THREE.Mesh(new THREE.ConeGeometry(5.2, 3.2, 6), canvasTentMat);
+        thatch.position.set(palm.x + i * 16, py + 5.1, palm.z + 18);
+        ch.detailGroup.add(hut, thatch);
+      }
+      chunks.push(ch);
+    }
+
+    // Fort Bastion Military Radar Bunker (1900, -6800)
+    const fort = OUTER_ISLANDS.find((i) => i.id === 'fort_bastion');
+    if (fort) {
+      const fy = Math.max(1.5, sampleTerrainHeight(fort.x, fort.z));
+      const ch = createChunkPair(root, 'fort_bastion', 'Fort Bastion Radar', fort.x, fort.z, 2300, 0x6b7280, 56, 18, 42, fy, disposables);
+      const bunker = new THREE.Mesh(new THREE.BoxGeometry(28, 7.5, 22), bunkerConcreteMat);
+      bunker.position.set(fort.x, fy + 3.75, fort.z);
+      const mastB = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.5, 11, 8), steelTowerMat);
+      mastB.position.set(fort.x, fy + 13, fort.z);
+      const dish = new THREE.Mesh(new THREE.CylinderGeometry(6.8, 1.4, 2.2, 16), lhWhiteMat);
+      dish.position.set(fort.x, fy + 18.8, fort.z);
+      dish.rotation.x = 0.72;
+      const fortBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.95, 8, 8), neonRedMat);
+      fortBeacon.position.set(fort.x + 12, fy + 8.5, fort.z - 9);
+      ch.detailGroup.add(bunker, mastB, dish, fortBeacon);
+      addBoxCollider(colliders, fort.x, fort.z, 28, 8, 22, fy);
+      chunks.push(ch);
+    }
+  }
+
   void WORLD_HALF_EXTENT;
-  return { waterMaterials };
+  return { waterMaterials, chunks };
 }

@@ -12,6 +12,7 @@ mod game_state;
 mod hero;
 mod physics;
 mod touch_controls;
+mod world_streaming;
 
 use assets_loader::GlbAssetsPlugin;
 use audio::RopiumAudioPlugin;
@@ -21,6 +22,7 @@ use game_state::GameStatePlugin;
 use hero::HeroPlugin;
 use physics::RopePhysicsPlugin;
 use touch_controls::TouchControlsPlugin;
+use world_streaming::WorldStreamingPlugin;
 
 #[cfg(target_os = "android")]
 fn install_android_panic_hook() {
@@ -100,6 +102,7 @@ pub fn run_app() {
             CityPlugin,
             HeroPlugin,
             RopePhysicsPlugin,
+            WorldStreamingPlugin,
         ))
         .run();
 }

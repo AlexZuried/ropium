@@ -64,80 +64,78 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Inventory and Armory"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 sm:p-5"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/85 p-0 sm:items-center sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border-2 font-mono shadow-2xl ${
+        className={`flex max-h-[94dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl border-t-2 shadow-2xl sm:max-h-[90vh] sm:rounded-2xl sm:border ${
           isDark
-            ? 'border-emerald-500/45 bg-[#070d17] text-slate-100'
-            : 'border-emerald-700/35 bg-[#f7faf8] text-slate-900'
+            ? 'border-emerald-500/40 bg-[#070d17] text-slate-100'
+            : 'border-emerald-700/30 bg-[#f6f9f7] text-slate-900'
         }`}
       >
-        {/* Header */}
+        <div className="flex justify-center pt-2 sm:hidden">
+          <div className={`h-1 w-10 rounded-full ${isDark ? 'bg-slate-700' : 'bg-slate-300'}`} />
+        </div>
+
+        {/* Sticky Header */}
         <div
-          className={`flex items-center justify-between gap-3 border-b px-5 py-3.5 ${
-            isDark ? 'border-emerald-500/25 bg-[#050a12]' : 'border-emerald-800/20 bg-white'
+          className={`flex items-center justify-between gap-3 border-b px-4 py-3 sm:px-5 ${
+            isDark ? 'border-slate-800 bg-[#050a12]' : 'border-slate-200 bg-white'
           }`}
         >
-          <div className="flex items-center gap-2.5">
-            <ShoppingBag className={`h-5 w-5 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
-            <div>
-              <h2 className="font-display text-lg font-black tracking-widest">
-                INVENTORY &amp; ARMORY
+          <div className="flex min-w-0 items-center gap-2.5">
+            <ShoppingBag className={`h-5 w-5 shrink-0 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
+            <div className="min-w-0">
+              <h2 className="font-display text-lg font-bold tracking-wide truncate">
+                Armory &amp; Inventory
               </h2>
-              <div className="text-[10px] tracking-wider opacity-70">
-                EQUIP WEAPONS, BUY GUNS, RESERVE AMMO &amp; TACTICAL GEAR
+              <div className="text-xs opacity-70 truncate">
+                Weapons, reserve ammo and supplies
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div
-              className={`rounded-lg border px-3 py-1.5 text-sm font-black font-mono-tabular ${
-                isDark
-                  ? 'border-emerald-500/40 bg-emerald-950/60 text-emerald-300'
-                  : 'border-emerald-700/35 bg-emerald-50 text-emerald-800'
-              }`}
-            >
+          <div className="flex shrink-0 items-center gap-2.5">
+            <span className="text-base font-bold text-emerald-500 tabular-nums">
               ${cash.toLocaleString()}
-            </div>
+            </span>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close inventory"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-current/20 hover:opacity-80"
+              className={`flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
+                isDark
+                  ? 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                  : 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'
+              }`}
             >
-              <X className="h-4 w-4" />
+              <X className="h-5 w-5" />
             </button>
           </div>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
-          {/* Tactical Supplies Strip */}
+        {/* Scrollable Body */}
+        <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
+          {/* Supplies */}
           <div>
-            <div className="mb-2 text-[11px] font-bold uppercase tracking-widest opacity-75">
-              Tactical Supplies
-            </div>
+            <div className="mb-2 text-xs font-semibold opacity-75">Supplies</div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div
-                className={`flex items-center justify-between gap-3 rounded-lg border p-3 ${
-                  isDark
-                    ? 'border-sky-500/30 bg-slate-900/75'
-                    : 'border-sky-600/25 bg-white'
+                className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
+                  isDark ? 'border-slate-800 bg-slate-900/85' : 'border-slate-200 bg-white'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
                     <Shield className="h-5 w-5" />
                   </div>
-                  <div>
-                    <div className="text-xs font-bold tracking-wider">BALLISTIC ARMOR VEST</div>
-                    <div className="text-[11px] opacity-75 font-mono-tabular">
-                      Armor: {armor} / {maxArmor}
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold truncate">Armor Vest</div>
+                    <div className="text-xs opacity-70 tabular-nums">
+                      {armor} / {maxArmor}
                     </div>
                   </div>
                 </div>
@@ -145,33 +143,29 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   type="button"
                   disabled={!canBuyArmor}
                   onClick={onBuyArmor}
-                  className={`rounded-lg px-3 py-2 text-xs font-black transition-colors whitespace-nowrap ${
-                    armor >= maxArmor
-                      ? 'border border-current/20 opacity-50 cursor-not-allowed'
-                      : canBuyArmor
-                        ? 'bg-sky-500 text-slate-950 hover:bg-sky-400'
-                        : 'border border-current/20 opacity-45 cursor-not-allowed'
+                  className={`min-h-[44px] shrink-0 rounded-xl px-4 text-xs font-bold transition-colors whitespace-nowrap ${
+                    canBuyArmor
+                      ? 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+                      : 'border border-current/20 opacity-45 cursor-not-allowed'
                   }`}
                 >
-                  {armor >= maxArmor ? 'FULL' : `BUY $${SHOP_PRICES.armorVest}`}
+                  {armor >= maxArmor ? 'Full' : `Buy $${SHOP_PRICES.armorVest}`}
                 </button>
               </div>
 
               <div
-                className={`flex items-center justify-between gap-3 rounded-lg border p-3 ${
-                  isDark
-                    ? 'border-emerald-500/30 bg-slate-900/75'
-                    : 'border-emerald-600/25 bg-white'
+                className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
+                  isDark ? 'border-slate-800 bg-slate-900/85' : 'border-slate-200 bg-white'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-400">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
                     <Heart className="h-5 w-5" />
                   </div>
-                  <div>
-                    <div className="text-xs font-bold tracking-wider">TRAUMA MEDKIT</div>
-                    <div className="text-[11px] opacity-75 font-mono-tabular">
-                      Health: {health} / {maxHealth}
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold truncate">Medkit</div>
+                    <div className="text-xs opacity-70 tabular-nums">
+                      {health} / {maxHealth}
                     </div>
                   </div>
                 </div>
@@ -179,15 +173,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   type="button"
                   disabled={!canBuyMedkit}
                   onClick={onBuyMedkit}
-                  className={`rounded-lg px-3 py-2 text-xs font-black transition-colors whitespace-nowrap ${
-                    health >= maxHealth
-                      ? 'border border-current/20 opacity-50 cursor-not-allowed'
-                      : canBuyMedkit
-                        ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                        : 'border border-current/20 opacity-45 cursor-not-allowed'
+                  className={`min-h-[44px] shrink-0 rounded-xl px-4 text-xs font-bold transition-colors whitespace-nowrap ${
+                    canBuyMedkit
+                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      : 'border border-current/20 opacity-45 cursor-not-allowed'
                   }`}
                 >
-                  {health >= maxHealth ? 'FULL' : `BUY $${SHOP_PRICES.medkit}`}
+                  {health >= maxHealth ? 'Full' : `Buy $${SHOP_PRICES.medkit}`}
                 </button>
               </div>
             </div>
@@ -195,12 +187,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
           {/* Weapons Grid */}
           <div>
-            <div className="mb-2 flex items-center justify-between text-[11px] font-bold uppercase tracking-widest opacity-75">
+            <div className="mb-2 flex items-center justify-between text-xs font-semibold opacity-75">
               <span>Weapons Locker</span>
-              <span>Keys 1–7 / Tab</span>
+              <span className="hidden sm:inline">Keys 1–7</span>
             </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {WEAPON_ORDER.map((id, index) => {
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {WEAPON_ORDER.map((id) => {
                 const spec = WEAPONS[id];
                 const owned = ownedWeapons[id] ?? spec.startingOwned;
                 const equipped = activeWeapon === id;
@@ -208,7 +200,6 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 const dmgTotal = spec.damage * Math.max(1, spec.pellets);
                 const dmgPct = Math.min(100, Math.round((dmgTotal / 145) * 100));
                 const rngPct = Math.min(100, Math.round((spec.range / 320) * 100));
-                const magPct = spec.isGun ? Math.min(100, Math.round((spec.magSize / 32) * 100)) : 100;
                 const canAffordWeapon = cash >= spec.price;
                 const canAffordAmmo = cash >= spec.ammoPackPrice;
 
@@ -219,119 +210,105 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       equipped
                         ? isDark
                           ? 'border-emerald-400 bg-emerald-950/35'
-                          : 'border-emerald-700 bg-emerald-50/90'
-                        : owned
-                          ? isDark
-                            ? 'border-white/15 bg-slate-900/70'
-                            : 'border-slate-300 bg-white'
-                          : isDark
-                            ? 'border-white/10 bg-slate-950/75 opacity-90'
-                            : 'border-slate-200 bg-slate-100/90'
+                          : 'border-emerald-700 bg-emerald-50'
+                        : isDark
+                          ? 'border-slate-800 bg-slate-900/80'
+                          : 'border-slate-200 bg-white'
                     }`}
                   >
-                    <div className="space-y-2.5">
+                    <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="rounded border border-current/20 px-1.5 py-0.5 text-[10px] font-bold opacity-70">
-                              {index + 1}
-                            </span>
-                            <span className="font-display text-sm font-black tracking-wider">
-                              {spec.fullName}
-                            </span>
+                        <div className="min-w-0">
+                          <div className="font-display text-sm font-bold truncate">
+                            {spec.fullName}
                           </div>
-                          <div className="mt-1 flex items-center gap-2 text-[11px] opacity-80">
+                          <div className="mt-0.5 flex items-center gap-1.5 text-xs opacity-75 tabular-nums">
                             {spec.isGun ? (
                               <>
-                                <Crosshair className="h-3 w-3" />
-                                <span className="font-mono-tabular">
-                                  {equipped ? `MAG ${ammo}/${spec.magSize}` : `MAG ${spec.magSize}`} · RES {reserve}
+                                <Crosshair className="h-3.5 w-3.5 shrink-0" />
+                                <span>
+                                  {equipped ? `${ammo}/${spec.magSize}` : `${spec.magSize}`} mag · {reserve} reserve
                                 </span>
                               </>
                             ) : (
-                              <span>Grapple Tether · Unlimited Charges</span>
+                              <span>Grapple tether · Unlimited</span>
                             )}
                           </div>
                         </div>
 
-                        {equipped ? (
-                          <span className="flex items-center gap-1 rounded bg-emerald-500 px-2 py-0.5 text-[10px] font-black text-slate-950">
-                            <Check className="h-3 w-3" />
-                            EQUIPPED
-                          </span>
-                        ) : !owned ? (
-                          <span className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-400">
-                            <Lock className="h-3 w-3" />
-                            LOCKED
-                          </span>
-                        ) : (
-                          <span className="rounded border border-current/20 px-2 py-0.5 text-[10px] font-bold opacity-70">
-                            OWNED
-                          </span>
-                        )}
+                        <span
+                          className={`shrink-0 flex items-center gap-1 text-xs font-semibold ${
+                            equipped
+                              ? 'text-emerald-500'
+                              : !owned
+                                ? 'text-amber-500'
+                                : 'opacity-65'
+                          }`}
+                        >
+                          {equipped ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" />
+                              Equipped
+                            </>
+                          ) : !owned ? (
+                            <>
+                              <Lock className="h-3 w-3" />
+                              Locked
+                            </>
+                          ) : (
+                            'Owned'
+                          )}
+                        </span>
                       </div>
 
-                      {/* Stat bars */}
-                      <div className="space-y-1 text-[10px]">
+                      <div className="space-y-1 text-[11px] tabular-nums">
                         <div className="flex items-center gap-2">
-                          <span className="w-8 opacity-65">DMG</span>
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-sm bg-slate-800/70">
+                          <span className="w-8 opacity-65">Dmg</span>
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800/60">
                             <div
                               style={{ width: `${spec.isGun ? dmgPct : 18}%` }}
                               className="h-full bg-rose-400"
                             />
                           </div>
-                          <span className="w-8 text-right font-mono-tabular">
-                            {spec.isGun ? dmgTotal : '—'}
-                          </span>
+                          <span className="w-8 text-right">{spec.isGun ? dmgTotal : '—'}</span>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="w-8 opacity-65">RNG</span>
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-sm bg-slate-800/70">
+                          <span className="w-8 opacity-65">Rng</span>
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800/60">
                             <div style={{ width: `${rngPct}%` }} className="h-full bg-amber-400" />
                           </div>
-                          <span className="w-8 text-right font-mono-tabular">{spec.range}m</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="w-8 opacity-65">MAG</span>
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-sm bg-slate-800/70">
-                            <div style={{ width: `${magPct}%` }} className="h-full bg-cyan-400" />
-                          </div>
-                          <span className="w-8 text-right font-mono-tabular">
-                            {spec.isGun ? spec.magSize : 'INF'}
-                          </span>
+                          <span className="w-8 text-right">{spec.range}m</span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Action buttons */}
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex items-center gap-2">
                       {owned ? (
                         <>
                           <button
                             type="button"
                             disabled={equipped}
                             onClick={() => onEquip(id)}
-                            className={`flex-1 rounded-lg px-3 py-2 text-xs font-black transition-colors ${
+                            className={`min-h-[44px] flex-1 rounded-xl px-3 text-xs font-bold transition-colors whitespace-nowrap ${
                               equipped
-                                ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-400 cursor-default'
+                                ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-500 cursor-default'
                                 : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                             }`}
                           >
-                            {equipped ? 'EQUIPPED' : 'EQUIP'}
+                            {equipped ? 'Equipped' : 'Equip'}
                           </button>
                           {spec.isGun && (
                             <button
                               type="button"
                               disabled={!canAffordAmmo}
                               onClick={() => onBuyAmmo(id)}
-                              className={`flex-1 rounded-lg px-3 py-2 text-xs font-black transition-colors whitespace-nowrap ${
+                              className={`min-h-[44px] flex-1 rounded-xl px-3 text-xs font-bold transition-colors whitespace-nowrap ${
                                 canAffordAmmo
                                   ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
                                   : 'border border-current/20 opacity-45 cursor-not-allowed'
                               }`}
                             >
-                              +{spec.ammoPackSize} AMMO · ${spec.ammoPackPrice}
+                              +{spec.ammoPackSize} · ${spec.ammoPackPrice}
                             </button>
                           )}
                         </>
@@ -340,13 +317,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           type="button"
                           disabled={!canAffordWeapon}
                           onClick={() => onBuyWeapon(id)}
-                          className={`w-full rounded-lg px-3 py-2 text-xs font-black transition-colors ${
+                          className={`min-h-[44px] w-full rounded-xl px-3 text-xs font-bold transition-colors whitespace-nowrap ${
                             canAffordWeapon
                               ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
                               : 'border border-current/20 opacity-45 cursor-not-allowed'
                           }`}
                         >
-                          BUY {spec.label} · ${spec.price.toLocaleString()}
+                          Buy {spec.label} · ${spec.price.toLocaleString()}
                         </button>
                       )}
                     </div>
@@ -357,19 +334,19 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           </div>
         </div>
 
-        {/* Footer */}
+        {/* Bottom Sticky Bar */}
         <div
-          className={`flex items-center justify-between border-t px-5 py-2.5 text-[11px] opacity-80 ${
-            isDark ? 'border-emerald-500/20 bg-[#050a12]' : 'border-emerald-800/15 bg-white'
+          className={`flex items-center justify-between gap-3 border-t px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 ${
+            isDark ? 'border-slate-800 bg-[#050a12]' : 'border-slate-200 bg-white'
           }`}
         >
-          <span>Press I or Tab to toggle Armory · Eliminate targets to earn cash</span>
+          <span className="text-xs opacity-75">Eliminate targets to earn cash</span>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md bg-emerald-500 px-3 py-1 font-black text-slate-950 hover:bg-emerald-400"
+            className="min-h-[44px] rounded-xl bg-emerald-500 px-6 text-xs font-bold text-slate-950 hover:bg-emerald-400"
           >
-            DONE
+            Done
           </button>
         </div>
       </div>

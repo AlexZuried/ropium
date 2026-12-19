@@ -22,6 +22,7 @@ use crate::game_state::{
 };
 use crate::hero::Hero;
 use crate::physics::ActiveVehicle;
+use crate::world_streaming::{FloatingOrigin, WorldChunk};
 
 pub const MAP_HALF_EXTENT: f32 = 12_000.0;
 pub const RADAR_HALF_EXTENT: f32 = 720.0;
@@ -1179,6 +1180,424 @@ fn build_san_verano_macro_landscape(
         }
     }
 
+    // ── PHASE 2 STAGE 2.2 & 2.3: STREAMED REGIONAL SETTLEMENTS & OUTPOSTS ────
+    let settle_stucco = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.85, 0.76, 0.62),
+        perceptual_roughness: 0.92,
+        ..default()
+    });
+    let settle_trim = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.24, 0.27, 0.31),
+        perceptual_roughness: 0.62,
+        metallic: 0.35,
+        ..default()
+    });
+    let settle_steel = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.49, 0.53, 0.58),
+        perceptual_roughness: 0.42,
+        metallic: 0.72,
+        ..default()
+    });
+    let settle_solar = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.06, 0.17, 0.28),
+        perceptual_roughness: 0.16,
+        metallic: 0.84,
+        ..default()
+    });
+    let settle_timber = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.42, 0.28, 0.16),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    let settle_canvas = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.71, 0.61, 0.44),
+        perceptual_roughness: 0.95,
+        ..default()
+    });
+    let settle_pine = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.18, 0.31, 0.20),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    let settle_beacon_red = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.35, 0.35),
+        emissive: LinearRgba::new(2.4, 0.25, 0.25, 1.0),
+        ..default()
+    });
+
+    // Helper closure to attach both a detail chunk root and a distant HLOD proxy box
+    let spawn_hlod = |cmds: &mut Commands, cx: f32, cy: f32, cz: f32, r: f32, sx: f32, sy: f32, sz: f32, mat: Handle<StandardMaterial>| {
+        cmds.spawn((
+            Mesh3d(unit_cube.clone()),
+            MeshMaterial3d(mat),
+            Transform::from_xyz(cx, cy + sy * 0.5, cz).with_scale(Vec3::new(sx, sy, sz)),
+            Visibility::Visible,
+            WorldChunk {
+                center: Vec2::new(cx, cz),
+                stream_radius: r,
+                is_lod: true,
+                detailed: false,
+            },
+        ));
+    };
+
+    // A. Dustwater Junction — Redrock Desert Town (2450, -35)
+    spawn_hlod(&mut commands, 2450.0, 0.5, -35.0, 1950.0, 95.0, 12.0, 65.0, settle_stucco.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(2450.0, -35.0),
+                stream_radius: 1950.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            // Gas Station canopy, fascia & convenience store
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_stucco.clone()),
+                Transform::from_xyz(2420.0, 6.6, -46.0).with_scale(Vec3::new(24.0, 1.1, 14.0)),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(bridge_red_mat.clone()),
+                Transform::from_xyz(2420.0, 7.2, -46.0).with_scale(Vec3::new(24.4, 0.55, 14.4)),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_stucco.clone()),
+                Transform::from_xyz(2420.0, 2.7, -57.5).with_scale(Vec3::new(16.0, 4.6, 8.0)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_beacon_red.clone()),
+                Transform::from_xyz(2404.0, 13.5, -39.0).with_scale(Vec3::new(5.2, 2.8, 0.8)),
+            ));
+            // Desert Motel L-shape strip
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_stucco.clone()),
+                Transform::from_xyz(2505.0, 2.6, -46.0).with_scale(Vec3::new(36.0, 4.8, 9.0)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_trim.clone()),
+                Transform::from_xyz(2505.0, 5.4, -44.8).with_scale(Vec3::new(37.4, 0.8, 12.2)),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_stucco.clone()),
+                Transform::from_xyz(2519.5, 2.6, -33.0).with_scale(Vec3::new(9.0, 4.8, 22.0)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            // Elevated Steel Water Tower
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_steel.clone()),
+                Transform::from_xyz(2472.0, 15.8, -84.0).with_scale(Vec3::new(8.2, 6.2, 8.2)),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_steel.clone()),
+                Transform::from_xyz(2472.0, 6.7, -84.0).with_scale(Vec3::new(5.4, 13.0, 5.4)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+        });
+
+    // B. Mojave Solar Array (3100, -420) & Redrock Canyon Arch Bridge (3650, 0)
+    spawn_hlod(&mut commands, 3100.0, 0.5, -420.0, 2100.0, 120.0, 5.0, 84.0, settle_solar.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(3100.0, -420.0),
+                stream_radius: 2100.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            for rx in -2..=2 {
+                for rz in -2..=2 {
+                    let px = 3100.0 + rx as f32 * 21.0;
+                    let pz = -420.0 + rz as f32 * 15.0;
+                    p.spawn((
+                        Mesh3d(unit_cube.clone()),
+                        MeshMaterial3d(settle_solar.clone()),
+                        Transform::from_xyz(px, 2.7, pz)
+                            .with_rotation(Quat::from_rotation_x(0.42))
+                            .with_scale(Vec3::new(12.5, 0.3, 4.8)),
+                    ));
+                }
+            }
+        });
+
+    spawn_hlod(&mut commands, 3650.0, 0.5, 0.0, 2200.0, 118.0, 18.0, 24.0, bridge_red_mat.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(3650.0, 0.0),
+                stream_radius: 2200.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(concrete_mat.clone()),
+                Transform::from_xyz(3650.0, 0.9, 0.0).with_scale(Vec3::new(118.0, 1.4, 24.0)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            for &rz in &[-11.5_f32, 11.5_f32] {
+                p.spawn((
+                    Mesh3d(unit_cube.clone()),
+                    MeshMaterial3d(bridge_red_mat.clone()),
+                    Transform::from_xyz(3650.0, 10.0, rz).with_scale(Vec3::new(92.0, 2.2, 1.6)),
+                ));
+            }
+        });
+
+    // C. Pinecrest Summit — Northern Sierra Alpine Ski Lodge, Radio Tower & Pines (-320, -2450)
+    spawn_hlod(&mut commands, -320.0, 14.0, -2450.0, 2300.0, 70.0, 26.0, 70.0, settle_timber.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(-320.0, -2450.0),
+                stream_radius: 2300.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_timber.clone()),
+                Transform::from_xyz(-345.0, 17.1, -2445.0).with_scale(Vec3::new(26.0, 6.2, 18.0)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            p.spawn((
+                Mesh3d(sierra_cone.clone()),
+                MeshMaterial3d(settle_trim.clone()),
+                Transform::from_xyz(-345.0, 25.5, -2445.0).with_scale(Vec3::new(20.0, 11.5, 20.0)),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(sodium_glow_mat.clone()),
+                Transform::from_xyz(-345.0, 17.4, -2435.8).with_scale(Vec3::new(15.0, 2.8, 0.4)),
+            ));
+            // Radio Transmission Tower + aviation beacons
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_steel.clone()),
+                Transform::from_xyz(-290.0, 41.0, -2465.0).with_scale(Vec3::new(3.6, 54.0, 3.6)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_beacon_red.clone()),
+                Transform::from_xyz(-290.0, 68.8, -2465.0).with_scale(Vec3::splat(2.4)),
+            ));
+            for i in 0..24 {
+                let ang = (i as f32 * 2.4) % std::f32::consts::TAU;
+                let rad = 32.0 + ((i * 29) % 140) as f32;
+                let tx = -320.0 + ang.cos() * rad;
+                let tz = -2450.0 + ang.sin() * rad;
+                p.spawn((
+                    Mesh3d(sierra_cone.clone()),
+                    MeshMaterial3d(settle_pine.clone()),
+                    Transform::from_xyz(tx, 21.0, tz).with_scale(Vec3::new(5.5, 14.0, 5.5)),
+                ));
+            }
+        });
+
+    // D. Port Verano Extended Quay & Control Watchtower (530, 415)
+    spawn_hlod(&mut commands, 530.0, 0.0, 415.0, 1400.0, 48.0, 18.0, 28.0, concrete_mat.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(530.0, 415.0),
+                stream_radius: 1400.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(concrete_mat.clone()),
+                Transform::from_xyz(530.0, 0.3, 422.0).with_scale(Vec3::new(52.0, 1.2, 22.0)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(concrete_mat.clone()),
+                Transform::from_xyz(516.0, 9.0, 418.0).with_scale(Vec3::new(7.5, 18.0, 7.5)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(glass_cyan_mat.clone()),
+                Transform::from_xyz(516.0, 19.6, 418.0).with_scale(Vec3::new(10.5, 4.2, 10.5)),
+            ));
+        });
+
+    // E. Outer Island Settlements (Lighthouse Cay Dock, Obsidian Bandit Camp, Palm Atoll Cabanas, Fort Bastion Radar)
+    spawn_hlod(&mut commands, -2200.0, 0.8, 5200.0, 2200.0, 38.0, 16.0, 38.0, stripe_white_mat.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(-2200.0, 5200.0),
+                stream_radius: 2200.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(stripe_white_mat.clone()),
+                Transform::from_xyz(-2182.0, 3.5, 5210.0).with_scale(Vec3::new(14.0, 5.2, 10.0)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(pier_wood_mat.clone()),
+                Transform::from_xyz(-1650.0, 0.75, 5200.0).with_scale(Vec3::new(46.0, 0.8, 8.5)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+        });
+
+    spawn_hlod(&mut commands, 5020.0, 1.0, 4720.0, 2200.0, 52.0, 14.0, 48.0, settle_timber.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(5020.0, 4720.0),
+                stream_radius: 2200.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_timber.clone()),
+                Transform::from_xyz(5020.0, 6.5, 4720.0).with_scale(Vec3::new(4.8, 11.0, 4.8)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            for &(dx, dz) in &[(-18.0_f32, 12.0_f32), (16.0, 14.0), (-10.0, -20.0)] {
+                p.spawn((
+                    Mesh3d(sierra_cone.clone()),
+                    MeshMaterial3d(settle_canvas.clone()),
+                    Transform::from_xyz(5020.0 + dx, 3.0, 4720.0 + dz)
+                        .with_scale(Vec3::new(6.8, 4.2, 6.8)),
+                ));
+            }
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_beacon_red.clone()),
+                Transform::from_xyz(5020.0, 1.8, 4734.0).with_scale(Vec3::splat(2.0)),
+            ));
+        });
+
+    spawn_hlod(&mut commands, -4600.0, 0.8, 2600.0, 2100.0, 50.0, 8.0, 36.0, settle_canvas.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(-4600.0, 2600.0),
+                stream_radius: 2100.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(pier_wood_mat.clone()),
+                Transform::from_xyz(-3780.0, 0.7, 2600.0).with_scale(Vec3::new(44.0, 0.7, 7.5)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            for i in -1..=1 {
+                p.spawn((
+                    Mesh3d(unit_cube.clone()),
+                    MeshMaterial3d(settle_timber.clone()),
+                    Transform::from_xyz(-4600.0 + i as f32 * 16.0, 2.8, 2618.0)
+                        .with_scale(Vec3::new(6.8, 3.6, 6.8)),
+                ));
+                p.spawn((
+                    Mesh3d(sierra_cone.clone()),
+                    MeshMaterial3d(settle_canvas.clone()),
+                    Transform::from_xyz(-4600.0 + i as f32 * 16.0, 6.0, 2618.0)
+                        .with_scale(Vec3::new(6.2, 3.2, 6.2)),
+                ));
+            }
+        });
+
+    spawn_hlod(&mut commands, 1900.0, 1.5, -6800.0, 2300.0, 56.0, 18.0, 42.0, settle_steel.clone());
+    commands
+        .spawn((
+            Transform::default(),
+            Visibility::Hidden,
+            WorldChunk {
+                center: Vec2::new(1900.0, -6800.0),
+                stream_radius: 2300.0,
+                is_lod: false,
+                detailed: false,
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(concrete_mat.clone()),
+                Transform::from_xyz(1900.0, 5.2, -6800.0).with_scale(Vec3::new(28.0, 7.5, 22.0)),
+                RigidBody::Static,
+                Collider::cuboid(1.0, 1.0, 1.0),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(settle_steel.clone()),
+                Transform::from_xyz(1900.0, 14.5, -6800.0).with_scale(Vec3::new(2.4, 11.0, 2.4)),
+            ));
+            p.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(stripe_white_mat.clone()),
+                Transform::from_xyz(1900.0, 20.4, -6800.0)
+                    .with_rotation(Quat::from_rotation_x(0.72))
+                    .with_scale(Vec3::new(12.0, 12.0, 1.8)),
+            ));
+        });
+
     // 2. Golden Palm Beach (West Coast X = -555..-455) & Del Verano Pier
     commands.spawn((
         Mesh3d(unit_cube.clone()),
@@ -2223,6 +2642,7 @@ pub(crate) fn update_citizens_and_hostiles(
     session: Res<GameSession>,
     mut vitals: ResMut<PlayerVitals>,
     mut weapons: ResMut<WeaponLoadout>,
+    origin: Option<Res<FloatingOrigin>>,
     hero_q: Query<&Transform, With<Hero>>,
     mut npcs_q: Query<(&mut NpcCitizen, &mut Transform, &mut Visibility), Without<Hero>>,
 ) {
@@ -2231,6 +2651,7 @@ pub(crate) fn update_citizens_and_hostiles(
     }
     let dt = time.delta_secs().min(0.05);
     let hero_pos = hero_q.single().map(|t| t.translation).ok();
+    let off = origin.as_deref().map(|o| o.offset).unwrap_or(Vec3::ZERO);
     let wanted_stars = vitals.wanted_stars;
 
     // Count responding hostile officers already near the player when wanted
@@ -2276,11 +2697,11 @@ pub(crate) fn update_citizens_and_hostiles(
         if npc.hostile && wanted_stars >= 1 && near_officers < desired_officers {
             if let Some(hp) = hero_pos {
                 let d_sq = (hp.x - tf.translation.x).powi(2) + (hp.z - tf.translation.z).powi(2);
-                if d_sq > 95.0 * 95.0 && !is_in_deep_water(hp.x, hp.z) {
+                if d_sq > 95.0 * 95.0 && !is_in_deep_water(hp.x + off.x, hp.z + off.z) {
                     let angle = (redeploy_idx as f32 * 2.1 + wanted_stars as f32) % std::f32::consts::TAU;
                     let rx = hp.x + angle.cos() * 44.0;
                     let rz = hp.z + angle.sin() * 44.0;
-                    if !is_in_deep_water(rx, rz) {
+                    if !is_in_deep_water(rx + off.x, rz + off.z) {
                         tf.translation = Vec3::new(rx, 0.0, rz);
                         near_officers += 1;
                         redeploy_idx += 1;

@@ -29,9 +29,11 @@ interface TouchControlsProps {
   drivingMode: DrivingMode;
   activeWeapon: WeaponId;
   ammo: number;
+  reserveAmmo: number;
   maxAmmo: number;
   reloading: boolean;
   aimActive: boolean;
+  isSwimming?: boolean;
   onCycleWeapon: () => void;
   onReload: () => void;
   onUserInteract: () => void;
@@ -46,9 +48,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   drivingMode,
   activeWeapon,
   ammo,
+  reserveAmmo,
   maxAmmo,
   reloading,
   aimActive,
+  isSwimming = false,
   onCycleWeapon,
   onReload,
   onUserInteract,
@@ -310,6 +314,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           >
             <Move className="h-5 w-5" />
           </div>
+          {isSwimming && (
+            <span className="pointer-events-none absolute -top-6 rounded-md bg-sky-950/90 px-2 py-0.5 text-[10px] font-bold tracking-wider text-sky-300 border border-sky-400/50">
+              SWIM
+            </span>
+          )}
         </div>
       )}
 
@@ -330,9 +339,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         </button>
       )}
 
-      {/* On-Foot Compact Weapon Cycle + Reload Strip */}
-      {vehicleMode === null && (
-        <div className="pointer-events-none absolute bottom-[194px] right-4 z-20 flex items-center gap-2 sm:bottom-[206px] sm:right-8">
+      {/* On-Foot Compact Weapon Cycle + Reload Strip (44px touch targets) */}
+      {vehicleMode === null && !isSwimming && (
+        <div className="pointer-events-none absolute bottom-[198px] right-4 z-20 flex items-center gap-2 sm:bottom-[210px] sm:right-8">
           {isGunEquipped && (
             <button
               type="button"
@@ -343,10 +352,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 onReload();
               }}
               aria-label="Reload weapon"
-              className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-lg border border-amber-400/50 bg-slate-950/90 px-2.5 text-[11px] font-bold tracking-wider text-amber-300 transition-transform active:scale-95 touch-none-canvas"
+              className="pointer-events-auto flex h-11 min-w-[44px] items-center gap-1.5 rounded-xl border border-amber-400/55 bg-slate-950/92 px-3 text-xs font-bold text-amber-300 transition-transform active:scale-95 touch-none-canvas"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
-              <span>{reloading ? 'RLD...' : 'RLD'}</span>
+              <span>{reloading ? 'RLD' : 'RLD'}</span>
             </button>
           )}
           <button
@@ -358,12 +367,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               onCycleWeapon();
             }}
             aria-label="Switch weapon"
-            className="pointer-events-auto flex h-10 items-center gap-2 rounded-lg border border-emerald-400/50 bg-slate-950/90 px-3 text-xs font-bold tracking-wider text-emerald-300 transition-transform active:scale-95 touch-none-canvas font-mono-tabular"
+            className="pointer-events-auto flex h-11 items-center gap-2 rounded-xl border border-emerald-400/55 bg-slate-950/92 px-3.5 text-xs font-bold text-emerald-300 transition-transform active:scale-95 touch-none-canvas tabular-nums"
           >
             <span>{weaponSpec.label}</span>
             {isGunEquipped && (
-              <span className="text-slate-300">
-                {ammo}/{maxAmmo}
+              <span className="text-slate-200">
+                {ammo}/{maxAmmo} · {reserveAmmo}
               </span>
             )}
           </button>

@@ -9,11 +9,12 @@ use crate::city::{
 };
 use crate::explosions::{CameraShake, ExplosionKind, ExplosionQueue};
 use crate::game_state::{
-    BulletTracer, DrivingControlMode, GamePhase, GameSession, GameSettings, PlayerVitals,
-    SelectedCharacter, StoryMissionState, StorylineId, WeaponKind, WeaponLoadout,
+    BulletTracer, DrivingControlMode, GamePhase, GameSession, GameSettings, PlayerProfileState,
+    PlayerVitals, SelectedCharacter, StoryMissionState, StorylineId, WeaponKind, WeaponLoadout,
 };
 use crate::hero::{Hero, HeroCamera};
 use crate::touch_controls::TouchInputState;
+use crate::world_streaming::FloatingOrigin;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VehicleKind {
@@ -506,6 +507,7 @@ pub(crate) fn apply_hero_movement_and_pendulum(
     mut rope: ResMut<RopeState>,
     active_vehicle: Res<ActiveVehicle>,
     mut input: ResMut<TouchInputState>,
+    origin: Option<Res<FloatingOrigin>>,
     spatial_query: SpatialQuery,
     cam_q: Query<&HeroCamera>,
     mut hero_q: Query<(Entity, &Position, &mut LinearVelocity), With<Hero>>,
@@ -535,7 +537,9 @@ pub(crate) fn apply_hero_movement_and_pendulum(
     let jump_pressed = input.jump_queued;
     input.jump_queued = false;
 
-    let swimming = is_in_deep_water(hero_pos.0.x, hero_pos.0.z) && hero_pos.0.y < 1.2;
+    let off = origin.as_deref().map(|o| o.offset).unwrap_or(Vec3::ZERO);
+    let swimming =
+        is_in_deep_water(hero_pos.0.x + off.x, hero_pos.0.z + off.z) && hero_pos.0.y < 1.2;
 
     if swimming {
         let swim_speed = (if input.reel_held { 9.5 } else { 6.2 }) * speed_mult;
@@ -1408,12 +1412,13 @@ pub(crate) fn apply_shockwave_slam(
 }
 
 pub(crate) fn update_story_missions(
-    session: Res<GameSession>,
+    mut session: ResMut<GameSession>,
     active_vehicle: Res<ActiveVehicle>,
     score: Res<CoreScore>,
     mut vitals: ResMut<PlayerVitals>,
     mut mission: ResMut<StoryMissionState>,
     mut sfx: ResMut<SfxQueue>,
+    mut profile: Option<ResMut<PlayerProfileState>>,
     hero_q: Query<&Position, With<Hero>>,
 ) {
     if session.phase != GamePhase::Playing {
@@ -1423,7 +1428,7 @@ pub(crate) fn update_story_missions(
         return;
     };
     let hero_xz = Vec2::new(hero_pos.x, hero_pos.z);
-    let (_, target_xz, _) = mission.current_objective();
+    let (title, target_xz, reward) = mission.current_objective();
     let dist = hero_xz.distance(target_xz);
 
     let completed = match (mission.storyline, mission.stage) {
@@ -1444,9 +1449,18 @@ pub(crate) fn update_story_missions(
     };
 
     if completed {
+        let prev_storyline = mission.storyline;
+        let prev_stage = mission.stage;
+        let was_full_arc = prev_stage >= 2;
         let kills = vitals.kills;
         mission.advance_stage(&mut vitals, kills, score.collected);
         sfx.push(SfxEvent::MissionComplete);
+        if let Some(ref mut p) = profile {
+            p.record_mission_completion(prev_storyline, prev_stage, title, reward, was_full_arc);
+            if p.auto_victory_overlay && was_full_arc {
+                session.phase = GamePhase::Victory;
+            }
+        }
     }
 }
 

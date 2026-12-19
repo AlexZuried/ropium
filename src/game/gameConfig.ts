@@ -5,11 +5,16 @@ export type WeaponId = 'rope' | 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'sniper
 export type StorylineId = 'shadow_protocol' | 'street_king' | 'city_guardian';
 export type VehicleStyle = 'sedan' | 'supercar' | 'muscle' | 'bike' | 'police' | 'heavy';
 
+export type GraphicsQuality = 'performance' | 'balanced' | 'high';
+
 export interface RopiumSettings {
   theme: UiTheme;
   drivingMode: DrivingMode;
   soundEnabled: boolean;
   volume: number;
+  musicEnabled: boolean;
+  musicVolume: number;
+  graphicsQuality: GraphicsQuality;
   sensitivity: number;
   aimAssist: boolean;
 }
@@ -19,6 +24,9 @@ export const DEFAULT_SETTINGS: RopiumSettings = {
   drivingMode: 'pedals',
   soundEnabled: true,
   volume: 0.8,
+  musicEnabled: true,
+  musicVolume: 0.4,
+  graphicsQuality: 'balanced',
   sensitivity: 1.0,
   aimAssist: true,
 };

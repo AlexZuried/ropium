@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Backpack,
   Code2,
@@ -6,26 +6,50 @@ import {
   Maximize2,
   Menu,
   Minimize2,
-  Moon,
-  Play,
   RotateCcw,
   Settings,
   Shield,
-  Sliders,
   Star,
-  Sun,
-  Terminal,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import { BevyDrawer } from './components/BevyDrawer';
 import { GameMenuModal, type GameMenuTab } from './components/GameMenuModal';
+import { GameShell } from './components/GameShell';
+import { ToastBanner } from './components/GameUI';
 import { InventoryModal } from './components/InventoryModal';
 import { Minimap } from './components/Minimap';
+import {
+  AuthScreen,
+  GameOverScreen,
+  OnboardingScreen,
+  SplashScreen,
+  VictoryScreen,
+} from './components/screens/EntryScreens';
+import {
+  AchievementsScreen,
+  DailyRewardsScreen,
+  InventoryScreen,
+  LeaderboardScreen,
+  MissionsScreen,
+  RewardsScreen,
+  ShopScreen,
+} from './components/screens/MetaProgressionScreens';
+import {
+  HelpSupportScreen,
+  NotificationsScreen,
+  ProfileScreen,
+  SettingsScreen,
+} from './components/screens/MetaSystemScreens';
+import {
+  GameSelectionScreen,
+  HomeScreen,
+  LevelSelectionScreen,
+  LobbyScreen,
+  MainMenuScreen,
+} from './components/screens/PlayScreens';
 import { TouchControls } from './components/TouchControls';
 import {
-  CHARACTERS,
   DEFAULT_SETTINGS,
   getCharacterProfile,
   STORYLINES,
@@ -38,10 +62,31 @@ import {
 } from './game/gameConfig';
 import type { AssetLoadProgress } from './game/glbLoader';
 import type { InputControls } from './game/physics';
+import {
+  ACHIEVEMENTS,
+  ALL_LEVELS,
+  applyXp,
+  buildDailyChallenges,
+  createDefaultProgress,
+  createEmptyStore,
+  DAILY_REWARDS,
+  hashPasswordLocal,
+  loadLocalStore,
+  saveLocalStore,
+  todayIsoDate,
+  yesterdayIsoDate,
+  type AppScreen,
+  type AvatarStyleId,
+  type DailyChallengeProgress,
+  type GameModeSpec,
+  type LevelSpec,
+  type LocalStoreState,
+  type PlayerAccount,
+  type PlayerProgress,
+  type ShopGearSpec,
+} from './game/playerStore';
 import { RopeHeroEngine, type TelemetrySnapshot } from './game/RopeHeroEngine';
 import { getBiomeAt } from './game/worldMapData';
-
-type GamePhase = 'loading' | 'menu' | 'playing';
 
 const SETTINGS_KEY = 'ropium_settings_v1';
 
@@ -57,6 +102,16 @@ function loadSavedSettings(): RopiumSettings {
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
+}
+
+function downloadJson(filename: string, data: unknown) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export default function App() {
@@ -86,18 +141,27 @@ export default function App() {
     hornQueued: false,
   });
 
-  const [phase, setPhase] = useState<GamePhase>('loading');
+  const [store, setStore] = useState<LocalStoreState>(() => {
+    const loaded = loadLocalStore();
+    if (loaded.activeAccountId && !loaded.progressByAccount[loaded.activeAccountId]) {
+      loaded.progressByAccount[loaded.activeAccountId] = createDefaultProgress();
+    }
+    return loaded;
+  });
+
+  const [screen, setScreen] = useState<AppScreen>('splash');
+  const [guestProgress, setGuestProgress] = useState<PlayerProgress>(createDefaultProgress);
+
   const [assetLoad, setAssetLoad] = useState<AssetLoadProgress>({
     loaded: 0,
     total: 1,
     percent: 0,
-    stage: 'INIT // STREAMING 24×24 KM OPEN WORLD...',
+    stage: 'Streaming 24 km open world...',
     done: false,
   });
   const [settings, setSettings] = useState<RopiumSettings>(loadSavedSettings);
   const [selectedChar, setSelectedChar] = useState<CharacterId>('vex');
   const [selectedStory, setSelectedStory] = useState<StorylineId>('shadow_protocol');
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
@@ -105,6 +169,21 @@ export default function App() {
   const [gameMenuTab, setGameMenuTab] = useState<GameMenuTab>('menu');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [contextLost, setContextLost] = useState(false);
+  const [toast, setToast] = useState<{
+    id: string;
+    title: string;
+    message: string;
+    tone?: 'emerald' | 'amber' | 'rose';
+  } | null>(null);
+  const [victoryInfo, setVictoryInfo] = useState<{
+    title: string;
+    stars: number;
+    rewardCash: number;
+    rewardGems: number;
+    rewardXp: number;
+    leveledUp: boolean;
+    newLevel: number;
+  } | null>(null);
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
     speed: 0,
@@ -159,6 +238,9 @@ export default function App() {
     missionStage: 0,
     missionLabel: STORYLINES[0].stages[0].label,
     bannerText: '',
+    originRebases: 0,
+    streamedChunks: 0,
+    totalChunks: 0,
     minimap: {
       heroX: 0,
       heroZ: 0,
@@ -178,9 +260,74 @@ export default function App() {
     },
   });
 
+  const activeAccount = useMemo<PlayerAccount | null>(() => {
+    if (!store.activeAccountId) return null;
+    return store.accounts.find((a) => a.id === store.activeAccountId) ?? null;
+  }, [store.accounts, store.activeAccountId]);
+
+  const progress = useMemo<PlayerProgress>(() => {
+    if (activeAccount && store.progressByAccount[activeAccount.id]) {
+      return store.progressByAccount[activeAccount.id];
+    }
+    return guestProgress;
+  }, [activeAccount, store.progressByAccount, guestProgress]);
+
+  const showToast = useCallback(
+    (title: string, message: string, tone: 'emerald' | 'amber' | 'rose' = 'emerald') => {
+      const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setToast({ id, title, message, tone });
+      window.setTimeout(() => {
+        setToast((prev) => (prev?.id === id ? null : prev));
+      }, 3200);
+    },
+    []
+  );
+
+  // Persist local store automatically on changes
+  useEffect(() => {
+    saveLocalStore(store);
+  }, [store]);
+
+  const updateProgress = useCallback(
+    (updater: (prev: PlayerProgress) => PlayerProgress) => {
+      if (store.activeAccountId) {
+        const accId = store.activeAccountId;
+        setStore((prev) => {
+          const current = prev.progressByAccount[accId] ?? createDefaultProgress();
+          const next = { ...updater(current), lastSavedAt: new Date().toISOString() };
+          return {
+            ...prev,
+            progressByAccount: {
+              ...prev.progressByAccount,
+              [accId]: next,
+            },
+          };
+        });
+      } else {
+        setGuestProgress((prev) => ({
+          ...updater(prev),
+          lastSavedAt: new Date().toISOString(),
+        }));
+      }
+    },
+    [store.activeAccountId]
+  );
+
+  // Reset daily challenges when the calendar day rolls over
+  useEffect(() => {
+    const today = todayIsoDate();
+    if (progress.dailyChallengeDate !== today) {
+      updateProgress((prev) => ({
+        ...prev,
+        dailyChallengeDate: today,
+        dailyChallenges: buildDailyChallenges(today),
+      }));
+    }
+  }, [progress.dailyChallengeDate, updateProgress]);
+
   const isDark = settings.theme === 'dark';
 
-  // Sync Tailwind dark class + localStorage + engine audio/controls settings
+  // Sync Tailwind dark class + localStorage + engine audio/controls/graphics settings
   useEffect(() => {
     document.documentElement.classList.toggle('dark', settings.theme === 'dark');
     try {
@@ -191,29 +338,34 @@ export default function App() {
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
-  // Hold loading overlay until all map, vehicle, and character .glb models finish loading (with 12s offline failsafe)
+  // Splash Screen -> Onboarding or Home once assets finish (with offline failsafe)
   useEffect(() => {
-    if (phase !== 'loading') return;
+    if (screen !== 'splash') return;
     if (assetLoad.done) {
-      const finishTimer = window.setTimeout(() => setPhase('menu'), 220);
+      const finishTimer = window.setTimeout(() => {
+        if (!progress.onboardingComplete) {
+          setScreen('onboarding');
+        } else if (!store.activeAccountId && store.accounts.length > 0) {
+          setScreen('auth');
+        } else {
+          setScreen('home');
+        }
+      }, 250);
       return () => window.clearTimeout(finishTimer);
     }
     const failsafeTimer = window.setTimeout(() => {
       setAssetLoad((prev) => ({
         ...prev,
         percent: 100,
-        stage: 'READY // METROPOLIS ONLINE',
+        stage: 'Ready',
         done: true,
       }));
     }, 12000);
     return () => window.clearTimeout(failsafeTimer);
-  }, [phase, assetLoad.done]);
+  }, [screen, assetLoad.done, progress.onboardingComplete, store.activeAccountId, store.accounts.length]);
 
-  // Track browser fullscreen state
   useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
@@ -222,9 +374,7 @@ export default function App() {
     try {
       const el = document.documentElement;
       if (!document.fullscreenElement && el.requestFullscreen) {
-        void el.requestFullscreen().catch(() => {
-          // Sandbox iframes may restrict fullscreen; ignore cleanly
-        });
+        void el.requestFullscreen().catch(() => {});
       }
     } catch {
       // ignore
@@ -256,7 +406,7 @@ export default function App() {
       inputRef.current,
       (snap) => setTelemetry(snap),
       (lost) => setContextLost(lost),
-      (progress) => setAssetLoad(progress)
+      (prog) => setAssetLoad(prog)
     );
     engine.applySettings(settings);
     engine.setMenuMode(true);
@@ -269,34 +419,566 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    engineRef.current?.setMenuMode(phase !== 'playing');
-  }, [phase]);
+  const isPlaying = screen === 'playing';
+  const overlayBlocking =
+    drawerOpen || mapOpen || inventoryOpen || gameMenuOpen || Boolean(victoryInfo) || telemetry.wasted;
 
   useEffect(() => {
-    engineRef.current?.setPaused(
-      drawerOpen || mapOpen || settingsOpen || inventoryOpen || gameMenuOpen
-    );
-  }, [drawerOpen, mapOpen, settingsOpen, inventoryOpen, gameMenuOpen]);
+    engineRef.current?.setMenuMode(!isPlaying);
+  }, [isPlaying]);
 
-  const selectCharacter = useCallback((id: CharacterId) => {
-    setSelectedChar(id);
-    engineRef.current?.setCharacter(id);
-  }, []);
+  useEffect(() => {
+    engineRef.current?.setPaused(overlayBlocking);
+  }, [overlayBlocking]);
 
-  const selectStoryline = useCallback((id: StorylineId) => {
-    setSelectedStory(id);
-    engineRef.current?.selectStoryline(id);
-  }, []);
+  // Sync gameplay events (kills, cores, biomes, stage completions, wasted) into persistent PlayerProgress
+  const lastSyncRef = useRef({
+    kills: 0,
+    cores: 0,
+    stage: 0,
+    story: 'shadow_protocol' as StorylineId,
+    wasted: false,
+    tickTime: Date.now(),
+  });
 
-  const launchSandbox = useCallback(() => {
-    engineRef.current?.unlockAudio();
-    engineRef.current?.setCharacter(selectedChar);
-    engineRef.current?.selectStoryline(selectedStory);
-    enterFullscreen();
-    setPhase('playing');
-    setSettingsOpen(false);
-  }, [selectedChar, selectedStory, enterFullscreen]);
+  useEffect(() => {
+    if (!isPlaying) {
+      lastSyncRef.current.tickTime = Date.now();
+      return;
+    }
+
+    const now = Date.now();
+    const dtSec = Math.max(0, Math.min(5, (now - lastSyncRef.current.tickTime) / 1000));
+    const killsDelta = Math.max(0, telemetry.kills - lastSyncRef.current.kills);
+    const coresDelta = Math.max(0, telemetry.coresCollected - lastSyncRef.current.cores);
+    const biome = getBiomeAt(telemetry.minimap.heroX, telemetry.minimap.heroZ);
+
+    const stageAdvanced =
+      telemetry.storylineId === lastSyncRef.current.story &&
+      telemetry.missionStage > lastSyncRef.current.stage;
+
+    const shouldSync =
+      killsDelta > 0 ||
+      coresDelta > 0 ||
+      stageAdvanced ||
+      dtSec >= 2.0 ||
+      telemetry.speed > progress.bestSpeed + 0.5 ||
+      telemetry.altitude > progress.bestAltitude + 2;
+
+    if (stageAdvanced) {
+      const completedIdx = lastSyncRef.current.stage;
+      const lv = ALL_LEVELS.find(
+        (l) => l.storylineId === telemetry.storylineId && l.stageIndex === completedIdx
+      );
+      if (lv) {
+        let leveled = false;
+        let nextLvl = progress.level;
+        updateProgress((prev) => {
+          const xpRes = applyXp(prev, lv.rewardXp);
+          leveled = xpRes.leveledUp;
+          nextLvl = xpRes.newLevel;
+          const already = prev.completedLevels.includes(lv.id);
+          return {
+            ...xpRes.next,
+            cash: prev.cash + lv.rewardCash,
+            gems: prev.gems + lv.rewardGems,
+            missionsCompleted: prev.missionsCompleted + 1,
+            completedLevels: already ? prev.completedLevels : [...prev.completedLevels, lv.id],
+            levelStars: {
+              ...prev.levelStars,
+              [lv.id]: Math.max(prev.levelStars[lv.id] ?? 0, 3),
+            },
+            dailyChallenges: prev.dailyChallenges.map((ch) =>
+              ch.metric === 'missions'
+                ? { ...ch, current: Math.min(ch.target, ch.current + 1) }
+                : ch
+            ),
+            notifications: [
+              {
+                id: `note_lv_${Date.now()}`,
+                title: `Stage Cleared: ${lv.title}`,
+                message: `Earned $${lv.rewardCash}, ${lv.rewardGems} Gems, and ${lv.rewardXp} XP.`,
+                category: 'reward' as const,
+                timestamp: new Date().toISOString(),
+                read: false,
+              },
+              ...xpRes.next.notifications,
+            ].slice(0, 40),
+          };
+        });
+        setVictoryInfo({
+          title: lv.title,
+          stars: 3,
+          rewardCash: lv.rewardCash,
+          rewardGems: lv.rewardGems,
+          rewardXp: lv.rewardXp,
+          leveledUp: leveled,
+          newLevel: nextLvl,
+        });
+      }
+    }
+
+    if (shouldSync) {
+      lastSyncRef.current.tickTime = now;
+      lastSyncRef.current.kills = telemetry.kills;
+      lastSyncRef.current.cores = telemetry.coresCollected;
+      lastSyncRef.current.stage = telemetry.missionStage;
+      lastSyncRef.current.story = telemetry.storylineId;
+
+      updateProgress((prev) => {
+        const xpGain = killsDelta * 25 + coresDelta * 40;
+        const base = xpGain > 0 ? applyXp(prev, xpGain).next : prev;
+        const visited = base.visitedBiomes.includes(biome)
+          ? base.visitedBiomes
+          : [...base.visitedBiomes, biome];
+        const nextOwned = { ...base.ownedWeapons, ...telemetry.ownedWeapons };
+        const nextReserve = { ...base.reserveAmmo, ...telemetry.reserveAmmo };
+        return {
+          ...base,
+          cash: telemetry.cash,
+          kills: base.kills + killsDelta,
+          coresCollected: Math.max(base.coresCollected, base.coresCollected + coresDelta),
+          ownedWeapons: nextOwned,
+          reserveAmmo: nextReserve,
+          bestSpeed: Math.max(base.bestSpeed, telemetry.speed),
+          bestAltitude: Math.max(base.bestAltitude, telemetry.altitude),
+          visitedBiomes: visited,
+          totalPlaySeconds: base.totalPlaySeconds + dtSec,
+          dailyChallenges: base.dailyChallenges.map((ch) => {
+            if (ch.metric === 'kills' && killsDelta > 0) {
+              return { ...ch, current: Math.min(ch.target, ch.current + killsDelta) };
+            }
+            if (ch.metric === 'cores' && coresDelta > 0) {
+              return { ...ch, current: Math.min(ch.target, ch.current + coresDelta) };
+            }
+            if (ch.metric === 'speed') {
+              return { ...ch, current: Math.min(ch.target, Math.max(ch.current, Math.floor(telemetry.speed))) };
+            }
+            if (ch.metric === 'biomes') {
+              return { ...ch, current: Math.min(ch.target, visited.length) };
+            }
+            return ch;
+          }),
+        };
+      });
+    } else {
+      lastSyncRef.current.stage = telemetry.missionStage;
+      lastSyncRef.current.story = telemetry.storylineId;
+    }
+  }, [
+    isPlaying,
+    telemetry.kills,
+    telemetry.coresCollected,
+    telemetry.cash,
+    telemetry.speed,
+    telemetry.altitude,
+    telemetry.missionStage,
+    telemetry.storylineId,
+    telemetry.minimap.heroX,
+    telemetry.minimap.heroZ,
+    telemetry.ownedWeapons,
+    telemetry.reserveAmmo,
+    progress.bestSpeed,
+    progress.bestAltitude,
+    progress.level,
+    updateProgress,
+  ]);
+
+  const selectCharacter = useCallback(
+    (id: CharacterId) => {
+      setSelectedChar(id);
+      engineRef.current?.setCharacter(id);
+      updateProgress((prev) => ({ ...prev, activeCharacter: id }));
+    },
+    [updateProgress]
+  );
+
+  const selectStoryline = useCallback(
+    (id: StorylineId) => {
+      setSelectedStory(id);
+      engineRef.current?.selectStoryline(id);
+      updateProgress((prev) => ({ ...prev, activeStoryline: id }));
+    },
+    [updateProgress]
+  );
+
+  const hydrateEngineFromProgress = useCallback(() => {
+    engineRef.current?.hydrateProgress({
+      cash: progress.cash,
+      ownedWeapons: progress.ownedWeapons,
+      reserveAmmo: progress.reserveAmmo,
+      characterId: selectedChar,
+      storylineId: selectedStory,
+    });
+  }, [progress.cash, progress.ownedWeapons, progress.reserveAmmo, selectedChar, selectedStory]);
+
+  const launchSandbox = useCallback(
+    (spawn?: { x: number; z: number }, storyId?: StorylineId, stageIndex?: number) => {
+      engineRef.current?.unlockAudio();
+      hydrateEngineFromProgress();
+      if (storyId !== undefined && stageIndex !== undefined) {
+        setSelectedStory(storyId);
+        engineRef.current?.setMissionStage(storyId, stageIndex);
+      } else if (storyId) {
+        setSelectedStory(storyId);
+        engineRef.current?.selectStoryline(storyId);
+      }
+      if (spawn) {
+        engineRef.current?.teleportTo(spawn.x, spawn.z);
+      }
+      lastSyncRef.current.kills = telemetry.kills;
+      lastSyncRef.current.cores = telemetry.coresCollected;
+      lastSyncRef.current.stage = stageIndex ?? 0;
+      lastSyncRef.current.story = storyId ?? selectedStory;
+      lastSyncRef.current.tickTime = Date.now();
+      setVictoryInfo(null);
+      setGameMenuOpen(false);
+      setInventoryOpen(false);
+      setMapOpen(false);
+      enterFullscreen();
+      setScreen('playing');
+    },
+    [hydrateEngineFromProgress, telemetry.kills, telemetry.coresCollected, selectedStory, enterFullscreen]
+  );
+
+  const handleLaunchMode = useCallback(
+    (mode: GameModeSpec) => {
+      launchSandbox(mode.spawn, mode.storylineId, 0);
+      showToast(mode.title, `Deployed to ${mode.spawn.label}.`);
+    },
+    [launchSandbox, showToast]
+  );
+
+  const handlePlayLevel = useCallback(
+    (lv: LevelSpec) => {
+      launchSandbox(lv.target, lv.storylineId, lv.stageIndex);
+      showToast(`Stage ${lv.number}`, lv.title);
+    },
+    [launchSandbox, showToast]
+  );
+
+  const handleUnlockLevel = useCallback(
+    (lv: LevelSpec) => {
+      if (progress.gems < lv.unlockCostGems) {
+        showToast('Not enough Gems', `Need ${lv.unlockCostGems} Gems to unlock ${lv.title}.`, 'rose');
+        return;
+      }
+      updateProgress((prev) => ({
+        ...prev,
+        gems: prev.gems - lv.unlockCostGems,
+        completedLevels: prev.completedLevels.includes(`${lv.storylineId}_${Math.max(0, lv.stageIndex - 1)}`)
+          ? prev.completedLevels
+          : [...prev.completedLevels, `${lv.storylineId}_${Math.max(0, lv.stageIndex - 1)}`],
+      }));
+      showToast('Stage Unlocked', `${lv.title} is ready to play.`);
+    },
+    [progress.gems, updateProgress, showToast]
+  );
+
+  const handleClaimReward = useCallback(
+    (id: string) => {
+      const item = progress.pendingRewards.find((r) => r.id === id && !r.claimed);
+      if (!item) return;
+      updateProgress((prev) => {
+        const res = applyXp(
+          {
+            ...prev,
+            cash: prev.cash + item.cash,
+            gems: prev.gems + item.gems,
+            pendingRewards: prev.pendingRewards.map((r) =>
+              r.id === id ? { ...r, claimed: true } : r
+            ),
+          },
+          item.xp
+        );
+        return res.next;
+      });
+      engineRef.current?.grantCash(item.cash);
+      showToast('Reward Claimed', `+$${item.cash} · +${item.gems} Gems · +${item.xp} XP`);
+    },
+    [progress.pendingRewards, updateProgress, showToast]
+  );
+
+  const handleClaimAllRewards = useCallback(() => {
+    const unclaimed = progress.pendingRewards.filter((r) => !r.claimed);
+    if (unclaimed.length === 0) return;
+    const totalCash = unclaimed.reduce((s, r) => s + r.cash, 0);
+    const totalGems = unclaimed.reduce((s, r) => s + r.gems, 0);
+    const totalXp = unclaimed.reduce((s, r) => s + r.xp, 0);
+    updateProgress((prev) => {
+      const res = applyXp(
+        {
+          ...prev,
+          cash: prev.cash + totalCash,
+          gems: prev.gems + totalGems,
+          pendingRewards: prev.pendingRewards.map((r) => ({ ...r, claimed: true })),
+        },
+        totalXp
+      );
+      return res.next;
+    });
+    engineRef.current?.grantCash(totalCash);
+    showToast('All Rewards Claimed', `+$${totalCash} · +${totalGems} Gems · +${totalXp} XP`);
+  }, [progress.pendingRewards, updateProgress, showToast]);
+
+  const handleClaimDaily = useCallback(() => {
+    const today = todayIsoDate();
+    if (progress.lastDailyClaimDate === today) return;
+    const continued = progress.lastDailyClaimDate === yesterdayIsoDate();
+    const nextStreak = continued ? progress.dailyStreak + 1 : 1;
+    const slot = DAILY_REWARDS[(nextStreak - 1) % DAILY_REWARDS.length];
+    updateProgress((prev) => {
+      const res = applyXp(
+        {
+          ...prev,
+          cash: prev.cash + slot.cash,
+          gems: prev.gems + slot.gems,
+          dailyStreak: nextStreak,
+          lastDailyClaimDate: today,
+          notifications: [
+            {
+              id: `note_daily_${Date.now()}`,
+              title: `${slot.label} Reward Claimed`,
+              message: `Collected $${slot.cash}, ${slot.gems} Gems, and ${slot.xp} XP.`,
+              category: 'reward' as const,
+              timestamp: new Date().toISOString(),
+              read: false,
+            },
+            ...prev.notifications,
+          ].slice(0, 40),
+        },
+        slot.xp
+      );
+      return res.next;
+    });
+    engineRef.current?.grantCash(slot.cash);
+    showToast(`${slot.label} Claimed`, `+$${slot.cash} · +${slot.gems} Gems · +${slot.xp} XP`);
+  }, [progress.lastDailyClaimDate, progress.dailyStreak, updateProgress, showToast]);
+
+  const handleClaimAchievement = useCallback(
+    (id: string) => {
+      const ach = ACHIEVEMENTS.find((a) => a.id === id);
+      if (!ach || progress.claimedAchievements.includes(id)) return;
+      updateProgress((prev) => {
+        const res = applyXp(
+          {
+            ...prev,
+            cash: prev.cash + ach.rewardCash,
+            gems: prev.gems + ach.rewardGems,
+            claimedAchievements: [...prev.claimedAchievements, id],
+            notifications: [
+              {
+                id: `note_ach_${Date.now()}`,
+                title: `Badge Earned: ${ach.title}`,
+                message: `Claimed $${ach.rewardCash}, ${ach.rewardGems} Gems, and ${ach.rewardXp} XP.`,
+                category: 'achievement' as const,
+                timestamp: new Date().toISOString(),
+                read: false,
+              },
+              ...prev.notifications,
+            ].slice(0, 40),
+          },
+          ach.rewardXp
+        );
+        return res.next;
+      });
+      engineRef.current?.grantCash(ach.rewardCash);
+      showToast(`Badge Claimed: ${ach.title}`, `+$${ach.rewardCash} · +${ach.rewardGems} Gems`, 'amber');
+    },
+    [progress.claimedAchievements, updateProgress, showToast]
+  );
+
+  const handleClaimChallenge = useCallback(
+    (ch: DailyChallengeProgress) => {
+      if (ch.claimed || ch.current < ch.target) return;
+      updateProgress((prev) => {
+        const res = applyXp(
+          {
+            ...prev,
+            cash: prev.cash + ch.rewardCash,
+            gems: prev.gems + ch.rewardGems,
+            dailyChallenges: prev.dailyChallenges.map((item) =>
+              item.id === ch.id ? { ...item, claimed: true } : item
+            ),
+          },
+          ch.rewardXp
+        );
+        return res.next;
+      });
+      engineRef.current?.grantCash(ch.rewardCash);
+      showToast('Challenge Complete', `+$${ch.rewardCash} · +${ch.rewardGems} Gems`);
+    },
+    [updateProgress, showToast]
+  );
+
+  const handleBuyWeaponFromApp = useCallback(
+    (id: WeaponId) => {
+      const spec = WEAPONS[id];
+      if (progress.ownedWeapons[id] || progress.cash < spec.price) {
+        showToast('Insufficient Cash', `Need $${spec.price} for ${spec.fullName}.`, 'rose');
+        return;
+      }
+      updateProgress((prev) => ({
+        ...prev,
+        cash: prev.cash - spec.price,
+        ownedWeapons: { ...prev.ownedWeapons, [id]: true },
+        reserveAmmo: {
+          ...prev.reserveAmmo,
+          [id]: Math.max(prev.reserveAmmo[id] ?? 0, spec.startingReserve),
+        },
+      }));
+      engineRef.current?.addOwnedWeapon(id);
+      showToast('Weapon Unlocked', `${spec.fullName} added to your inventory.`);
+    },
+    [progress.ownedWeapons, progress.cash, updateProgress, showToast]
+  );
+
+  const handleBuyAmmoFromApp = useCallback(
+    (id: WeaponId) => {
+      const spec = WEAPONS[id];
+      if (!spec.isGun || !progress.ownedWeapons[id] || progress.cash < spec.ammoPackPrice) {
+        showToast('Cannot Buy Ammo', `Need $${spec.ammoPackPrice} Cash.`, 'rose');
+        return;
+      }
+      updateProgress((prev) => ({
+        ...prev,
+        cash: prev.cash - spec.ammoPackPrice,
+        reserveAmmo: {
+          ...prev.reserveAmmo,
+          [id]: (prev.reserveAmmo[id] ?? 0) + spec.ammoPackSize,
+        },
+      }));
+      showToast('Ammo Purchased', `+${spec.ammoPackSize} ${spec.label} rounds.`);
+    },
+    [progress.ownedWeapons, progress.cash, updateProgress, showToast]
+  );
+
+  const handleBuyShopItem = useCallback(
+    (item: ShopGearSpec) => {
+      if (item.costCash && progress.cash < item.costCash) {
+        showToast('Insufficient Cash', `Need $${item.costCash} Cash.`, 'rose');
+        return;
+      }
+      if (item.costGems && progress.gems < item.costGems) {
+        showToast('Insufficient Gems', `Need ${item.costGems} Gems.`, 'rose');
+        return;
+      }
+      updateProgress((prev) => {
+        const nextReserve = { ...prev.reserveAmmo };
+        if (item.id === 'upgrade_ammo_belt') {
+          (Object.keys(WEAPONS) as WeaponId[]).forEach((wid) => {
+            if (prev.ownedWeapons[wid] && WEAPONS[wid].isGun) {
+              nextReserve[wid] = Math.round((nextReserve[wid] ?? 0) * 1.3);
+            }
+          });
+        }
+        return {
+          ...prev,
+          cash: prev.cash - (item.costCash ?? 0) + (item.grantCash ?? 0),
+          gems: prev.gems - (item.costGems ?? 0) + (item.grantGems ?? 0),
+          reserveAmmo: nextReserve,
+          ownedItems:
+            item.oneTime && !prev.ownedItems.includes(item.id)
+              ? [...prev.ownedItems, item.id]
+              : prev.ownedItems,
+        };
+      });
+      if (item.id === 'item_armor_plate' || item.id === 'item_medkit_pro') {
+        engineRef.current?.restoreFullVitals();
+      }
+      if (item.grantCash) {
+        engineRef.current?.grantCash(item.grantCash);
+      }
+      showToast('Purchase Complete', item.title);
+    },
+    [progress.cash, progress.gems, updateProgress, showToast]
+  );
+
+  const handleSignUp = useCallback(
+    async (payload: {
+      displayName: string;
+      username: string;
+      email: string;
+      password: string;
+      avatarId: AvatarStyleId;
+    }): Promise<string | null> => {
+      const normalized = payload.username.toLowerCase();
+      if (normalized.length < 3) return 'Username must be at least 3 characters.';
+      if (payload.password.length < 4) return 'Password must be at least 4 characters.';
+      if (store.accounts.some((a) => a.username.toLowerCase() === normalized)) {
+        return 'That username already exists on this device.';
+      }
+      const id = `acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const passwordHash = await hashPasswordLocal(payload.password, id);
+      const account: PlayerAccount = {
+        id,
+        username: payload.username,
+        displayName: payload.displayName || payload.username,
+        email: payload.email,
+        passwordHash,
+        isGuest: false,
+        avatarId: payload.avatarId,
+        bio: 'San Verano operator',
+        createdAt: new Date().toISOString(),
+      };
+      const initialProgress = { ...guestProgress, onboardingComplete: true };
+      setStore((prev) => ({
+        ...prev,
+        accounts: [account, ...prev.accounts],
+        activeAccountId: id,
+        progressByAccount: {
+          ...prev.progressByAccount,
+          [id]: initialProgress,
+        },
+      }));
+      setScreen('home');
+      showToast('Profile Created', `Signed in as ${account.displayName}.`);
+      return null;
+    },
+    [store.accounts, guestProgress, showToast]
+  );
+
+  const handleSignIn = useCallback(
+    async (username: string, password: string): Promise<string | null> => {
+      const acc = store.accounts.find((a) => a.username.toLowerCase() === username.toLowerCase());
+      if (!acc) return 'No local profile found with that username.';
+      const hash = await hashPasswordLocal(password, acc.id);
+      if (hash !== acc.passwordHash) return 'Incorrect password for this profile.';
+      setStore((prev) => ({ ...prev, activeAccountId: acc.id }));
+      setScreen('home');
+      showToast('Welcome Back', `Signed in as ${acc.displayName}.`);
+      return null;
+    },
+    [store.accounts, showToast]
+  );
+
+  const handleExportBackup = useCallback(() => {
+    downloadJson('ropium_save_backup.json', {
+      exportedAt: new Date().toISOString(),
+      settings,
+      store,
+      activeProgress: progress,
+    });
+    showToast('Backup Exported', 'Saved ropium_save_backup.json to your device.');
+  }, [settings, store, progress, showToast]);
+
+  const handleImportBackup = useCallback(
+    (json: string) => {
+      try {
+        const parsed = JSON.parse(json) as { store?: LocalStoreState; settings?: RopiumSettings };
+        if (!parsed.store || !Array.isArray(parsed.store.accounts)) {
+          showToast('Invalid Backup', 'Selected file is not a valid ROPIUM backup.', 'rose');
+          return;
+        }
+        setStore(parsed.store);
+        if (parsed.settings) setSettings({ ...DEFAULT_SETTINGS, ...parsed.settings });
+        showToast('Backup Restored', 'Local profiles and progress have been loaded.');
+      } catch {
+        showToast('Import Failed', 'Could not parse the selected JSON file.', 'rose');
+      }
+    },
+    [showToast]
+  );
 
   const cycleWeapon = useCallback(() => {
     engineRef.current?.unlockAudio();
@@ -312,7 +994,6 @@ export default function App() {
     setGameMenuTab(tab);
     setInventoryOpen(false);
     setMapOpen(false);
-    setSettingsOpen(false);
     setGameMenuOpen(true);
   }, []);
 
@@ -331,10 +1012,9 @@ export default function App() {
   const inVehicleRef = useRef(false);
   inVehicleRef.current = Boolean(telemetry.activeVehicle);
 
-  // Desktop keyboard controls
+  // Desktop keyboard controls (preserved intact)
   useEffect(() => {
     const pressed = new Set<string>();
-
     const syncMove = () => {
       let mx = 0;
       let my = 0;
@@ -351,12 +1031,10 @@ export default function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (phase !== 'playing' || drawerOpen) return;
+      if (!isPlaying || drawerOpen || victoryInfo || telemetry.wasted) return;
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (inventoryOpen) {
           setInventoryOpen(false);
-        } else if (settingsOpen) {
-          setSettingsOpen(false);
         } else if (mapOpen) {
           setMapOpen(false);
         } else if (gameMenuOpen) {
@@ -368,14 +1046,14 @@ export default function App() {
         return;
       }
       if (e.code === 'KeyI' || e.code === 'Tab') {
-        if (!settingsOpen && !mapOpen && !gameMenuOpen && !pressed.has(e.code)) {
+        if (!mapOpen && !gameMenuOpen && !pressed.has(e.code)) {
           e.preventDefault();
           setInventoryOpen((prev) => !prev);
           pressed.add(e.code);
         }
         return;
       }
-      if (settingsOpen || inventoryOpen || gameMenuOpen) return;
+      if (inventoryOpen || gameMenuOpen) return;
       if (e.code === 'KeyM' && !pressed.has('KeyM')) {
         e.preventDefault();
         setMapOpen((prev) => !prev);
@@ -452,29 +1130,11 @@ export default function App() {
     };
 
     const onContextMenu = (e: MouseEvent) => {
-      if (
-        phase === 'playing' &&
-        !drawerOpen &&
-        !mapOpen &&
-        !settingsOpen &&
-        !inventoryOpen &&
-        !gameMenuOpen
-      ) {
-        e.preventDefault();
-      }
+      if (isPlaying && !overlayBlocking) e.preventDefault();
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (
-        phase !== 'playing' ||
-        drawerOpen ||
-        mapOpen ||
-        settingsOpen ||
-        inventoryOpen ||
-        gameMenuOpen
-      ) {
-        return;
-      }
+      if (!isPlaying || overlayBlocking) return;
       if (e.button === 2) {
         engineRef.current?.unlockAudio();
         inputRef.current.aimHeld = true;
@@ -482,9 +1142,7 @@ export default function App() {
     };
 
     const onMouseUp = (e: MouseEvent) => {
-      if (e.button === 2) {
-        inputRef.current.aimHeld = false;
-      }
+      if (e.button === 2) inputRef.current.aimHeld = false;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -501,7 +1159,7 @@ export default function App() {
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [phase, drawerOpen, mapOpen, settingsOpen, inventoryOpen, gameMenuOpen]);
+  }, [isPlaying, drawerOpen, mapOpen, inventoryOpen, gameMenuOpen, victoryInfo, telemetry.wasted, overlayBlocking]);
 
   const toggleSound = () => {
     engineRef.current?.unlockAudio();
@@ -520,290 +1178,307 @@ export default function App() {
   const activeCharProfile = getCharacterProfile(telemetry.characterId);
   const hpPct = Math.max(0, Math.min(100, (telemetry.health / Math.max(1, telemetry.maxHealth)) * 100));
   const arPct = Math.max(0, Math.min(100, (telemetry.armor / Math.max(1, telemetry.maxArmor)) * 100));
-  const overlayBlocking = drawerOpen || mapOpen || settingsOpen || inventoryOpen || gameMenuOpen;
   const activeBiome = getBiomeAt(telemetry.minimap.heroX, telemetry.minimap.heroZ);
   const biomeLabel =
     activeBiome === 'urban'
-      ? 'SAN VERANO'
+      ? 'San Verano'
       : activeBiome === 'beach'
-        ? 'GOLDEN PALM BEACH'
+        ? 'Golden Palm Beach'
         : activeBiome === 'countryside'
-          ? 'BAY COUNTRYSIDE'
+          ? 'Bay Countryside'
           : activeBiome === 'desert'
-            ? 'REDROCK DESERT'
+            ? 'Redrock Desert'
             : activeBiome === 'mountains'
-              ? 'SIERRA PEAKS'
+              ? 'Sierra Peaks'
               : activeBiome === 'island'
-                ? 'OUTER ISLAND'
-                : 'OPEN OCEAN';
+                ? 'Outer Island'
+                : 'Open Ocean';
 
-  const loadProgress = assetLoad.percent;
-  const bootLog = assetLoad.stage;
+  const unreadCount = progress.notifications.filter((n) => !n.read).length;
+  const pendingRewardsCount = progress.pendingRewards.filter((r) => !r.claimed).length;
+
+  const shellScreens: AppScreen[] = [
+    'home',
+    'menu',
+    'lobby',
+    'games',
+    'levels',
+    'rewards',
+    'profile',
+    'leaderboard',
+    'inventory',
+    'shop',
+    'achievements',
+    'daily',
+    'missions',
+    'settings',
+    'notifications',
+    'help',
+  ];
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-950">
-      {/* Live 3D WebGL Metropolis Viewport */}
+      {/* Live 3D WebGL Metropolis Viewport (always mounted & preserved) */}
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {/* ROPIUM Hacker Loading Screen */}
-      {phase === 'loading' && (
-        <div
-          className={`fixed inset-0 z-50 flex flex-col items-center justify-center p-6 transition-colors ${
-            isDark
-              ? 'bg-[#05080f] text-emerald-400 ropium-grid-dark'
-              : 'bg-[#f4f7f5] text-emerald-950 ropium-grid-light'
-          }`}
+      {/* 1. Splash Screen */}
+      {screen === 'splash' && (
+        <SplashScreen assetLoad={assetLoad} isDark={isDark} onToggleTheme={toggleTheme} />
+      )}
+
+      {/* 2. Welcome / Onboarding Screen */}
+      {screen === 'onboarding' && (
+        <OnboardingScreen
+          onFinish={() => {
+            updateProgress((prev) => ({ ...prev, onboardingComplete: true }));
+            setScreen(store.accounts.length > 0 || store.activeAccountId ? 'home' : 'auth');
+          }}
+          onSkip={() => {
+            updateProgress((prev) => ({ ...prev, onboardingComplete: true }));
+            setScreen('home');
+          }}
+        />
+      )}
+
+      {/* 3. Local Login / Signup / Guest Screen */}
+      {screen === 'auth' && (
+        <AuthScreen
+          accounts={store.accounts}
+          onSignIn={handleSignIn}
+          onSignUp={handleSignUp}
+          onContinueGuest={() => {
+            setStore((prev) => ({ ...prev, activeAccountId: null }));
+            setScreen('home');
+          }}
+          onSelectExisting={(accId) => {
+            setStore((prev) => ({ ...prev, activeAccountId: accId }));
+            setScreen('home');
+          }}
+          onBack={store.activeAccountId ? () => setScreen('profile') : undefined}
+        />
+      )}
+
+      {/* 4–20. Full Professional Game App Shell */}
+      {shellScreens.includes(screen) && (
+        <GameShell
+          activeScreen={screen}
+          onNavigate={setScreen}
+          onPlayNow={() => launchSandbox()}
+          account={activeAccount}
+          progress={progress}
+          unreadCount={unreadCount}
+          pendingRewardsCount={pendingRewardsCount}
         >
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label="Toggle dark or light interface theme"
-            className={`absolute right-5 top-5 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-mono font-bold tracking-wider ${
-              isDark
-                ? 'border-emerald-500/40 bg-slate-950 text-emerald-300 hover:bg-slate-900'
-                : 'border-emerald-800/30 bg-white text-emerald-900 hover:bg-emerald-50'
-            }`}
-          >
-            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            <span>{isDark ? 'LIGHT' : 'DARK'}</span>
-          </button>
+          {screen === 'home' && (
+            <HomeScreen
+              account={activeAccount}
+              progress={progress}
+              onNavigate={setScreen}
+              onPlayNow={() => launchSandbox()}
+              onLaunchMode={handleLaunchMode}
+            />
+          )}
 
-          <div
-            className={`w-full max-w-md rounded-xl border-2 p-7 font-mono shadow-2xl ${
-              isDark
-                ? 'border-emerald-500/45 bg-[#070d17]'
-                : 'border-emerald-700/35 bg-white'
-            }`}
-          >
-            <div className="flex items-center justify-between text-[11px] tracking-widest opacity-80">
-              <span className="flex items-center gap-1.5">
-                <Terminal className="h-3.5 w-3.5" />
-                SYS://ROPIUM.OS
-              </span>
-              <span>BUILD v2.4</span>
-            </div>
+          {screen === 'menu' && (
+            <MainMenuScreen
+              selectedChar={selectedChar}
+              selectedStory={selectedStory}
+              onSelectChar={selectCharacter}
+              onSelectStory={selectStoryline}
+              onPlayNow={() => launchSandbox()}
+              onNavigate={setScreen}
+            />
+          )}
 
-            <h1
-              className={`mt-4 font-display text-5xl font-black tracking-[0.18em] ${
-                isDark ? 'text-white' : 'text-slate-950'
-              }`}
-            >
-              ROPIUM
-            </h1>
-            <p className={`mt-1 text-xs tracking-wider ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
-              OPEN-WORLD ROPE &amp; TACTICAL SANDBOX
-            </p>
+          {screen === 'lobby' && (
+            <LobbyScreen
+              account={activeAccount}
+              progress={progress}
+              selectedChar={selectedChar}
+              selectedStory={selectedStory}
+              onSelectChar={selectCharacter}
+              onSelectStory={selectStoryline}
+              onDeploy={(zone) => launchSandbox({ x: zone.x, z: zone.z }, selectedStory, 0)}
+              onOpenInventory={() => setScreen('inventory')}
+            />
+          )}
 
-            <div className="mt-6">
-              <div className="flex items-center justify-between gap-2 text-xs font-bold">
-                <span className="truncate">{bootLog}</span>
-                <span className="shrink-0 font-mono-tabular">{loadProgress}%</span>
-              </div>
-              <div
-                className={`mt-2 h-2.5 w-full overflow-hidden rounded-sm border ${
-                  isDark
-                    ? 'border-emerald-500/40 bg-slate-900'
-                    : 'border-emerald-800/25 bg-emerald-100'
-                }`}
-              >
-                <div
-                  style={{ width: `${loadProgress}%` }}
-                  className={`h-full transition-all duration-150 ${
-                    isDark ? 'bg-emerald-400' : 'bg-emerald-600'
-                  }`}
-                />
-              </div>
-              <div className="mt-2 flex items-center justify-between text-[11px] opacity-75">
-                <span>STREAMING 3D MAP, VEHICLES &amp; CHARACTERS</span>
-                <span className="font-mono-tabular">
-                  {assetLoad.loaded} / {assetLoad.total} ASSETS
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
+          {screen === 'games' && <GameSelectionScreen onLaunchMode={handleLaunchMode} />}
+
+          {screen === 'levels' && (
+            <LevelSelectionScreen
+              progress={progress}
+              onPlayLevel={handlePlayLevel}
+              onUnlockLevel={handleUnlockLevel}
+            />
+          )}
+
+          {screen === 'rewards' && (
+            <RewardsScreen
+              rewards={progress.pendingRewards}
+              onClaim={handleClaimReward}
+              onClaimAll={handleClaimAllRewards}
+            />
+          )}
+
+          {screen === 'daily' && (
+            <DailyRewardsScreen progress={progress} onClaimToday={handleClaimDaily} />
+          )}
+
+          {screen === 'achievements' && (
+            <AchievementsScreen
+              progress={progress}
+              onClaimAchievement={handleClaimAchievement}
+            />
+          )}
+
+          {screen === 'missions' && (
+            <MissionsScreen
+              progress={progress}
+              onClaimChallenge={handleClaimChallenge}
+              onLaunchStory={(storyId, stageIdx) => {
+                const lv = ALL_LEVELS.find(
+                  (l) => l.storylineId === storyId && l.stageIndex === stageIdx
+                );
+                launchSandbox(lv?.target, storyId, stageIdx);
+              }}
+            />
+          )}
+
+          {screen === 'leaderboard' && (
+            <LeaderboardScreen
+              accounts={store.accounts}
+              progressByAccount={store.progressByAccount}
+              currentAccountId={store.activeAccountId}
+              runs={store.leaderboardRuns}
+              onCreateAccount={() => setScreen('auth')}
+            />
+          )}
+
+          {screen === 'inventory' && (
+            <InventoryScreen
+              progress={progress}
+              activeWeapon={telemetry.activeWeapon}
+              onEquipWeapon={(id) => {
+                engineRef.current?.setWeapon(id);
+                showToast('Weapon Equipped', WEAPONS[id].fullName);
+              }}
+              onBuyAmmo={handleBuyAmmoFromApp}
+              onGoShop={() => setScreen('shop')}
+            />
+          )}
+
+          {screen === 'shop' && (
+            <ShopScreen
+              progress={progress}
+              onBuyWeapon={handleBuyWeaponFromApp}
+              onBuyAmmo={handleBuyAmmoFromApp}
+              onBuyShopItem={handleBuyShopItem}
+            />
+          )}
+
+          {screen === 'profile' && (
+            <ProfileScreen
+              account={activeAccount}
+              progress={progress}
+              onUpdateProfile={({ displayName, bio, avatarId }) => {
+                if (!store.activeAccountId) {
+                  showToast('Guest Profile', 'Create a local account to customize profile details.', 'amber');
+                  return;
+                }
+                setStore((prev) => ({
+                  ...prev,
+                  accounts: prev.accounts.map((a) =>
+                    a.id === prev.activeAccountId ? { ...a, displayName, bio, avatarId } : a
+                  ),
+                }));
+                showToast('Profile Updated', `Saved changes for ${displayName}.`);
+              }}
+              onSaveProgress={() => {
+                saveLocalStore(store);
+                showToast('Progress Saved', 'Saved locally to this browser.');
+              }}
+              onExportBackup={handleExportBackup}
+              onSwitchAccount={() => setScreen('auth')}
+              onSignOut={() => {
+                setStore((prev) => ({ ...prev, activeAccountId: null }));
+                setScreen('auth');
+              }}
+              onResetProgress={() => {
+                updateProgress(() => ({ ...createDefaultProgress(), onboardingComplete: true }));
+                showToast('Progress Reset', 'Active profile progress has been reset.', 'amber');
+              }}
+            />
+          )}
+
+          {screen === 'settings' && (
+            <SettingsScreen
+              settings={settings}
+              onChange={setSettings}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={toggleFullscreen}
+              onSaveNow={() => {
+                saveLocalStore(store);
+                showToast('Settings Saved', 'All preferences saved locally.');
+              }}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
+              onResetAll={() => {
+                const empty = createEmptyStore();
+                setStore(empty);
+                setGuestProgress(createDefaultProgress());
+                setSettings({ ...DEFAULT_SETTINGS });
+                saveLocalStore(empty);
+                setScreen('onboarding');
+                showToast('Local Data Cleared', 'Restarted with a fresh local state.', 'amber');
+              }}
+            />
+          )}
+
+          {screen === 'notifications' && (
+            <NotificationsScreen
+              notifications={progress.notifications}
+              onMarkAllRead={() => {
+                updateProgress((prev) => ({
+                  ...prev,
+                  notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+                }));
+              }}
+              onClearAll={() => {
+                updateProgress((prev) => ({ ...prev, notifications: [] }));
+              }}
+            />
+          )}
+
+          {screen === 'help' && (
+            <HelpSupportScreen
+              onExportDiagnostics={() => {
+                downloadJson('ropium_diagnostics.json', {
+                  timestamp: new Date().toISOString(),
+                  userAgent: navigator.userAgent,
+                  screen: `${window.innerWidth}x${window.innerHeight}`,
+                  graphicsQuality: settings.graphicsQuality,
+                  worldChunks: `${telemetry.streamedChunks}/${telemetry.totalChunks}`,
+                  originRebases: telemetry.originRebases,
+                  level: progress.level,
+                  missionsCompleted: progress.missionsCompleted,
+                });
+                showToast('Diagnostics Exported', 'Downloaded ropium_diagnostics.json.');
+              }}
+            />
+          )}
+        </GameShell>
       )}
 
-      {/* ROPIUM Hacker Main Menu over Live Orbiting 3D Hero */}
-      {phase === 'menu' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-start p-4 sm:p-8 pointer-events-none">
-          <div
-            className={`pointer-events-auto flex max-h-[92vh] w-full max-w-md flex-col gap-4 overflow-y-auto rounded-xl border-2 p-5 shadow-2xl ${
-              isDark
-                ? 'border-emerald-500/45 bg-[#060b14]/92 text-slate-100'
-                : 'border-emerald-700/35 bg-[#f7faf8]/95 text-slate-900'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <div
-                  className={`flex items-center gap-1.5 font-mono text-[10px] font-bold tracking-widest ${
-                    isDark ? 'text-emerald-400' : 'text-emerald-700'
-                  }`}
-                >
-                  <Terminal className="h-3.5 w-3.5" />
-                  TERMINAL READY // LIVE 3D CITY
-                </div>
-                <h1 className="font-display text-3xl font-black tracking-[0.14em] sm:text-4xl">
-                  ROPIUM
-                </h1>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  aria-label="Toggle dark or light theme"
-                  title="Toggle Dark / Light Mode"
-                  className={`flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
-                    isDark
-                      ? 'border-emerald-500/35 bg-slate-900 text-emerald-300 hover:bg-slate-800'
-                      : 'border-emerald-800/25 bg-white text-emerald-800 hover:bg-emerald-50'
-                  }`}
-                >
-                  {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(true)}
-                  aria-label="Open settings"
-                  title="Settings"
-                  className={`flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
-                    isDark
-                      ? 'border-white/20 bg-slate-900 text-slate-200 hover:bg-slate-800'
-                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <Settings className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Operative Selector (updates live 3D Hero behind menu) */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] font-bold uppercase tracking-wider opacity-75">
-                <span>Select Operative</span>
-                <span className={isDark ? 'text-emerald-400' : 'text-emerald-700'}>
-                  {getCharacterProfile(selectedChar).codename}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {CHARACTERS.map((char) => {
-                  const active = selectedChar === char.id;
-                  return (
-                    <button
-                      key={char.id}
-                      type="button"
-                      onClick={() => selectCharacter(char.id)}
-                      className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
-                        active
-                          ? isDark
-                            ? 'border-emerald-400 bg-emerald-950/75 text-white'
-                            : 'border-emerald-700 bg-emerald-100 text-slate-950'
-                          : isDark
-                            ? 'border-white/15 bg-slate-900/80 text-slate-300 hover:border-white/35'
-                            : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400'
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between">
-                        <span className="font-mono text-xs font-bold tracking-wider">
-                          {char.name}
-                        </span>
-                        <span
-                          className="h-2.5 w-2.5 rounded-full border border-white/40"
-                          style={{ backgroundColor: char.swatch }}
-                        />
-                      </div>
-                      <span className="mt-0.5 text-[10px] leading-tight opacity-80">
-                        {char.perk}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Storyline Selector */}
-            <div>
-              <div className="mb-1.5 font-mono text-[11px] font-bold uppercase tracking-wider opacity-75">
-                Select Storyline
-              </div>
-              <div className="flex flex-col gap-1.5">
-                {STORYLINES.map((story) => {
-                  const active = selectedStory === story.id;
-                  return (
-                    <button
-                      key={story.id}
-                      type="button"
-                      onClick={() => selectStoryline(story.id)}
-                      className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
-                        active
-                          ? isDark
-                            ? 'border-amber-400 bg-amber-950/50 text-white'
-                            : 'border-amber-600 bg-amber-50 text-slate-950'
-                          : isDark
-                            ? 'border-white/15 bg-slate-900/75 text-slate-300 hover:border-white/30'
-                            : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400'
-                      }`}
-                    >
-                      <span className="font-mono text-xs font-bold tracking-wider">
-                        {story.title}
-                      </span>
-                      <span className="text-[11px] opacity-80">{story.tagline}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Primary Actions */}
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                onClick={launchSandbox}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 font-mono text-sm font-black tracking-widest text-slate-950 transition-colors hover:bg-emerald-400"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                <span>START GAME</span>
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(true)}
-                  className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-3 py-2 font-mono text-xs font-bold ${
-                    isDark
-                      ? 'border-white/20 bg-slate-900 text-slate-200 hover:bg-slate-800'
-                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  <Sliders className="h-3.5 w-3.5" />
-                  <span>SETTINGS</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(true)}
-                  className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 font-mono text-xs font-bold text-slate-950 hover:bg-amber-400"
-                >
-                  <Code2 className="h-3.5 w-3.5" />
-                  <span>BEVY + APK</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Damage Flash Vignette */}
-      {phase === 'playing' && telemetry.damageFlash > 0 && (
+      {/* Gameplay Screen Overlays (preserved verbatim) */}
+      {isPlaying && telemetry.damageFlash > 0 && (
         <div
           className="pointer-events-none fixed inset-0 z-10 border-[10px] border-rose-500/70"
           style={{ opacity: Math.min(1, telemetry.damageFlash * 2.5) }}
         />
       )}
 
-      {/* Sniper Scope Vignette Overlay */}
-      {phase === 'playing' &&
+      {isPlaying &&
         !overlayBlocking &&
         !telemetry.activeVehicle &&
         !telemetry.isSwimming &&
@@ -821,8 +1496,7 @@ export default function App() {
           </div>
         )}
 
-      {/* Center Dynamic Tactical GTA Crosshair, Bloom, Reload Ring & Headshot Hit Marker */}
-      {phase === 'playing' && !overlayBlocking && (() => {
+      {isPlaying && !overlayBlocking && (() => {
         const isGunEquipped =
           !telemetry.activeVehicle && !telemetry.isSwimming && WEAPONS[telemetry.activeWeapon].isGun;
         const gapPx = Math.round(
@@ -856,7 +1530,6 @@ export default function App() {
                   />
                 ) : (
                   <>
-                    {/* Left, Right, Top, Bottom dynamic bloom ticks */}
                     <div
                       className="absolute h-[2px] rounded-full transition-all duration-75"
                       style={{
@@ -896,7 +1569,6 @@ export default function App() {
                   </>
                 )}
 
-                {/* Precision Center Dot */}
                 <div
                   className="h-1.5 w-1.5 rounded-full"
                   style={{
@@ -905,12 +1577,10 @@ export default function App() {
                   }}
                 />
 
-                {/* Headshot Lock Inner Ring */}
                 {telemetry.aimTargetKind === 'headshot' && (
                   <div className="absolute h-4 w-4 rounded-full border border-amber-300/90" />
                 )}
 
-                {/* Reload Progress SVG Ring */}
                 {telemetry.reloading && (
                   <svg className="absolute h-10 w-10 -rotate-90" viewBox="0 0 40 40">
                     <circle
@@ -949,14 +1619,11 @@ export default function App() {
               />
             )}
 
-            {/* Dynamic Hitmarker + Headshot Critical Indicator */}
             {(telemetry.hitMarker || telemetry.headshotMarker) && (
-              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
+              <div className="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center">
                 <span
                   className={`font-black leading-none drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)] ${
-                    telemetry.headshotMarker
-                      ? 'text-xl text-amber-400'
-                      : 'text-base text-rose-400'
+                    telemetry.headshotMarker ? 'text-xl text-amber-400' : 'text-base text-rose-400'
                   }`}
                 >
                   ✕
@@ -972,12 +1639,11 @@ export default function App() {
         );
       })()}
 
-      {/* In-Game ROPIUM Top HUD */}
-      {phase === 'playing' && (
-        <header className="pointer-events-none fixed left-0 right-0 top-0 z-20 flex items-start justify-between gap-3 px-4 py-3 sm:px-5">
-          {/* Top-Left Vitals, Cash, Wanted Stars & Story Mission Box */}
+      {/* In-Game Top HUD */}
+      {isPlaying && (
+        <header className="pointer-events-none fixed left-0 right-0 top-0 z-20 flex items-start justify-between gap-2 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] sm:gap-3 sm:px-5 sm:pt-3">
           <div
-            className={`pointer-events-auto flex w-[235px] sm:w-[270px] flex-col gap-1.5 rounded-lg border px-3 py-2 font-mono shadow-lg ${
+            className={`pointer-events-auto flex w-[235px] flex-col gap-1.5 rounded-xl border px-3 py-2 font-mono shadow-lg sm:w-[270px] ${
               isDark
                 ? 'border-emerald-500/35 bg-[#060b14]/90 text-slate-100'
                 : 'border-emerald-700/35 bg-white/95 text-slate-900'
@@ -985,16 +1651,17 @@ export default function App() {
           >
             <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
               <div className="flex items-center gap-1.5 truncate">
-                <span className={isDark ? 'text-emerald-400' : 'text-emerald-700'}>ROPIUM</span>
-                <span className="opacity-50">/</span>
-                <span>{activeCharProfile.name}</span>
+                <span className={isDark ? 'text-emerald-400' : 'text-emerald-700'}>
+                  {activeCharProfile.name}
+                </span>
+                <span className="opacity-50">·</span>
+                <span>Lv.{progress.level}</span>
               </div>
-              <span className="font-mono-tabular text-emerald-400 dark:text-emerald-400 text-emerald-700">
-                ${telemetry.cash}
+              <span className="font-mono-tabular text-emerald-700 dark:text-emerald-400">
+                ${telemetry.cash.toLocaleString()}
               </span>
             </div>
 
-            {/* HP & Armor Bars */}
             <div className="grid grid-cols-2 gap-1.5">
               <div>
                 <div className="mb-0.5 flex justify-between text-[9px] font-bold opacity-80">
@@ -1004,9 +1671,7 @@ export default function App() {
                 <div className="h-1.5 w-full overflow-hidden rounded-sm bg-slate-800">
                   <div
                     style={{ width: `${hpPct}%` }}
-                    className={`h-full transition-all ${
-                      hpPct < 30 ? 'bg-rose-500' : 'bg-emerald-400'
-                    }`}
+                    className={`h-full transition-all ${hpPct < 30 ? 'bg-rose-500' : 'bg-emerald-400'}`}
                   />
                 </div>
               </div>
@@ -1024,12 +1689,9 @@ export default function App() {
               </div>
             </div>
 
-            {/* Wanted Stars + Story Mission Objective */}
             <div className="flex items-center justify-between gap-2 text-[10px]">
               <span
-                className={`truncate font-semibold ${
-                  isDark ? 'text-amber-300' : 'text-amber-700'
-                }`}
+                className={`truncate font-semibold ${isDark ? 'text-amber-300' : 'text-amber-700'}`}
               >
                 {telemetry.missionLabel}
               </span>
@@ -1043,9 +1705,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Center Telemetry Strip (Desktop) */}
           <div
-            className={`hidden items-center gap-3 rounded-lg border px-3.5 py-1.5 text-xs font-mono-tabular lg:flex ${
+            className={`hidden items-center gap-3 rounded-xl border px-3.5 py-1.5 text-xs font-mono-tabular lg:flex ${
               isDark
                 ? 'border-white/15 bg-slate-950/85 text-slate-200'
                 : 'border-slate-300 bg-white/95 text-slate-800'
@@ -1059,7 +1720,7 @@ export default function App() {
               {telemetry.coresCollected}/{telemetry.totalCores} Cores
             </span>
             <span aria-hidden="true" className="opacity-40">·</span>
-            <span className={isDark ? 'text-emerald-300 font-semibold' : 'text-emerald-700 font-semibold'}>
+            <span className={isDark ? 'font-semibold text-emerald-300' : 'font-semibold text-emerald-700'}>
               {telemetry.activeVehicle
                 ? telemetry.activeVehicle.label
                 : telemetry.isSwimming
@@ -1072,34 +1733,33 @@ export default function App() {
             </span>
           </div>
 
-          {/* Top-Right Action Bar */}
-          <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+          <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => setInventoryOpen(true)}
               aria-label="Open inventory and armory"
-              title="Inventory & Shop (I / Tab)"
-              className="flex h-10 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-slate-950/90 px-2.5 text-xs font-mono font-bold text-emerald-300 transition-colors hover:bg-emerald-950/80"
+              title="Armory & Inventory (I / Tab)"
+              className="flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-500/45 bg-slate-950/92 px-3 text-xs font-bold text-emerald-300 transition-colors hover:bg-emerald-950/80 cursor-pointer"
             >
               <Backpack className="h-4 w-4" />
-              <span className="hidden sm:inline">ARMORY</span>
+              <span className="hidden sm:inline">Armory</span>
             </button>
             <button
               type="button"
               onClick={() => openGameMenu('menu')}
-              aria-label="Open game menu"
-              title="Game Menu / Switch Character (Esc)"
-              className="flex h-10 items-center gap-1.5 rounded-lg border border-white/25 bg-slate-950/90 px-2.5 text-xs font-mono font-bold text-slate-100 transition-colors hover:bg-slate-800"
+              aria-label="Open pause menu"
+              title="Pause & Game Menu (Esc)"
+              className="flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/25 bg-slate-950/92 px-3 text-xs font-bold text-slate-100 transition-colors hover:bg-slate-800 cursor-pointer"
             >
               <Menu className="h-4 w-4" />
-              <span className="hidden sm:inline">MENU</span>
+              <span className="hidden sm:inline">Menu</span>
             </button>
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => setScreen('settings')}
               aria-label="Open settings"
               title="Settings"
-              className="hidden h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800 sm:flex"
+              className="hidden h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800 sm:flex cursor-pointer"
             >
               <Settings className="h-4 w-4" />
             </button>
@@ -1107,8 +1767,7 @@ export default function App() {
               type="button"
               onClick={toggleFullscreen}
               aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-              title="Fullscreen"
-              className="hidden h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800 sm:flex"
+              className="hidden h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800 sm:flex cursor-pointer"
             >
               {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </button>
@@ -1116,8 +1775,7 @@ export default function App() {
               type="button"
               onClick={resetHero}
               aria-label="Reset hero to central plaza"
-              title="Reset position"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800 cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
             </button>
@@ -1125,19 +1783,14 @@ export default function App() {
               type="button"
               onClick={toggleSound}
               aria-label={settings.soundEnabled ? 'Mute audio' : 'Unmute audio'}
-              title={settings.soundEnabled ? 'Mute' : 'Unmute'}
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800 cursor-pointer"
             >
-              {settings.soundEnabled ? (
-                <Volume2 className="h-4 w-4" />
-              ) : (
-                <VolumeX className="h-4 w-4" />
-              )}
+              {settings.soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
             </button>
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
+              className="flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-400 cursor-pointer"
             >
               <Code2 className="h-4 w-4" />
               <span className="hidden sm:inline">Bevy + CI/CD</span>
@@ -1146,29 +1799,47 @@ export default function App() {
         </header>
       )}
 
-      {/* Mission Complete / Storyline Banner */}
-      {phase === 'playing' && telemetry.bannerText && (
-        <div className="pointer-events-none fixed left-1/2 top-20 z-30 -translate-x-1/2 rounded-lg border-2 border-emerald-400 bg-slate-950/92 px-5 py-2 font-mono text-xs font-black tracking-widest text-emerald-300 shadow-xl sm:text-sm">
+      {isPlaying && telemetry.bannerText && (
+        <div className="pointer-events-none fixed left-1/2 top-20 z-30 -translate-x-1/2 rounded-lg border border-emerald-400/70 bg-slate-950/92 px-5 py-2 font-mono text-xs font-bold tracking-wider text-emerald-300 shadow-xl sm:text-sm">
           {telemetry.bannerText}
         </div>
       )}
 
-      {/* WASTED Overlay */}
-      {phase === 'playing' && telemetry.wasted && (
-        <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-rose-950/70">
-          <div className="rounded-xl border-2 border-rose-500 bg-slate-950/95 px-10 py-6 text-center shadow-2xl">
-            <div className="font-display text-5xl font-black tracking-[0.22em] text-rose-500">
-              WASTED
-            </div>
-            <div className="mt-2 font-mono text-xs tracking-widest text-slate-300">
-              REDEPLOYING OPERATIVE TO CENTRAL PLAZA...
-            </div>
-          </div>
-        </div>
+      {/* Game Over Screen */}
+      {isPlaying && telemetry.wasted && (
+        <GameOverScreen
+          kills={telemetry.kills}
+          cash={telemetry.cash}
+          cores={telemetry.coresCollected}
+          level={progress.level}
+          onRetry={() => {
+            engineRef.current?.restoreFullVitals();
+            resetHero();
+          }}
+          onNavigate={(dest) => {
+            engineRef.current?.restoreFullVitals();
+            setScreen(dest);
+          }}
+        />
       )}
 
-      {/* Clickable City Radar Minimap + Full-Screen Interactive City Map */}
-      {phase === 'playing' && !drawerOpen && !settingsOpen && !inventoryOpen && !gameMenuOpen && (
+      {/* Victory Screen */}
+      {isPlaying && victoryInfo && (
+        <VictoryScreen
+          {...victoryInfo}
+          onContinue={() => setVictoryInfo(null)}
+          onOpenRewards={() => {
+            setVictoryInfo(null);
+            setScreen('rewards');
+          }}
+          onHome={() => {
+            setVictoryInfo(null);
+            setScreen('home');
+          }}
+        />
+      )}
+
+      {isPlaying && !drawerOpen && !inventoryOpen && !gameMenuOpen && !victoryInfo && (
         <Minimap
           data={telemetry.minimap}
           expanded={mapOpen}
@@ -1180,8 +1851,7 @@ export default function App() {
         />
       )}
 
-      {/* Desktop Weapon Strip (owned & locked prices) */}
-      {phase === 'playing' && !overlayBlocking && !telemetry.activeVehicle && (
+      {isPlaying && !overlayBlocking && !telemetry.activeVehicle && (
         <div className="pointer-events-auto fixed bottom-12 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-lg border border-white/15 bg-slate-950/85 p-1 font-mono text-[10px] xl:flex">
           {WEAPON_ORDER.map((id, idx) => {
             const spec = WEAPONS[id];
@@ -1193,7 +1863,7 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => handleEquipWeapon(id)}
-                className={`flex items-center gap-1 rounded px-2 py-1 transition-colors whitespace-nowrap ${
+                className={`flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 transition-colors cursor-pointer ${
                   active
                     ? 'bg-emerald-500 font-black text-slate-950'
                     : owned
@@ -1220,15 +1890,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Desktop Controls Hint */}
-      {phase === 'playing' && !overlayBlocking && (
-        <div className="pointer-events-none fixed bottom-4 left-1/2 z-10 hidden -translate-x-1/2 rounded-lg border border-white/10 bg-slate-950/80 px-3.5 py-1.5 font-mono text-[11px] text-slate-300 xl:block whitespace-nowrap">
-          WASD move/drive · J fire · RMB/Q aim · 1-7 weapon · I/Tab armory · C character · R reload · E rope · V vehicle · M map · Esc menu
+      {isPlaying && !overlayBlocking && (
+        <div className="pointer-events-none fixed bottom-4 left-1/2 z-10 hidden -translate-x-1/2 whitespace-nowrap rounded-lg border border-white/10 bg-slate-950/80 px-3.5 py-1.5 font-mono text-[11px] text-slate-300 xl:block">
+          WASD move/drive · J fire · RMB/Q aim · 1-7 weapon · I/Tab armory · C character · R reload · E rope · V vehicle · M map · Esc pause
         </div>
       )}
 
-      {/* Touch Controls (On-Foot Guns/Rope + GTA Pedals / Joystick Driving) */}
-      {phase === 'playing' && !overlayBlocking && (
+      {isPlaying && !overlayBlocking && (
         <TouchControls
           inputRef={inputRef}
           ropeActive={telemetry.ropeActive}
@@ -1238,226 +1906,21 @@ export default function App() {
           drivingMode={settings.drivingMode}
           activeWeapon={telemetry.activeWeapon}
           ammo={telemetry.ammo}
+          reserveAmmo={telemetry.reserveAmmo[telemetry.activeWeapon] ?? 0}
           maxAmmo={telemetry.maxAmmo}
           reloading={telemetry.reloading}
           aimActive={telemetry.aimActive}
+          isSwimming={telemetry.isSwimming}
           onCycleWeapon={cycleWeapon}
           onReload={triggerReload}
           onUserInteract={handleUserInteract}
         />
       )}
 
-      {/* ROPIUM Settings Modal (Dark & Light Hacker Theme) */}
-      {settingsOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="ROPIUM Settings"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4"
-        >
-          <div
-            className={`flex max-h-[90vh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-xl border-2 p-5 font-mono shadow-2xl ${
-              isDark
-                ? 'border-emerald-500/45 bg-[#070d17] text-slate-100'
-                : 'border-emerald-700/35 bg-[#f7faf8] text-slate-900'
-            }`}
-          >
-            <div className="flex items-center justify-between border-b border-current/15 pb-3">
-              <div className="flex items-center gap-2">
-                <Sliders className={`h-5 w-5 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
-                <h2 className="font-display text-lg font-black tracking-widest">
-                  ROPIUM // SETTINGS
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                aria-label="Close settings"
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-current/20 hover:opacity-80"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Interface Theme */}
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="text-xs font-bold tracking-wider">INTERFACE THEME</div>
-                <div className="text-[11px] opacity-70">Hacker Dark or Light terminal mode</div>
-              </div>
-              <div className="flex rounded-lg border border-current/20 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setSettings((s) => ({ ...s, theme: 'dark' }))}
-                  className={`rounded-md px-3 py-1.5 font-bold ${
-                    isDark ? 'bg-emerald-500 text-slate-950' : 'opacity-70'
-                  }`}
-                >
-                  DARK
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettings((s) => ({ ...s, theme: 'light' }))}
-                  className={`rounded-md px-3 py-1.5 font-bold ${
-                    !isDark ? 'bg-emerald-600 text-white' : 'opacity-70'
-                  }`}
-                >
-                  LIGHT
-                </button>
-              </div>
-            </div>
-
-            {/* Vehicle Driving Controls */}
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="text-xs font-bold tracking-wider">DRIVING CONTROLS</div>
-                <div className="text-[11px] opacity-70">GTA steering paddles + gas/brake pedals</div>
-              </div>
-              <div className="flex rounded-lg border border-current/20 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setSettings((s) => ({ ...s, drivingMode: 'pedals' }))}
-                  className={`rounded-md px-2.5 py-1.5 font-bold ${
-                    settings.drivingMode === 'pedals'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'opacity-70'
-                  }`}
-                >
-                  GTA PEDALS
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettings((s) => ({ ...s, drivingMode: 'joystick' }))}
-                  className={`rounded-md px-2.5 py-1.5 font-bold ${
-                    settings.drivingMode === 'joystick'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'opacity-70'
-                  }`}
-                >
-                  JOYSTICK
-                </button>
-              </div>
-            </div>
-
-            {/* Audio Volume */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>SOUND &amp; SFX VOLUME</span>
-                <span>{settings.soundEnabled ? `${Math.round(settings.volume * 100)}%` : 'MUTED'}</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={toggleSound}
-                  className="rounded-md border border-current/20 px-2.5 py-1 text-[11px] font-bold"
-                >
-                  {settings.soundEnabled ? 'ON' : 'OFF'}
-                </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={settings.volume}
-                  onChange={(e) =>
-                    setSettings((s) => ({
-                      ...s,
-                      soundEnabled: true,
-                      volume: Number(e.target.value),
-                    }))
-                  }
-                  className="w-full accent-emerald-500"
-                />
-              </div>
-            </div>
-
-            {/* Camera Sensitivity */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>LOOK SENSITIVITY</span>
-                <span>{settings.sensitivity.toFixed(1)}x</span>
-              </div>
-              <input
-                type="range"
-                min={0.4}
-                max={2.0}
-                step={0.1}
-                value={settings.sensitivity}
-                onChange={(e) =>
-                  setSettings((s) => ({ ...s, sensitivity: Number(e.target.value) }))
-                }
-                className="w-full accent-emerald-500"
-              />
-            </div>
-
-            {/* Quick Character Switcher inside Settings */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-bold tracking-wider">ACTIVE OPERATIVE</div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {CHARACTERS.map((char) => (
-                  <button
-                    key={char.id}
-                    type="button"
-                    onClick={() => selectCharacter(char.id)}
-                    className={`rounded-md border py-1.5 text-[11px] font-bold ${
-                      selectedChar === char.id
-                        ? 'border-emerald-400 bg-emerald-500 text-slate-950'
-                        : 'border-current/20 opacity-80'
-                    }`}
-                  >
-                    {char.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Fullscreen & Navigation Footer */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-current/15 pt-3">
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                className="flex items-center gap-1.5 rounded-lg border border-current/25 px-3 py-2 text-xs font-bold"
-              >
-                {isFullscreen ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                )}
-                <span>{isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN'}</span>
-              </button>
-
-              <div className="flex items-center gap-2">
-                {phase === 'playing' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsOpen(false);
-                      setPhase('menu');
-                    }}
-                    className="rounded-lg border border-amber-500/50 px-3 py-2 text-xs font-bold text-amber-400"
-                  >
-                    MAIN MENU
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(false)}
-                  className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-emerald-400"
-                >
-                  RESUME
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {contextLost && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/95 p-6 text-center">
           <div className="max-w-sm space-y-2">
-            <h2 className="font-display text-xl font-bold text-white">
-              Graphics Context Paused
-            </h2>
+            <h2 className="font-display text-xl font-bold text-white">Graphics Context Paused</h2>
             <p className="text-sm text-slate-400">
               WebGL context was interrupted by the browser. Tap reload or wait a moment for restoration.
             </p>
@@ -1466,7 +1929,7 @@ export default function App() {
       )}
 
       <InventoryModal
-        open={phase === 'playing' && inventoryOpen}
+        open={isPlaying && inventoryOpen}
         isDark={isDark}
         cash={telemetry.cash}
         health={telemetry.health}
@@ -1498,7 +1961,7 @@ export default function App() {
       />
 
       <GameMenuModal
-        open={phase === 'playing' && gameMenuOpen}
+        open={isPlaying && gameMenuOpen}
         initialTab={gameMenuTab}
         isDark={isDark}
         characterId={telemetry.characterId}
@@ -1518,8 +1981,9 @@ export default function App() {
         }}
         onOpenSettings={() => {
           setGameMenuOpen(false);
-          setSettingsOpen(true);
+          setScreen('settings');
         }}
+        onTeleport={(x, z) => engineRef.current?.teleportTo(x, z)}
         onRespawn={() => {
           setGameMenuOpen(false);
           resetHero();
@@ -1528,12 +1992,14 @@ export default function App() {
           setGameMenuOpen(false);
           setInventoryOpen(false);
           setMapOpen(false);
-          setPhase('menu');
+          setScreen('home');
         }}
         onClose={() => setGameMenuOpen(false)}
       />
 
       <BevyDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
+
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }

@@ -23,6 +23,7 @@ import {
   loadPhotogrammetryPbrSet,
 } from './textures';
 import { buildGrandGtaLandscape } from './worldLandscapes';
+import type { WorldChunkEntry } from './worldStreaming';
 import {
   URBAN_AVENUES_X,
   URBAN_AVENUES_Z,
@@ -194,6 +195,7 @@ export interface CityWorld {
   serviceZones: ServiceZone[];
   mixers: THREE.AnimationMixer[];
   waterMaterials: THREE.ShaderMaterial[];
+  chunks: WorldChunkEntry[];
   disposables: Array<{ dispose: () => void }>;
   cancelAsyncLoads: () => void;
 }
@@ -348,7 +350,7 @@ export function buildCityWorld(
 
   // Build massive GTA macro-landscape (Animated Fresnel Ocean, Golden Palm Beach, Pier, Marina Jetty,
   // Verano River, Mirror Lake, 5 Bridges, Mount Kronos & Tunnel, Airport Runway 09L/27R, Port Verano, I-95)
-  const { waterMaterials } = buildGrandGtaLandscape({
+  const { waterMaterials, chunks } = buildGrandGtaLandscape({
     root,
     colliders,
     palette: archPalette,
@@ -1631,6 +1633,7 @@ export function buildCityWorld(
     serviceZones,
     mixers,
     waterMaterials,
+    chunks,
     disposables,
     cancelAsyncLoads,
   };
