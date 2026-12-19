@@ -16,6 +16,8 @@ use crate::game_state::{
 };
 use crate::physics::{ActiveVehicle, RopeState, VehicleKind};
 use crate::touch_controls::TouchInputState;
+use crate::world_data::validate_player_spawn;
+use crate::world_map::DEFAULT_PLAYER_SPAWN_XZ;
 use crate::world_streaming::FloatingOrigin;
 
 #[derive(Component)]
@@ -104,10 +106,15 @@ fn spawn_hero_and_camera(
     mut graphs: ResMut<Assets<AnimationGraph>>,
     selected: Res<SelectedCharacter>,
 ) {
+    let (spawn_x, spawn_z) = DEFAULT_PLAYER_SPAWN_XZ;
+    let spawn_surface = validate_player_spawn(spawn_x, spawn_z)
+        .unwrap_or_else(|error| panic!("configured player spawn is invalid: {error:?}"));
+    let spawn_position = Vec3::new(spawn_x, spawn_surface.height_m + 2.2, spawn_z);
+
     commands
         .spawn((
             Hero,
-            Transform::from_xyz(0.0, 2.2, 0.0),
+            Transform::from_translation(spawn_position),
             Visibility::Visible,
             RigidBody::Dynamic,
             TransformInterpolation,
@@ -206,7 +213,8 @@ fn spawn_hero_and_camera(
             far: 16_500.0,
             ..default()
         }),
-        Transform::from_xyz(0.0, 5.5, 10.5).looking_at(Vec3::Y * 1.6, Vec3::Y),
+        Transform::from_translation(spawn_position + Vec3::new(0.0, 3.3, 10.5))
+            .looking_at(spawn_position + Vec3::Y * -0.6, Vec3::Y),
     ));
 }
 

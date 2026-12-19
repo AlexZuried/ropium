@@ -11,6 +11,7 @@ import {
   HelpCircle,
   Home,
   LayoutGrid,
+  Map as MapIcon,
   Settings,
   ShoppingBag,
   Trophy,
@@ -22,6 +23,7 @@ import { CurrencyBar, PlayNowButton, ProfileAvatar } from './GameUI';
 
 const PRIMARY_NAV: { id: AppScreen; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'home', label: 'Home', icon: Home },
+  { id: 'world', label: 'World Atlas', icon: MapIcon },
   { id: 'lobby', label: 'Lobby', icon: Users },
   { id: 'games', label: 'Modes', icon: Gamepad2 },
   { id: 'levels', label: 'Levels', icon: Flag },
@@ -47,9 +49,9 @@ const UTILITY_NAV: { id: AppScreen; label: string; icon: React.ComponentType<{ c
 
 const MOBILE_TABS: { id: AppScreen; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'home', label: 'Home', icon: Home },
+  { id: 'world', label: 'World', icon: MapIcon },
   { id: 'lobby', label: 'Lobby', icon: Users },
   { id: 'shop', label: 'Shop', icon: ShoppingBag },
-  { id: 'leaderboard', label: 'Rank', icon: Trophy },
   { id: 'menu', label: 'Menu', icon: LayoutGrid },
 ];
 

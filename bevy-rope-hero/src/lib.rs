@@ -12,7 +12,10 @@ mod game_state;
 mod hero;
 mod physics;
 mod touch_controls;
+mod world_map;
 mod world_streaming;
+mod world_terrain;
+mod world_data;
 
 use assets_loader::GlbAssetsPlugin;
 use audio::RopiumAudioPlugin;
@@ -22,7 +25,9 @@ use game_state::GameStatePlugin;
 use hero::HeroPlugin;
 use physics::RopePhysicsPlugin;
 use touch_controls::TouchControlsPlugin;
+use world_map::WorldMapManifest;
 use world_streaming::WorldStreamingPlugin;
+use world_terrain::WorldTerrainPlugin;
 
 #[cfg(target_os = "android")]
 fn install_android_panic_hook() {
@@ -82,6 +87,7 @@ pub fn run_app() {
         })
         .insert_resource(Gravity(Vec3::NEG_Y * 24.0))
         .insert_resource(Time::<Fixed>::from_hz(60.0))
+        .init_resource::<WorldMapManifest>()
         .add_plugins((
             DefaultPlugins
                 .set(AssetPlugin {
@@ -100,6 +106,7 @@ pub fn run_app() {
             ExplosionPlugin,
             TouchControlsPlugin,
             CityPlugin,
+            WorldTerrainPlugin,
             HeroPlugin,
             RopePhysicsPlugin,
             WorldStreamingPlugin,

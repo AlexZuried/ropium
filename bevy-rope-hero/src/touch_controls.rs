@@ -951,7 +951,7 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             ));
     }
 
-    // Compact Interactive 6x6 City Map Overlay (272x276)
+    // Compact interactive world map; the atlas spans design bounds, not verified playable coverage.
     let box_size = 196.0_f32;
     let box_half = box_size * 0.5;
     let box_scale = 88.0_f32;
@@ -964,10 +964,10 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 left: Val::Percent(50.0),
                 top: Val::Percent(50.0),
                 width: Val::Px(272.0),
-                height: Val::Px(276.0),
+                height: Val::Px(300.0),
                 margin: UiRect {
                     left: Val::Px(-136.0),
-                    top: Val::Px(-138.0),
+                    top: Val::Px(-150.0),
                     ..default()
                 },
                 flex_direction: FlexDirection::Column,
@@ -1092,11 +1092,20 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 });
 
             panel.spawn((
+                Text::new("24 km design bounds · surface coverage is partial; teleport uses mapped ground"),
+                TextFont::from_font_size(9.0),
+                TextColor(Color::srgb(0.68, 0.78, 0.90)),
+                Node {
+                    margin: UiRect::top(Val::Px(6.0)),
+                    ..default()
+                },
+            ));
+            panel.spawn((
                 Text::new("H=Heli  T=Tank  P=Police  A=Airport  M=Kronos"),
                 TextFont::from_font_size(9.5),
                 TextColor(Color::srgb(0.68, 0.78, 0.90)),
                 Node {
-                    margin: UiRect::top(Val::Px(6.0)),
+                    margin: UiRect::top(Val::Px(4.0)),
                     ..default()
                 },
             ));
@@ -1785,8 +1794,8 @@ pub fn handle_map_tap(
 ) {
     let modal_left = w * 0.5 - 136.0;
     let modal_right = w * 0.5 + 136.0;
-    let modal_top = h * 0.5 - 138.0;
-    let modal_bottom = h * 0.5 + 138.0;
+    let modal_top = h * 0.5 - 150.0;
+    let modal_bottom = h * 0.5 + 150.0;
 
     if pos.x < modal_left || pos.x > modal_right || pos.y < modal_top || pos.y > modal_bottom {
         state.map_open = false;

@@ -90,7 +90,7 @@ pub const DROP_ZONES: [(&str, Vec2); 6] = [
     ("SVIA Airport", Vec2::new(-250.0, 412.0)),
     ("Dustwater", Vec2::new(2450.0, -35.0)),
     ("Pinecrest Peak", Vec2::new(-320.0, -2450.0)),
-    ("Fort Bastion", Vec2::new(-1450.0, -1650.0)),
+    ("Fort Bastion", Vec2::new(2_200.0, 6_320.0)),
 ];
 
 pub const GEM_CASH_EXCHANGE_GEMS: u32 = 20;
@@ -125,7 +125,7 @@ impl Default for GameSession {
         Self {
             phase: GamePhase::Loading,
             load_progress: 0.0,
-            load_status: "LOADING 24KM OPEN WORLD, VEHICLES & CHARACTERS...".into(),
+            load_status: "LOADING SAN VERANO...".into(),
             return_to_playing: false,
             respawn_pending: false,
         }
@@ -1179,7 +1179,7 @@ pub(crate) fn tick_loading_and_vitals(
 
         if total_count > 0 {
             let stage = if session.load_progress < 0.35 {
-                "LOADING 24KM OPEN WORLD & BIOMES"
+                "LOADING SAN VERANO WORLD"
             } else if session.load_progress < 0.72 {
                 "LOADING VEHICLES, HELI & TANK"
             } else if !all_ready {
