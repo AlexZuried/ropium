@@ -134,7 +134,9 @@ export interface HeroPhysicsState {
   damageFlash: number;
   wastedTimer: number;
   activeWeapon: WeaponId;
+  ownedWeapons: Record<WeaponId, boolean>;
   ammo: Record<WeaponId, number>;
+  reserveAmmo: Record<WeaponId, number>;
   fireCooldown: number;
   reloadTimer: number;
   reloadDuration: number;
@@ -612,19 +614,28 @@ export function stepSimulation(
 
   const charProfile = getCharacterProfile(state.characterId);
 
-  // Weapon switching & reload handling
+  // Weapon switching (cycles only owned weapons) & reserve-ammo reload handling
   if (input.weaponSwitchQueued) {
     input.weaponSwitchQueued = false;
-    const idx = WEAPON_ORDER.indexOf(state.activeWeapon);
-    state.activeWeapon = WEAPON_ORDER[(idx + 1) % WEAPON_ORDER.length];
-    state.reloadTimer = 0;
-    state.justReloaded = true;
+    const ownedList = WEAPON_ORDER.filter((id) => state.ownedWeapons[id]);
+    if (ownedList.length > 0) {
+      const idx = ownedList.indexOf(state.activeWeapon);
+      state.activeWeapon = ownedList[(idx + 1) % ownedList.length];
+      state.reloadTimer = 0;
+      state.justReloaded = true;
+    }
   }
 
   if (state.reloadTimer > 0) {
     state.reloadTimer = Math.max(0, state.reloadTimer - dt);
     if (state.reloadTimer === 0) {
-      state.ammo[state.activeWeapon] = WEAPONS[state.activeWeapon].magSize;
+      const wId = state.activeWeapon;
+      const spec = WEAPONS[wId];
+      const need = Math.max(0, spec.magSize - state.ammo[wId]);
+      const available = state.reserveAmmo[wId] ?? 0;
+      const take = Math.min(need, available);
+      state.ammo[wId] += take;
+      state.reserveAmmo[wId] = Math.max(0, available - take);
     }
   }
 
@@ -632,9 +643,15 @@ export function stepSimulation(
     input.reloadQueued = false;
     const spec = WEAPONS[state.activeWeapon];
     if (spec.isGun && state.reloadTimer <= 0 && state.ammo[state.activeWeapon] < spec.magSize) {
-      state.reloadDuration = state.activeWeapon === 'shotgun' ? 1.25 : 0.95;
-      state.reloadTimer = state.reloadDuration;
-      state.justReloaded = true;
+      if ((state.reserveAmmo[state.activeWeapon] ?? 0) > 0) {
+        state.reloadDuration =
+          state.activeWeapon === 'shotgun' || state.activeWeapon === 'sniper' ? 1.25 : 0.92;
+        state.reloadTimer = state.reloadDuration;
+        state.justReloaded = true;
+      } else {
+        state.bannerText = `OUT OF ${spec.label} AMMO — OPEN ARMORY [I]`;
+        state.bannerTimer = 2.0;
+      }
     }
   }
 
@@ -1387,9 +1404,16 @@ export function stepSimulation(
       state.reloadTimer <= 0
     ) {
       if (state.ammo[state.activeWeapon] <= 0) {
-        state.reloadDuration = state.activeWeapon === 'shotgun' ? 1.25 : 0.95;
-        state.reloadTimer = state.reloadDuration;
-        state.justReloaded = true;
+        if ((state.reserveAmmo[state.activeWeapon] ?? 0) > 0) {
+          state.reloadDuration =
+            state.activeWeapon === 'shotgun' || state.activeWeapon === 'sniper' ? 1.25 : 0.92;
+          state.reloadTimer = state.reloadDuration;
+          state.justReloaded = true;
+        } else {
+          state.fireCooldown = 0.45;
+          state.bannerText = `OUT OF ${spec.label} AMMO — BUY MORE IN [I]`;
+          state.bannerTimer = 2.0;
+        }
       } else {
         state.ammo[state.activeWeapon] -= 1;
         state.fireCooldown = spec.fireInterval;
@@ -1433,6 +1457,14 @@ export function stepSimulation(
           state.recoilKickPitch = 0.048 * adsRecoilMult;
           state.recoilKickYaw = (Math.random() - 0.5) * 0.022 * adsRecoilMult;
           state.weaponBloom = Math.min(0.14, state.weaponBloom + 0.032);
+        } else if (state.activeWeapon === 'rifle') {
+          state.recoilKickPitch = 0.017 * adsRecoilMult;
+          state.recoilKickYaw = (Math.random() - 0.5) * 0.009 * adsRecoilMult;
+          state.weaponBloom = Math.min(0.082, state.weaponBloom + 0.01);
+        } else if (state.activeWeapon === 'sniper') {
+          state.recoilKickPitch = 0.068 * adsRecoilMult;
+          state.recoilKickYaw = (Math.random() - 0.5) * 0.006 * adsRecoilMult;
+          state.weaponBloom = Math.min(0.06, state.weaponBloom + 0.025);
         } else if (state.activeWeapon === 'railgun') {
           state.recoilKickPitch = 0.036 * adsRecoilMult;
           state.recoilKickYaw = (Math.random() - 0.5) * 0.005 * adsRecoilMult;
@@ -1664,9 +1696,13 @@ export function stepSimulation(
               state.kills += 1;
               if (npc.hostile) {
                 state.cash += hitNpcHead ? 225 : 150;
-                addWantedHeat(state, 7);
+                addWantedHeat(state, 9);
               } else {
+                const dropped = hitNpcHead ? 85 : 55;
+                state.cash += dropped;
                 addWantedHeat(state, 24);
+                state.bannerText = `POLICE ALERTED! (+$${dropped})`;
+                state.bannerTimer = 2.1;
               }
             }
           } else if (hitCarIdx >= 0) {
@@ -2401,7 +2437,8 @@ export function stepSimulation(
     const toHeroZ = state.position.z - npc.position.z;
     const dist = Math.hypot(toHeroX, toHeroZ);
 
-    if (npc.hostile && dist < 38 && state.position.y < 14) {
+    const policeAggroRange = state.wantedStars >= 1 ? 165 : 38;
+    if (npc.hostile && dist < policeAggroRange && state.position.y < 24) {
       const aimX = dist > 0.1 ? toHeroX / dist : 0;
       const aimZ = dist > 0.1 ? toHeroZ / dist : 1;
       npc.group.rotation.y = Math.atan2(aimX, aimZ);
@@ -2420,13 +2457,13 @@ export function stepSimulation(
       if (dist > 14 || !hasLineOfSight) {
         dirX = aimX;
         dirZ = aimZ;
-        spd = 3.8;
+        spd = state.wantedStars >= 2 ? 5.6 : 4.2;
       } else {
         spd = 0;
       }
       npc.fireCooldown -= dt;
-      if (npc.fireCooldown <= 0 && hasLineOfSight) {
-        npc.fireCooldown = 1.5;
+      if (npc.fireCooldown <= 0 && hasLineOfSight && dist < 44) {
+        npc.fireCooldown = state.wantedStars >= 3 ? 0.95 : 1.45;
         if (state.tracers.length < 24) {
           state.tracers.push({
             start: new THREE.Vector3(npc.position.x, npc.position.y + 1.35, npc.position.z),
@@ -2435,8 +2472,8 @@ export function stepSimulation(
             timer: 0.14,
           });
         }
-        if (dist < 32 && !state.activeVehicle) {
-          applyPlayerDamage(state, 6);
+        if (dist < 36 && !state.activeVehicle) {
+          applyPlayerDamage(state, state.wantedStars >= 3 ? 9 : 6);
         }
       }
     } else if (!npc.hostile && npc.panicTimer > 0 && dist > 0.2 && dist < 42) {
@@ -2467,10 +2504,46 @@ export function stepSimulation(
         npc.dir = npc.dir === 1 ? -1 : 1;
       }
       if (
-        Math.abs(npc.position.x - npc.home.x) > 26 ||
-        Math.abs(npc.position.z - npc.home.z) > 26
+        (!npc.hostile || state.wantedStars === 0) &&
+        (Math.abs(npc.position.x - npc.home.x) > 26 ||
+          Math.abs(npc.position.z - npc.home.z) > 26)
       ) {
         npc.dir = npc.dir === 1 ? -1 : 1;
+      }
+    }
+  }
+
+  // Dynamic Police Response: when Wanted Stars >= 1, deploy distant officers near player on dry land!
+  if (state.wantedStars >= 1 && !state.isSwimming) {
+    const desiredUnits = Math.min(4, 1 + state.wantedStars);
+    let nearbyPolice = 0;
+    for (let i = 0; i < npcs.length; i++) {
+      const n = npcs[i];
+      if (!n.hostile || n.respawnTimer > 0) continue;
+      if (Math.hypot(n.position.x - state.position.x, n.position.z - state.position.z) < 85) {
+        nearbyPolice += 1;
+      }
+    }
+    if (nearbyPolice < desiredUnits) {
+      for (let i = 0; i < npcs.length && nearbyPolice < desiredUnits; i++) {
+        const n = npcs[i];
+        if (!n.hostile || n.respawnTimer > 0) continue;
+        const distSq =
+          (n.position.x - state.position.x) ** 2 + (n.position.z - state.position.z) ** 2;
+        if (distSq > 95 * 95) {
+          const angle = camYaw + Math.PI + (nearbyPolice - 1) * 0.9;
+          const r = 38 + (i % 3) * 7;
+          const sx = state.position.x + Math.sin(angle) * r;
+          const sz = state.position.z + Math.cos(angle) * r;
+          const surf = getSurfaceInfo(sx, sz);
+          if (!surf.isWater && !isInsideBuildingSide(sx, surf.groundY, sz, 1.0, colliders)) {
+            n.position.set(sx, surf.groundY, sz);
+            n.group.position.copy(n.position);
+            n.health = n.maxHealth;
+            n.fireCooldown = 1.2;
+            nearbyPolice += 1;
+          }
+        }
       }
     }
   }
@@ -2550,20 +2623,22 @@ export function stepSimulation(
           state.bannerTimer = 3.0;
         }
       } else if (z.kind === 'ammu_nation') {
+        const ownedGuns = WEAPON_ORDER.filter((id) => WEAPONS[id].isGun && state.ownedWeapons[id]);
         const needsRefill =
           state.armor < state.maxArmor - 1 ||
-          state.ammo.pistol < WEAPONS.pistol.magSize ||
-          state.ammo.smg < WEAPONS.smg.magSize ||
-          state.ammo.shotgun < WEAPONS.shotgun.magSize ||
-          state.ammo.railgun < WEAPONS.railgun.magSize;
+          ownedGuns.some(
+            (id) =>
+              state.ammo[id] < WEAPONS[id].magSize ||
+              (state.reserveAmmo[id] ?? 0) < WEAPONS[id].magSize * 2
+          );
         if (needsRefill) {
           const cost = state.cash >= 200 ? 200 : 0;
           state.cash -= cost;
           state.armor = state.maxArmor;
-          state.ammo.pistol = WEAPONS.pistol.magSize;
-          state.ammo.smg = WEAPONS.smg.magSize;
-          state.ammo.shotgun = WEAPONS.shotgun.magSize;
-          state.ammo.railgun = WEAPONS.railgun.magSize;
+          for (const id of ownedGuns) {
+            state.ammo[id] = WEAPONS[id].magSize;
+            state.reserveAmmo[id] = Math.max(state.reserveAmmo[id] ?? 0, WEAPONS[id].magSize * 4);
+          }
           z.cooldown = 4.5;
           state.justReloaded = true;
           state.bannerText =

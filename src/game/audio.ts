@@ -203,6 +203,32 @@ export class GameAudio {
       gain.connect(this.ctx.destination);
       osc.start(now);
       osc.stop(now + 0.27);
+    } else if (weapon === 'rifle') {
+      this.playNoiseBurst(0.14, 1280, 0.3, 0.85);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(215, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.12);
+      gain.gain.setValueAtTime(0.22 * this.masterVolume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.14);
+    } else if (weapon === 'sniper') {
+      this.playNoiseBurst(0.32, 860, 0.44, 0.65);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(190, now);
+      osc.frequency.exponentialRampToValueAtTime(28, now + 0.3);
+      gain.gain.setValueAtTime(0.34 * this.masterVolume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.33);
     } else if (weapon === 'railgun') {
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();

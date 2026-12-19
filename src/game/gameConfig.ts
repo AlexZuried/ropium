@@ -1,7 +1,7 @@
 export type UiTheme = 'dark' | 'light';
 export type DrivingMode = 'pedals' | 'joystick';
 export type CharacterId = 'vex' | 'kira' | 'brutus' | 'nova';
-export type WeaponId = 'rope' | 'pistol' | 'smg' | 'shotgun' | 'railgun';
+export type WeaponId = 'rope' | 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'sniper' | 'railgun';
 export type StorylineId = 'shadow_protocol' | 'street_king' | 'city_guardian';
 export type VehicleStyle = 'sedan' | 'supercar' | 'muscle' | 'bike' | 'police' | 'heavy';
 
@@ -118,9 +118,22 @@ export interface WeaponSpec {
   spread: number;
   range: number;
   tracerColor: number;
+  price: number;
+  ammoPackSize: number;
+  ammoPackPrice: number;
+  startingOwned: boolean;
+  startingReserve: number;
 }
 
-export const WEAPON_ORDER: WeaponId[] = ['pistol', 'smg', 'shotgun', 'railgun', 'rope'];
+export const WEAPON_ORDER: WeaponId[] = [
+  'pistol',
+  'smg',
+  'shotgun',
+  'rifle',
+  'sniper',
+  'railgun',
+  'rope',
+];
 
 export const WEAPONS: Record<WeaponId, WeaponSpec> = {
   rope: {
@@ -135,6 +148,11 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     spread: 0,
     range: 175,
     tracerColor: 0xf59e0b,
+    price: 0,
+    ammoPackSize: 0,
+    ammoPackPrice: 0,
+    startingOwned: true,
+    startingReserve: 0,
   },
   pistol: {
     id: 'pistol',
@@ -148,6 +166,11 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     spread: 0.012,
     range: 85,
     tracerColor: 0xfde047,
+    price: 0,
+    ammoPackSize: 30,
+    ammoPackPrice: 60,
+    startingOwned: true,
+    startingReserve: 90,
   },
   smg: {
     id: 'smg',
@@ -161,6 +184,11 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     spread: 0.036,
     range: 70,
     tracerColor: 0xfb923c,
+    price: 350,
+    ammoPackSize: 64,
+    ammoPackPrice: 95,
+    startingOwned: true,
+    startingReserve: 128,
   },
   shotgun: {
     id: 'shotgun',
@@ -174,6 +202,47 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     spread: 0.085,
     range: 36,
     tracerColor: 0xf97316,
+    price: 650,
+    ammoPackSize: 16,
+    ammoPackPrice: 110,
+    startingOwned: false,
+    startingReserve: 24,
+  },
+  rifle: {
+    id: 'rifle',
+    label: 'M4 RIFLE',
+    fullName: 'M4 Tactical Carbine',
+    isGun: true,
+    magSize: 30,
+    fireInterval: 0.115,
+    damage: 32,
+    pellets: 1,
+    spread: 0.018,
+    range: 145,
+    tracerColor: 0xfef08a,
+    price: 950,
+    ammoPackSize: 60,
+    ammoPackPrice: 140,
+    startingOwned: false,
+    startingReserve: 90,
+  },
+  sniper: {
+    id: 'sniper',
+    label: 'SNIPER',
+    fullName: 'LR-308 Marksman Rifle',
+    isGun: true,
+    magSize: 5,
+    fireInterval: 1.05,
+    damage: 140,
+    pellets: 1,
+    spread: 0.001,
+    range: 320,
+    tracerColor: 0xf8fafc,
+    price: 1400,
+    ammoPackSize: 10,
+    ammoPackPrice: 165,
+    startingOwned: false,
+    startingReserve: 15,
   },
   railgun: {
     id: 'railgun',
@@ -185,9 +254,19 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     damage: 115,
     pellets: 1,
     spread: 0.002,
-    range: 170,
+    range: 195,
     tracerColor: 0x22d3ee,
+    price: 2200,
+    ammoPackSize: 12,
+    ammoPackPrice: 240,
+    startingOwned: false,
+    startingReserve: 12,
   },
+};
+
+export const SHOP_PRICES = {
+  armorVest: 150,
+  medkit: 100,
 };
 
 export interface MissionStage {

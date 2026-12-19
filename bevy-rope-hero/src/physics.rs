@@ -3,8 +3,9 @@ use bevy::prelude::*;
 
 use crate::audio::{SfxEvent, SfxQueue};
 use crate::city::{
-    CoreScore, DynamicProp, ExplosiveBarrel, Helicopter, MAP_HALF_EXTENT, MainRotor, NpcCitizen,
-    TailRotor, Tank, TankTurret, TrafficCar, VehicleStyle,
+    CoreScore, DynamicProp, ExplosiveBarrel, Helicopter, is_in_deep_water, MAP_HALF_EXTENT,
+    MainRotor, NpcCitizen, TailRotor, Tank, TankTurret, TrafficCar, VehicleStyle,
+    WATER_LEVEL_OCEAN,
 };
 use crate::explosions::{CameraShake, ExplosionKind, ExplosionQueue};
 use crate::game_state::{
@@ -534,7 +535,21 @@ pub(crate) fn apply_hero_movement_and_pendulum(
     let jump_pressed = input.jump_queued;
     input.jump_queued = false;
 
-    if grounded {
+    let swimming = is_in_deep_water(hero_pos.0.x, hero_pos.0.z) && hero_pos.0.y < 1.2;
+
+    if swimming {
+        let swim_speed = (if input.reel_held { 9.5 } else { 6.2 }) * speed_mult;
+        let desired_vel = move_dir * swim_speed;
+        let horiz_vel = Vec3::new(vel.x, 0.0, vel.z);
+        vel.0 += (desired_vel - horiz_vel) * 8.0 * dt;
+        // Buoyant hold near ocean waterline (counteracts world gravity)
+        let target_y = WATER_LEVEL_OCEAN + 0.15;
+        let buoy_force = (target_y - hero_pos.0.y) * 28.0 + 24.0;
+        vel.y += (buoy_force - vel.y * 5.0) * dt;
+        if jump_pressed {
+            vel.y = 7.5;
+        }
+    } else if grounded {
         let base_speed = if input.reel_held { 25.0 } else { 15.5 };
         let aim_damp = if input.aim_held { 0.65 } else { 1.0 };
         let target_speed = base_speed * speed_mult * aim_damp;
@@ -1031,13 +1046,16 @@ pub(crate) fn fire_hero_weapon(
         weapons.reload_timer = (weapons.reload_timer - dt).max(0.0);
         if weapons.reload_timer == 0.0 {
             let idx = weapons.active.index();
-            weapons.ammo[idx] = weapons.active.mag_size();
+            let need = weapons.active.mag_size().saturating_sub(weapons.ammo[idx]);
+            let take = need.min(weapons.reserve_ammo[idx]);
+            weapons.ammo[idx] += take;
+            weapons.reserve_ammo[idx] -= take;
         }
     }
 
     if input.weapon_switch_queued {
         input.weapon_switch_queued = false;
-        weapons.active = weapons.active.next();
+        weapons.active = weapons.next_owned();
         weapons.reload_timer = 0.0;
         sfx.push(SfxEvent::Reload);
     }
@@ -1048,8 +1066,13 @@ pub(crate) fn fire_hero_weapon(
         if active.is_gun()
             && weapons.reload_timer <= 0.0
             && weapons.current_ammo() < active.mag_size()
+            && weapons.current_reserve() > 0
         {
-            weapons.reload_timer = 0.95;
+            weapons.reload_timer = if active == WeaponKind::Sniper {
+                1.35
+            } else {
+                0.95
+            };
             sfx.push(SfxEvent::Reload);
         }
     }
@@ -1067,8 +1090,14 @@ pub(crate) fn fire_hero_weapon(
     let active = weapons.active;
     let idx = active.index();
     if weapons.ammo[idx] == 0 {
-        weapons.reload_timer = 0.95;
-        sfx.push(SfxEvent::Reload);
+        if weapons.reserve_ammo[idx] > 0 {
+            weapons.reload_timer = if active == WeaponKind::Sniper {
+                1.35
+            } else {
+                0.95
+            };
+            sfx.push(SfxEvent::Reload);
+        }
         return;
     }
 
@@ -1197,6 +1226,7 @@ pub(crate) fn fire_hero_weapon(
                         vitals.cash += if is_headshot { 225 } else { 150 };
                         vitals.add_wanted_heat(7.0);
                     } else {
+                        vitals.cash += if is_headshot { 85 } else { 55 };
                         vitals.add_wanted_heat(24.0);
                     }
                 }
@@ -1204,7 +1234,9 @@ pub(crate) fn fire_hero_weapon(
         } else if let Some(hit) = world_hit {
             let impulse = match active {
                 WeaponKind::Railgun => 24.0,
+                WeaponKind::Sniper => 14.0,
                 WeaponKind::Shotgun => 7.5,
+                WeaponKind::Rifle => 5.5,
                 WeaponKind::Pistol => 4.0,
                 WeaponKind::Smg => 2.5,
                 WeaponKind::Rope => 0.0,

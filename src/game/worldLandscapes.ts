@@ -18,6 +18,7 @@ import {
   MARINA_JETTY,
   MIRROR_LAKE,
   MIRROR_LAKE_DOCK,
+  OUTER_ISLANDS,
   RING_HIGHWAY_EAST_X,
   RING_HIGHWAY_NORTH_Z,
   RING_HIGHWAY_SOUTH_Z,
@@ -92,7 +93,7 @@ export function buildGrandGtaLandscape(ctx: LandscapeBuildContext): LandscapeRes
   const waterMaterials: THREE.ShaderMaterial[] = [];
 
   // ── 1. REALISTIC ANIMATED FRESNEL GLSL PACIFIC OCEAN & COASTAL SURF ────────
-  const oceanGeo = new THREE.PlaneGeometry(4600, 4600);
+  const oceanGeo = new THREE.PlaneGeometry(34000, 34000, 1, 1);
   const oceanMat = createRealisticWaterMaterial({
     deepColor: 0x082a42,
     shallowColor: 0x135a6e,
@@ -1034,6 +1035,258 @@ export function buildGrandGtaLandscape(ctx: LandscapeBuildContext): LandscapeRes
         })
         .catch(() => {})
     );
+  }
+
+  // ── 8. 24 KM OUTER BIOMES: REDROCK DESERT, SIERRA MOUNTAINS & 5 ISLANDS ────
+  const biomeTerrainMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  disposables.push(biomeTerrainMat);
+
+  const buildDisplacedBiome = (
+    cx: number,
+    cz: number,
+    width: number,
+    depth: number,
+    segX: number,
+    segZ: number,
+    colorFn: (wx: number, wz: number, h: number, slope: number, out: THREE.Color) => void,
+    edgeSinkFn?: (wx: number, wz: number) => number
+  ) => {
+    const geo = new THREE.PlaneGeometry(width, depth, segX, segZ);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i);
+      const lz = pos.getZ(i);
+      const wx = cx + lx;
+      const wz = cz + lz;
+      let h = sampleTerrainHeight(wx, wz);
+      if (edgeSinkFn) {
+        const mask = edgeSinkFn(wx, wz);
+        if (mask <= 0) {
+          h = -18;
+        } else if (mask < 1) {
+          h = THREE.MathUtils.lerp(-8, h, mask);
+        }
+      }
+      pos.setY(i, h);
+    }
+    geo.computeVertexNormals();
+    const norm = geo.attributes.normal as THREE.BufferAttribute;
+
+    for (let i = 0; i < pos.count; i++) {
+      const wx = cx + pos.getX(i);
+      const wz = cz + pos.getZ(i);
+      const h = pos.getY(i);
+      const slope = 1 - Math.max(0, norm.getY(i));
+      colorFn(wx, wz, h, slope, c);
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mesh = new THREE.Mesh(geo, biomeTerrainMat);
+    mesh.position.set(cx, 0, cz);
+    mesh.receiveShadow = !isSoftwareGl;
+    root.add(mesh);
+    disposables.push(geo);
+  };
+
+  // A. Redrock Mojave Desert Peninsula (East: X 1020..8350, Z -2600..4000)
+  buildDisplacedBiome(
+    4680,
+    700,
+    7400,
+    6600,
+    80,
+    72,
+    (wx, wz, h, slope, out) => {
+      if (h < 1.2) out.setHex(0xb89668);
+      else if (slope > 0.22 || h > 42) out.setHex(0xa85f3c); // sandstone mesa cliffs
+      else if (h > 10) out.setHex(0xc9965c); // ochre dune crests
+      else out.setHex(0xd6af7c); // golden desert floor
+      void wx;
+      void wz;
+    },
+    (wx, wz) => {
+      const nx = (wx - 4550) / 3650;
+      const nz = (wz - 650) / 3150;
+      const r = Math.hypot(nx, nz);
+      return THREE.MathUtils.clamp((1.05 - r) / 0.16, 0, 1);
+    }
+  );
+
+  // Great Redrock Causeway Bridge (links Port Verano east directly to Redrock Desert across the bay!)
+  const causewayGeo = new THREE.BoxGeometry(580, 1.4, 24);
+  const causeway = new THREE.Mesh(causewayGeo, roadMat);
+  causeway.position.set(840, -0.46, 0);
+  causeway.receiveShadow = !isSoftwareGl;
+  root.add(causeway);
+  disposables.push(causewayGeo);
+
+  const mojaveHwyGeo = new THREE.PlaneGeometry(3300, 22);
+  mojaveHwyGeo.rotateX(-Math.PI / 2);
+  const mojaveHwy = new THREE.Mesh(mojaveHwyGeo, roadMat);
+  mojaveHwy.position.set(2760, 0.28, 0);
+  mojaveHwy.receiveShadow = !isSoftwareGl;
+  root.add(mojaveHwy);
+  disposables.push(mojaveHwyGeo);
+
+  // Desert Causeway Bridge Deck Pillars & Side Guardrails
+  const pillarGeo = new THREE.CylinderGeometry(1.6, 1.9, 14, 10);
+  const causewayRailGeo = new THREE.BoxGeometry(580, 1.1, 0.7);
+  const causewayRailMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.7, metalness: 0.3 });
+  for (let px = 600; px <= 1080; px += 60) {
+    for (const pz of [-9, 9]) {
+      const pil = new THREE.Mesh(pillarGeo, causewayRailMat);
+      pil.position.set(px, -6.5, pz);
+      root.add(pil);
+    }
+  }
+  for (const rz of [-11.8, 11.8]) {
+    const r = new THREE.Mesh(causewayRailGeo, causewayRailMat);
+    r.position.set(840, 0.75, rz);
+    root.add(r);
+  }
+  disposables.push(pillarGeo, causewayRailGeo, causewayRailMat);
+
+  // Desert Oasis Airstrip & Outpost Shack at (2450, 0)
+  const dRunwayGeo = new THREE.PlaneGeometry(520, 32);
+  dRunwayGeo.rotateX(-Math.PI / 2);
+  const dRunway = new THREE.Mesh(dRunwayGeo, roadMat);
+  dRunway.position.set(2450, 0.32, 85);
+  root.add(dRunway);
+  disposables.push(dRunwayGeo);
+
+  // Desert Hangar + Cacti instanced cluster
+  buildIndustrialWarehouse(root, colliders, palette, 2380, 130, 0.25, 36, 22, 12);
+
+  const cactusGeo = new THREE.CylinderGeometry(0.42, 0.5, 5.2, 7);
+  const cactusMat = new THREE.MeshStandardMaterial({ color: 0x3b6e3c, roughness: 0.92 });
+  const cacti = new THREE.InstancedMesh(cactusGeo, cactusMat, 90);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < 90; i++) {
+    const cx = 1380 + ((i * 7919) % 4400);
+    const cz = -1500 + ((i * 4211) % 3400);
+    const h = sampleTerrainHeight(cx, cz);
+    if (h > 2 && h < 38 && Math.abs(cz) > 45) {
+      const sc = 0.75 + ((i * 19) % 10) * 0.09;
+      dummy.position.set(cx, h + 2.3 * sc, cz);
+      dummy.scale.set(sc, sc, sc);
+      dummy.rotation.y = (i * 1.7) % (Math.PI * 2);
+      dummy.updateMatrix();
+      cacti.setMatrixAt(i, dummy.matrix);
+    } else {
+      dummy.position.set(0, -100, 0);
+      dummy.scale.setScalar(0.01);
+      dummy.updateMatrix();
+      cacti.setMatrixAt(i, dummy.matrix);
+    }
+  }
+  cacti.instanceMatrix.needsUpdate = true;
+  root.add(cacti);
+  disposables.push(cactusGeo, cactusMat);
+
+  // B. Northern Sierra Alpine Range (Z -8300..-700, peaks up to 460m!)
+  buildDisplacedBiome(
+    -450,
+    -4500,
+    8400,
+    7600,
+    84,
+    76,
+    (_wx, _wz, h, slope, out) => {
+      if (h > 290) out.setHex(0xeaf0f5); // snow-capped summits
+      else if (h > 170 || slope > 0.34) out.setHex(0x6e7278); // alpine granite
+      else if (h > 35) out.setHex(0x4b6346); // pine highland forest
+      else out.setHex(0x697f56); // foothill meadow
+    },
+    (wx, wz) => {
+      const nx = (wx + 450) / 4150;
+      const nz = (wz + 4500) / 3800;
+      const r = Math.hypot(nx, nz);
+      return THREE.MathUtils.clamp((1.04 - r) / 0.14, 0, 1);
+    }
+  );
+
+  // Sierra Pass Alpine Highway north from San Verano into the mountains
+  const sierraHwyGeo = new THREE.PlaneGeometry(18, 2200);
+  sierraHwyGeo.rotateX(-Math.PI / 2);
+  const sierraHwy = new THREE.Mesh(sierraHwyGeo, roadMat);
+  sierraHwy.position.set(-320, 0.25, -1820);
+  root.add(sierraHwy);
+  disposables.push(sierraHwyGeo);
+
+  // C. 5 Outer Pacific Ocean Islands (Palm Atoll, Lighthouse Cay, Obsidian Isle, Emerald Reef, Fort Bastion)
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    emissive: 0xfde047,
+    emissiveIntensity: 1.8,
+  });
+  const lhStripeMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.6 });
+  const lhWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.6 });
+  const heliPadGeo = new THREE.CylinderGeometry(16, 16, 0.6, 20);
+  const heliPadMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 });
+  disposables.push(beaconMat, lhStripeMat, lhWhiteMat, heliPadGeo, heliPadMat);
+
+  for (let idx = 0; idx < OUTER_ISLANDS.length; idx++) {
+    const isl = OUTER_ISLANDS[idx];
+    buildDisplacedBiome(
+      isl.x,
+      isl.z,
+      isl.radiusX * 2.2,
+      isl.radiusZ * 2.2,
+      48,
+      42,
+      (_wx, _wz, h, slope, out) => {
+        if (h < 3.0) out.setHex(0xdac596); // sandy shoreline
+        else if (isl.style === 'volcanic') {
+          if (h > 195) out.setHex(0x3a3638);
+          else if (slope > 0.3) out.setHex(0x4c484b);
+          else out.setHex(0x526149);
+        } else if (isl.style === 'tropical') {
+          out.setHex(h > 16 ? 0x5c8a52 : 0xdcc592);
+        } else if (isl.style === 'rocky') {
+          out.setHex(slope > 0.28 || h > 36 ? 0x737a80 : 0x5b6e52);
+        } else if (isl.style === 'fort') {
+          out.setHex(h > 25 ? 0x7b838c : 0x627858);
+        } else {
+          out.setHex(h > 55 ? 0x456b48 : 0x5f8f54);
+        }
+      },
+      (wx, wz) => {
+        const nx = (wx - isl.x) / isl.radiusX;
+        const nz = (wz - isl.z) / isl.radiusZ;
+        const r = Math.hypot(nx, nz);
+        return THREE.MathUtils.clamp((1.03 - r) / 0.14, 0, 1);
+      }
+    );
+
+    if (isl.hasLighthouse) {
+      const lhY = sampleTerrainHeight(isl.x, isl.z);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 6.2, 28, 12), lhWhiteMat);
+      base.position.set(isl.x, lhY + 13, isl.z);
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 5.1, 8, 12), lhStripeMat);
+      band.position.set(isl.x, lhY + 18, isl.z);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(2.8, 12, 10), beaconMat);
+      lamp.position.set(isl.x, lhY + 29, isl.z);
+      root.add(base, band, lamp);
+    }
+
+    if (isl.hasHelipad) {
+      const px = isl.x + isl.radiusX * 0.45;
+      const pz = isl.z;
+      const py = sampleTerrainHeight(px, pz);
+      const pad = new THREE.Mesh(heliPadGeo, heliPadMat);
+      pad.position.set(px, py + 0.35, pz);
+      root.add(pad);
+    }
   }
 
   void WORLD_HALF_EXTENT;

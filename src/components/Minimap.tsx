@@ -15,6 +15,7 @@ import { tileFbm } from '../game/textures';
 import {
   AIRPORT_SPEC,
   DEL_VERANO_PIER,
+  DESERT_MAINLAND_OUTLINE,
   DISTRICTS,
   getDistrictAt,
   GOLDEN_BEACH_POLY,
@@ -22,12 +23,14 @@ import {
   MAIN_ISLAND_OUTLINE,
   MAP_POIS,
   MIRROR_LAKE,
-  MOUNTAIN_PEAKS,
+  OUTER_ISLANDS,
   RING_HIGHWAY_EAST_X,
   RING_HIGHWAY_NORTH_Z,
   RING_HIGHWAY_SOUTH_Z,
   RING_HIGHWAY_WEST_X,
   RIVER_BRIDGES,
+  sampleTerrainHeight,
+  SIERRA_MAINLAND_OUTLINE,
   STREET_LABELS,
   URBAN_AVENUES_X,
   URBAN_AVENUES_Z,
@@ -65,39 +68,9 @@ function drawPoly(ctx: CanvasRenderingContext2D, pts: Array<[number, number]>) {
   ctx.closePath();
 }
 
-/** Evaluates continuous elevation DEM for realistic NW-lit hillshaded GTA cartography */
+/** Evaluates continuous elevation DEM across the 24 km world for realistic NW-lit hillshaded GTA cartography */
 function sampleAtlasElevation(wx: number, wz: number): number {
-  let h = 0;
-  for (const peak of MOUNTAIN_PEAKS) {
-    const dx = (wx - peak.x) / (peak.radiusX * 1.2);
-    const dz = (wz - peak.z) / (peak.radiusZ * 1.2);
-    const r2 = dx * dx + dz * dz;
-    if (r2 < 1.35) {
-      const f = Math.max(0, 1 - r2 / 1.35);
-      const s = f * f * (3 - 2 * f);
-      const u = (wx + 800) / 1600;
-      const v = (wz + 800) / 1600;
-      const n1 = 1 - Math.abs(tileFbm(u, v, 8, 4, 73) * 2 - 1);
-      const n2 = tileFbm(u * 2.2, v * 2.2, 16, 3, 199);
-      h = Math.max(h, peak.height * s * (0.62 + n1 * 0.44 + (n2 - 0.5) * 0.24));
-    }
-  }
-  // Gentle rolling foothills across Bay County & Vinecrest Hills
-  if (wz < -200 && Math.abs(wx) < 570) {
-    const u = (wx + 720) / 1440;
-    const v = (wz + 720) / 1440;
-    const n = tileFbm(u, v, 6, 3, 313);
-    const northWeight = Math.min(1, Math.max(0, (-200 - wz) / 220));
-    h = Math.max(h, Math.max(0, n - 0.36) * 34 * northWeight);
-  }
-  // Carve flat around Mirror Lake & Verano River
-  const ldx = (wx - MIRROR_LAKE.x) / (MIRROR_LAKE.radiusX + 26);
-  const ldz = (wz - MIRROR_LAKE.z) / (MIRROR_LAKE.radiusZ + 22);
-  const lakeR = Math.hypot(ldx, ldz);
-  if (lakeR < 1) h *= Math.max(0, (lakeR - 0.7) / 0.3);
-  const riverD = Math.abs(wx - 348);
-  if (riverD < 48) h *= Math.max(0, (riverD - 28) / 20);
-  return h;
+  return sampleTerrainHeight(wx, wz);
 }
 
 /**
@@ -147,18 +120,23 @@ function buildStaticAtlasCanvas(
     ctx.stroke();
   }
 
-  // Coastal bathymetry depth shelves around the island
-  drawPoly(ctx, MAIN_ISLAND_OUTLINE);
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = 'rgba(54, 122, 166, 0.34)';
-  ctx.lineWidth = 76 * s;
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(78, 152, 194, 0.44)';
-  ctx.lineWidth = 34 * s;
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(136, 198, 226, 0.42)';
-  ctx.lineWidth = 10 * s;
-  ctx.stroke();
+  // Coastal bathymetry depth shelves around mainland peninsulas & outer islands
+  for (const poly of [MAIN_ISLAND_OUTLINE, DESERT_MAINLAND_OUTLINE, SIERRA_MAINLAND_OUTLINE]) {
+    drawPoly(ctx, poly);
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(54, 122, 166, 0.32)';
+    ctx.lineWidth = 420 * s;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(78, 152, 194, 0.44)';
+    ctx.lineWidth = 180 * s;
+    ctx.stroke();
+  }
+  for (const isl of OUTER_ISLANDS) {
+    ctx.beginPath();
+    ctx.ellipse(wxToAtlas(isl.x), wzToAtlas(isl.z), (isl.radiusX + 260) * s, (isl.radiusZ + 260) * s, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(66, 138, 182, 0.32)';
+    ctx.fill();
+  }
 
   // 2. Rasterize Real 512×512 NW-Lit Hillshaded Relief Terrain & Organic Biomes
   const demSize = 512;
@@ -211,10 +189,36 @@ function buildStaticAtlasCanvas(
       const micro = (tileFbm(u, v, 24, 3, 557) - 0.5) * 18;
       const macro = tileFbm(u, v, 6, 3, 617);
 
-      // Smooth natural biome base color (realistic desaturated satellite/atlas tones)
+      // Smooth natural biome base color across 24 km world
       let r = 136;
       let g = 148;
       let b = 122;
+
+      if (wx > 980) {
+        // Redrock Mojave Desert sands & terracotta mesas
+        r = 212 + (macro - 0.5) * 18;
+        g = 166 + (macro - 0.5) * 16;
+        b = 112 + (macro - 0.5) * 14;
+        if (h > 40) {
+          r = 176;
+          g = 104;
+          b = 72;
+        }
+      } else if (wz < -680) {
+        // Northern Sierra Alpine forest & granite
+        r = 98 + macro * 24;
+        g = 124 + macro * 22;
+        b = 88 + macro * 14;
+        if (h > 280) {
+          r = 228;
+          g = 232;
+          b = 238;
+        } else if (h > 140) {
+          r = 138;
+          g = 140;
+          b = 144;
+        }
+      }
 
       // Urban metropolitan core (Downtown, Neon Strip, Oakwood, Vinecrest)
       const urbanMaskX = Math.max(0, Math.min(1, (315 - Math.abs(wx + 48)) / 55));
@@ -296,9 +300,22 @@ function buildStaticAtlasCanvas(
   }
   demCtx.putImageData(demImg, 0, 0);
 
-  // Clip the realistic hillshaded terrain cleanly inside the San Verano coastline
+  // Clip the realistic hillshaded terrain cleanly inside all 24 km landmasses + 5 outer islands
   ctx.save();
-  drawPoly(ctx, MAIN_ISLAND_OUTLINE);
+  ctx.beginPath();
+  for (const poly of [MAIN_ISLAND_OUTLINE, DESERT_MAINLAND_OUTLINE, SIERRA_MAINLAND_OUTLINE]) {
+    if (poly.length > 0) {
+      ctx.moveTo(wxToAtlas(poly[0][0]), wzToAtlas(poly[0][1]));
+      for (let i = 1; i < poly.length; i++) {
+        ctx.lineTo(wxToAtlas(poly[i][0]), wzToAtlas(poly[i][1]));
+      }
+      ctx.closePath();
+    }
+  }
+  for (const isl of OUTER_ISLANDS) {
+    ctx.moveTo(wxToAtlas(isl.x + isl.radiusX), wzToAtlas(isl.z));
+    ctx.ellipse(wxToAtlas(isl.x), wzToAtlas(isl.z), isl.radiusX * s, isl.radiusZ * s, 0, 0, Math.PI * 2);
+  }
   ctx.clip();
   ctx.drawImage(demCanvas, 0, 0, ATLAS_PX, ATLAS_PX);
 
@@ -508,10 +525,29 @@ function buildStaticAtlasCanvas(
 
   ctx.restore();
 
-  // Crisp Island Coastline Stroke
-  drawPoly(ctx, MAIN_ISLAND_OUTLINE);
+  // Crisp Coastline Strokes for all continents, desert peninsula, mountains & 5 outer islands
   ctx.strokeStyle = '#1b476d';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.6;
+  for (const poly of [MAIN_ISLAND_OUTLINE, DESERT_MAINLAND_OUTLINE, SIERRA_MAINLAND_OUTLINE]) {
+    drawPoly(ctx, poly);
+    ctx.stroke();
+  }
+  for (const isl of OUTER_ISLANDS) {
+    ctx.beginPath();
+    ctx.ellipse(wxToAtlas(isl.x), wzToAtlas(isl.z), isl.radiusX * s, isl.radiusZ * s, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Great Redrock Causeway Bridge & Regional Interstate Highways (outside clip so bridges cross water!)
+  ctx.strokeStyle = '#e89b2d';
+  ctx.lineWidth = Math.max(2.2, 26 * s);
+  ctx.beginPath();
+  ctx.moveTo(wxToAtlas(550), wzToAtlas(0));
+  ctx.lineTo(wxToAtlas(4400), wzToAtlas(0));
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(wxToAtlas(-320), wzToAtlas(-650));
+  ctx.lineTo(wxToAtlas(-320), wzToAtlas(-2900));
   ctx.stroke();
 
   // Del Verano Pier extending into Pacific Ocean (drawn outside island clip!)
@@ -793,12 +829,14 @@ export const Minimap: React.FC<MinimapProps> = ({
 
       // Geographic Water & Peak Labels
       const geoLabels: Array<{ text: string; x: number; z: number; color: string; size: number }> = [
-        { text: 'PACIFIC OCEAN', x: -640, z: -20, color: '#bae6fd', size: 12 },
-        { text: 'EAST HARBOR BAY', x: 645, z: 460, color: '#bae6fd', size: 10 },
-        { text: 'MIRROR LAKE', x: MIRROR_LAKE.x, z: MIRROR_LAKE.z, color: '#e0f2fe', size: 10 },
-        { text: 'VERANO RIVER', x: 348, z: -135, color: '#e0f2fe', size: 9 },
-        { text: 'MOUNT KRONOS · 142m', x: -420, z: -568, color: '#f8fafc', size: 10 },
-        { text: 'EAGLE PEAK · 114m', x: 225, z: -585, color: '#f8fafc', size: 9.5 },
+        { text: 'PACIFIC OCEAN', x: -3400, z: 1650, color: '#bae6fd', size: 13 },
+        { text: 'REDROCK MOJAVE DESERT', x: 3900, z: 950, color: '#fde68a', size: 12 },
+        { text: 'SIERRA ALPINE RANGE · 460m', x: -800, z: -4200, color: '#f8fafc', size: 12 },
+        { text: 'PALM ATOLL', x: -3400, z: -750, color: '#a5f3fc', size: 10 },
+        { text: 'LIGHTHOUSE CAY', x: -2350, z: 3200, color: '#fed7aa', size: 10 },
+        { text: 'OBSIDIAN ISLE · 290m', x: -6400, z: 4200, color: '#fecaca', size: 10.5 },
+        { text: 'EMERALD REEF', x: 5600, z: -5400, color: '#bbf7d0', size: 10 },
+        { text: 'FORT BASTION', x: 2200, z: 6800, color: '#bfdbfe', size: 10 },
       ];
       for (const gl of geoLabels) {
         const gx = toX(gl.x);
@@ -815,9 +853,12 @@ export const Minimap: React.FC<MinimapProps> = ({
 
       // Major District Titles (Clean GTA Cartographic Typography)
       for (const d of DISTRICTS) {
+        if (zoom < 3.5 && !['downtown', 'redrock_desert', 'sierra_mountains', 'palm_atoll', 'obsidian_isle', 'emerald_reef', 'fort_bastion'].includes(d.id)) {
+          continue;
+        }
         const dx = toX(d.labelX);
         const dy = toY(d.labelZ);
-        ctx.font = '800 11.5px ui-sans-serif, system-ui, sans-serif';
+        ctx.font = '800 11px ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.lineWidth = 3.5;
@@ -1028,7 +1069,7 @@ export const Minimap: React.FC<MinimapProps> = ({
 
   const adjustZoom = (delta: number) => {
     setZoom((prev) => {
-      const next = Math.max(1, Math.min(3.5, Number((prev + delta).toFixed(2))));
+      const next = Math.max(1, Math.min(24, Number((prev + delta).toFixed(2))));
       setPan((p) => clampPan(p.x, p.y, next));
       return next;
     });
@@ -1036,7 +1077,8 @@ export const Minimap: React.FC<MinimapProps> = ({
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    adjustZoom(e.deltaY < 0 ? 0.35 : -0.35);
+    const step = zoom < 4 ? 0.65 : zoom < 10 ? 1.5 : 2.5;
+    adjustZoom(e.deltaY < 0 ? step : -step);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1148,7 +1190,7 @@ export const Minimap: React.FC<MinimapProps> = ({
                   </h2>
                   <p className="text-xs text-slate-400 truncate">
                     Current Location: <span className="text-amber-300 font-medium">{currentDistrict.name}</span>
-                    {' · '}1.92 km × 1.92 km Open World
+                    {' · '}24 km × 24 km Open World
                   </p>
                 </div>
               </div>

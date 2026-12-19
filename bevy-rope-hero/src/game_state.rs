@@ -42,7 +42,7 @@ impl Default for GameSession {
         Self {
             phase: GamePhase::Loading,
             load_progress: 0.0,
-            load_status: "LOADING METROPOLIS, VEHICLES & CHARACTERS...".into(),
+            load_status: "LOADING 24KM OPEN WORLD, VEHICLES & CHARACTERS...".into(),
             return_to_playing: false,
             respawn_pending: false,
         }
@@ -161,15 +161,19 @@ pub enum WeaponKind {
     Pistol,
     Smg,
     Shotgun,
+    Rifle,
+    Sniper,
     Railgun,
 }
 
 impl WeaponKind {
-    pub const ALL: [WeaponKind; 5] = [
+    pub const ALL: [WeaponKind; 7] = [
         WeaponKind::Rope,
         WeaponKind::Pistol,
         WeaponKind::Smg,
         WeaponKind::Shotgun,
+        WeaponKind::Rifle,
+        WeaponKind::Sniper,
         WeaponKind::Railgun,
     ];
 
@@ -179,7 +183,9 @@ impl WeaponKind {
             WeaponKind::Pistol => 1,
             WeaponKind::Smg => 2,
             WeaponKind::Shotgun => 3,
-            WeaponKind::Railgun => 4,
+            WeaponKind::Rifle => 4,
+            WeaponKind::Sniper => 5,
+            WeaponKind::Railgun => 6,
         }
     }
 
@@ -188,7 +194,9 @@ impl WeaponKind {
             WeaponKind::Rope => WeaponKind::Pistol,
             WeaponKind::Pistol => WeaponKind::Smg,
             WeaponKind::Smg => WeaponKind::Shotgun,
-            WeaponKind::Shotgun => WeaponKind::Railgun,
+            WeaponKind::Shotgun => WeaponKind::Rifle,
+            WeaponKind::Rifle => WeaponKind::Sniper,
+            WeaponKind::Sniper => WeaponKind::Railgun,
             WeaponKind::Railgun => WeaponKind::Rope,
         }
     }
@@ -199,6 +207,8 @@ impl WeaponKind {
             WeaponKind::Pistol => "9MM",
             WeaponKind::Smg => "SMG",
             WeaponKind::Shotgun => "SHOTGUN",
+            WeaponKind::Rifle => "M4 RIFLE",
+            WeaponKind::Sniper => "SNIPER",
             WeaponKind::Railgun => "RAILGUN",
         }
     }
@@ -213,7 +223,9 @@ impl WeaponKind {
             WeaponKind::Pistol => 0.24,
             WeaponKind::Smg => 0.095,
             WeaponKind::Shotgun => 0.68,
-            WeaponKind::Railgun => 0.92,
+            WeaponKind::Rifle => 0.115,
+            WeaponKind::Sniper => 1.05,
+            WeaponKind::Railgun => 0.90,
         }
     }
 
@@ -223,6 +235,8 @@ impl WeaponKind {
             WeaponKind::Pistol => 34.0,
             WeaponKind::Smg => 20.0,
             WeaponKind::Shotgun => 24.0, // per pellet (5 pellets)
+            WeaponKind::Rifle => 32.0,
+            WeaponKind::Sniper => 140.0,
             WeaponKind::Railgun => 115.0,
         }
     }
@@ -239,6 +253,8 @@ impl WeaponKind {
             WeaponKind::Pistol => 0.012,
             WeaponKind::Smg => 0.036,
             WeaponKind::Shotgun => 0.085,
+            WeaponKind::Rifle => 0.018,
+            WeaponKind::Sniper => 0.001,
             WeaponKind::Railgun => 0.002,
             WeaponKind::Rope => 0.0,
         }
@@ -249,8 +265,10 @@ impl WeaponKind {
             WeaponKind::Pistol => 85.0,
             WeaponKind::Smg => 70.0,
             WeaponKind::Shotgun => 36.0,
-            WeaponKind::Railgun => 170.0,
-            WeaponKind::Rope => 95.0,
+            WeaponKind::Rifle => 145.0,
+            WeaponKind::Sniper => 320.0,
+            WeaponKind::Railgun => 195.0,
+            WeaponKind::Rope => 175.0,
         }
     }
 
@@ -260,7 +278,60 @@ impl WeaponKind {
             WeaponKind::Pistol => 15,
             WeaponKind::Smg => 32,
             WeaponKind::Shotgun => 8,
+            WeaponKind::Rifle => 30,
+            WeaponKind::Sniper => 5,
             WeaponKind::Railgun => 6,
+        }
+    }
+
+    pub fn price(self) -> u32 {
+        match self {
+            WeaponKind::Rope | WeaponKind::Pistol => 0,
+            WeaponKind::Smg => 350,
+            WeaponKind::Shotgun => 650,
+            WeaponKind::Rifle => 950,
+            WeaponKind::Sniper => 1400,
+            WeaponKind::Railgun => 2200,
+        }
+    }
+
+    pub fn ammo_pack_size(self) -> u32 {
+        match self {
+            WeaponKind::Rope => 0,
+            WeaponKind::Pistol => 30,
+            WeaponKind::Smg => 64,
+            WeaponKind::Shotgun => 16,
+            WeaponKind::Rifle => 60,
+            WeaponKind::Sniper => 10,
+            WeaponKind::Railgun => 12,
+        }
+    }
+
+    pub fn ammo_pack_price(self) -> u32 {
+        match self {
+            WeaponKind::Rope => 0,
+            WeaponKind::Pistol => 60,
+            WeaponKind::Smg => 95,
+            WeaponKind::Shotgun => 110,
+            WeaponKind::Rifle => 140,
+            WeaponKind::Sniper => 165,
+            WeaponKind::Railgun => 240,
+        }
+    }
+
+    pub fn starting_owned(self) -> bool {
+        matches!(self, WeaponKind::Rope | WeaponKind::Pistol | WeaponKind::Smg)
+    }
+
+    pub fn starting_reserve(self) -> u32 {
+        match self {
+            WeaponKind::Rope => 0,
+            WeaponKind::Pistol => 90,
+            WeaponKind::Smg => 128,
+            WeaponKind::Shotgun => 24,
+            WeaponKind::Rifle => 90,
+            WeaponKind::Sniper => 15,
+            WeaponKind::Railgun => 12,
         }
     }
 
@@ -269,11 +340,16 @@ impl WeaponKind {
             WeaponKind::Pistol => Color::srgb(1.0, 0.86, 0.35),
             WeaponKind::Smg => Color::srgb(1.0, 0.65, 0.20),
             WeaponKind::Shotgun => Color::srgb(1.0, 0.40, 0.14),
+            WeaponKind::Rifle => Color::srgb(1.0, 0.94, 0.54),
+            WeaponKind::Sniper => Color::srgb(0.97, 0.98, 0.99),
             WeaponKind::Railgun => Color::srgb(0.16, 0.96, 1.0),
             WeaponKind::Rope => Color::srgb(0.98, 0.68, 0.14),
         }
     }
 }
+
+pub const SHOP_ARMOR_VEST_PRICE: u32 = 150;
+pub const SHOP_MEDKIT_PRICE: u32 = 100;
 
 #[derive(Clone, Copy)]
 pub struct BulletTracer {
@@ -286,7 +362,9 @@ pub struct BulletTracer {
 #[derive(Resource)]
 pub struct WeaponLoadout {
     pub active: WeaponKind,
-    pub ammo: [u32; 5],
+    pub owned: [bool; 7],
+    pub ammo: [u32; 7],
+    pub reserve_ammo: [u32; 7],
     pub fire_cooldown: f32,
     pub reload_timer: f32,
     pub aim_held: bool,
@@ -299,7 +377,9 @@ impl Default for WeaponLoadout {
     fn default() -> Self {
         Self {
             active: WeaponKind::Pistol,
-            ammo: [0, 15, 32, 8, 6],
+            owned: [true, true, true, false, false, false, false],
+            ammo: [0, 15, 32, 8, 30, 5, 6],
+            reserve_ammo: [0, 90, 128, 24, 90, 15, 12],
             fire_cooldown: 0.0,
             reload_timer: 0.0,
             aim_held: false,
@@ -315,9 +395,55 @@ impl WeaponLoadout {
         self.ammo[self.active.index()]
     }
 
+    pub fn current_reserve(&self) -> u32 {
+        self.reserve_ammo[self.active.index()]
+    }
+
+    pub fn next_owned(&self) -> WeaponKind {
+        let mut candidate = self.active.next();
+        for _ in 0..WeaponKind::ALL.len() {
+            if self.owned[candidate.index()] {
+                return candidate;
+            }
+            candidate = candidate.next();
+        }
+        self.active
+    }
+
+    pub fn buy_weapon(&mut self, kind: WeaponKind, cash: &mut u32) -> bool {
+        let idx = kind.index();
+        if self.owned[idx] || *cash < kind.price() {
+            return false;
+        }
+        *cash -= kind.price();
+        self.owned[idx] = true;
+        self.ammo[idx] = kind.mag_size();
+        self.reserve_ammo[idx] = self.reserve_ammo[idx].max(kind.starting_reserve());
+        self.active = kind;
+        self.reload_timer = 0.0;
+        true
+    }
+
+    pub fn buy_ammo(&mut self, kind: WeaponKind, cash: &mut u32) -> bool {
+        let idx = kind.index();
+        if !kind.is_gun() || !self.owned[idx] || *cash < kind.ammo_pack_price() {
+            return false;
+        }
+        *cash -= kind.ammo_pack_price();
+        self.reserve_ammo[idx] += kind.ammo_pack_size();
+        true
+    }
+
     pub fn refill_all(&mut self) {
         for w in WeaponKind::ALL {
-            self.ammo[w.index()] = w.mag_size();
+            let idx = w.index();
+            if self.owned[idx] {
+                self.ammo[idx] = w.mag_size();
+                if w.is_gun() {
+                    self.reserve_ammo[idx] =
+                        self.reserve_ammo[idx].max(w.starting_reserve().saturating_mul(2));
+                }
+            }
         }
         self.reload_timer = 0.0;
     }
@@ -588,7 +714,7 @@ pub(crate) fn tick_loading_and_vitals(
 
         if total_count > 0 {
             let stage = if session.load_progress < 0.35 {
-                "LOADING 8x8 GTA METROPOLIS"
+                "LOADING 24KM OPEN WORLD & BIOMES"
             } else if session.load_progress < 0.72 {
                 "LOADING VEHICLES, HELI & TANK"
             } else if !all_ready {

@@ -621,7 +621,12 @@ mod tests {
 
         {
             let mut weapons = app.world_mut().resource_mut::<WeaponLoadout>();
+            weapons.owned[WeaponKind::Railgun.index()] = true;
             weapons.active = WeaponKind::Railgun;
+        }
+        // Step once so HeroCamera aligns behind the hero before firing
+        step_ticks(&mut app, 2);
+        {
             let mut input = app.world_mut().resource_mut::<TouchInputState>();
             input.fire_held = true;
             input.aim_held = true;

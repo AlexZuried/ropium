@@ -4,10 +4,11 @@ use bevy::input::mouse::MouseMotion;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use crate::city::{CoreScore, MAP_HALF_EXTENT};
+use crate::city::{CoreScore, MAP_HALF_EXTENT, RADAR_HALF_EXTENT};
 use crate::game_state::{
     DrivingControlMode, GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter,
-    StoryMissionState, UiTheme, WeaponKind, WeaponLoadout,
+    SHOP_ARMOR_VEST_PRICE, SHOP_MEDKIT_PRICE, StoryMissionState, UiTheme, WeaponKind,
+    WeaponLoadout,
 };
 use crate::hero::Hero;
 use crate::physics::{ActiveVehicle, RopeState, VehicleKind, WaypointState};
@@ -639,8 +640,8 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 
             // Regional Helipads (Downtown, Airport, Port Verano)
             for &(px, pz) in &[(32.0_f32, -32.0_f32), (-250.0, 412.0), (492.0, 455.0)] {
-                let hx = mini_half + (px / MAP_HALF_EXTENT) * mini_scale;
-                let hz = mini_half + (pz / MAP_HALF_EXTENT) * mini_scale;
+                let hx = mini_half + (px / RADAR_HALF_EXTENT) * mini_scale;
+                let hz = mini_half + (pz / RADAR_HALF_EXTENT) * mini_scale;
                 radar.spawn((
                     Node {
                         position_type: PositionType::Absolute,
@@ -657,8 +658,8 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 
             // Regional Armor Tank Depots (Downtown, Eastside Industrial, Kronos Base)
             for &(px, pz) in &[(-32.0_f32, -32.0_f32), (480.0, -224.0), (-160.0, -384.0)] {
-                let tx = mini_half + (px / MAP_HALF_EXTENT) * mini_scale;
-                let tz = mini_half + (pz / MAP_HALF_EXTENT) * mini_scale;
+                let tx = mini_half + (px / RADAR_HALF_EXTENT) * mini_scale;
+                let tz = mini_half + (pz / RADAR_HALF_EXTENT) * mini_scale;
                 radar.spawn((
                     Node {
                         position_type: PositionType::Absolute,
@@ -1550,9 +1551,9 @@ fn gather_mobile_touch_and_keyboard_input(
     mut settings: ResMut<GameSettings>,
     mut selected_char: ResMut<SelectedCharacter>,
     mut mission: ResMut<StoryMissionState>,
-    vitals: Res<PlayerVitals>,
+    mut vitals: ResMut<PlayerVitals>,
     active_vehicle: Res<ActiveVehicle>,
-    weapons: Res<WeaponLoadout>,
+    mut weapons: ResMut<WeaponLoadout>,
     mut waypoint: ResMut<WaypointState>,
     mut state: ResMut<TouchInputState>,
 ) {
@@ -1667,6 +1668,70 @@ fn gather_mobile_touch_and_keyboard_input(
     if keys.just_pressed(KeyCode::KeyC) {
         selected_char.id = selected_char.id.next();
         selected_char.dirty = true;
+    }
+    // Quick Armory hotkeys: I = buy ammo pack, B = buy next locked gun, U = buy armor/medkit
+    if keys.just_pressed(KeyCode::KeyI) && weapons.active.is_gun() {
+        let active = weapons.active;
+        if weapons.buy_ammo(active, &mut vitals.cash) {
+            mission.banner_text = format!(
+                "BOUGHT +{} {} AMMO (-${})",
+                active.ammo_pack_size(),
+                active.label(),
+                active.ammo_pack_price()
+            );
+            mission.banner_timer = 2.4;
+        } else {
+            mission.banner_text = format!("NEED ${} FOR {} AMMO", active.ammo_pack_price(), active.label());
+            mission.banner_timer = 2.0;
+        }
+    }
+    if keys.just_pressed(KeyCode::KeyB) {
+        let mut bought = false;
+        for kind in WeaponKind::ALL {
+            if !weapons.owned[kind.index()] {
+                if weapons.buy_weapon(kind, &mut vitals.cash) {
+                    mission.banner_text = format!("PURCHASED {} (-${})", kind.label(), kind.price());
+                    mission.banner_timer = 2.8;
+                } else {
+                    mission.banner_text = format!("NEED ${} FOR {}", kind.price(), kind.label());
+                    mission.banner_timer = 2.2;
+                }
+                bought = true;
+                break;
+            }
+        }
+        if !bought {
+            mission.banner_text = "ALL WEAPONS OWNED".into();
+            mission.banner_timer = 1.8;
+        }
+    }
+    if keys.just_pressed(KeyCode::KeyU) {
+        if vitals.health < vitals.max_health - 5.0 && vitals.cash >= SHOP_MEDKIT_PRICE {
+            vitals.cash -= SHOP_MEDKIT_PRICE;
+            vitals.health = vitals.max_health;
+            mission.banner_text = format!("MEDKIT USED (-${SHOP_MEDKIT_PRICE})");
+            mission.banner_timer = 2.2;
+        } else if vitals.armor < vitals.max_armor - 5.0 && vitals.cash >= SHOP_ARMOR_VEST_PRICE {
+            vitals.cash -= SHOP_ARMOR_VEST_PRICE;
+            vitals.armor = vitals.max_armor;
+            mission.banner_text = format!("ARMOR VEST EQUIPPED (-${SHOP_ARMOR_VEST_PRICE})");
+            mission.banner_timer = 2.2;
+        }
+    }
+    let digit_keys: [(KeyCode, WeaponKind); 7] = [
+        (KeyCode::Digit1, WeaponKind::Pistol),
+        (KeyCode::Digit2, WeaponKind::Smg),
+        (KeyCode::Digit3, WeaponKind::Shotgun),
+        (KeyCode::Digit4, WeaponKind::Rifle),
+        (KeyCode::Digit5, WeaponKind::Sniper),
+        (KeyCode::Digit6, WeaponKind::Railgun),
+        (KeyCode::Digit7, WeaponKind::Rope),
+    ];
+    for (code, kind) in digit_keys {
+        if keys.just_pressed(code) && weapons.owned[kind.index()] {
+            weapons.active = kind;
+            weapons.reload_timer = 0.0;
+        }
     }
     if keys.just_pressed(KeyCode::KeyP) {
         session.return_to_playing = true;
@@ -2063,10 +2128,10 @@ pub(crate) fn update_joystick_and_minimap_hud(
             cache.map_dot_timer = 0.0;
             update_dots = true;
             mini_hero_px = Vec2::new(
-                (46.0 + (tf.translation.x / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                (46.0 + (tf.translation.x / RADAR_HALF_EXTENT) * 40.0 - 4.0)
                     .clamp(4.0, 80.0)
                     .round(),
-                (46.0 + (tf.translation.z / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                (46.0 + (tf.translation.z / RADAR_HALF_EXTENT) * 40.0 - 4.0)
                     .clamp(4.0, 68.0)
                     .round(),
             );
@@ -2074,10 +2139,10 @@ pub(crate) fn update_joystick_and_minimap_hud(
 
             let (_, m_pt, _) = mission.current_objective();
             mini_mission_px = Vec2::new(
-                (46.0 + (m_pt.x / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                (46.0 + (m_pt.x / RADAR_HALF_EXTENT) * 40.0 - 4.0)
                     .clamp(4.0, 80.0)
                     .round(),
-                (46.0 + (m_pt.y / MAP_HALF_EXTENT) * 40.0 - 4.0)
+                (46.0 + (m_pt.y / RADAR_HALF_EXTENT) * 40.0 - 4.0)
                     .clamp(4.0, 68.0)
                     .round(),
             );
@@ -2210,7 +2275,12 @@ pub(crate) fn update_buttons_and_map_hud(
                 } else if weapons.reload_timer > 0.0 {
                     "RLD...".into()
                 } else {
-                    format!("{} {}", weapons.active.label(), weapons.current_ammo())
+                    format!(
+                        "{} {}/{}",
+                        weapons.active.label(),
+                        weapons.current_ammo(),
+                        weapons.current_reserve()
+                    )
                 };
                 if **text != next_lbl {
                     **text = next_lbl;

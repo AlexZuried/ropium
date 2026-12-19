@@ -144,6 +144,12 @@ function configureWeaponTipPositions(rig: HeroRig, weapon: WeaponId) {
   } else if (weapon === 'shotgun') {
     rig.muzzleTip.position.set(0, 0.055, 0.66);
     rig.ejectPort.position.set(-0.05, 0.06, 0.16);
+  } else if (weapon === 'rifle') {
+    rig.muzzleTip.position.set(0, 0.058, 0.72);
+    rig.ejectPort.position.set(-0.05, 0.062, 0.18);
+  } else if (weapon === 'sniper') {
+    rig.muzzleTip.position.set(0, 0.06, 0.94);
+    rig.ejectPort.position.set(-0.05, 0.062, 0.22);
   } else if (weapon === 'railgun') {
     rig.muzzleTip.position.set(0, 0.06, 0.78);
     rig.ejectPort.position.set(-0.06, 0.06, 0.22);
@@ -465,6 +471,10 @@ export function syncHeroWeaponVisual(rig: HeroRig, weapon: WeaponId) {
     rig.weaponMesh.scale.set(0.95, 1.0, 1.0);
   } else if (weapon === 'shotgun') {
     rig.weaponMesh.scale.set(1.1, 1.1, 1.4);
+  } else if (weapon === 'rifle') {
+    rig.weaponMesh.scale.set(1.0, 1.15, 1.55);
+  } else if (weapon === 'sniper') {
+    rig.weaponMesh.scale.set(1.0, 1.1, 2.05);
   } else {
     rig.weaponMesh.scale.set(1.2, 1.2, 1.75);
   }
@@ -473,6 +483,8 @@ export function syncHeroWeaponVisual(rig: HeroRig, weapon: WeaponId) {
     pistol: { url: GLB_MODELS.weapons.pistol, scale: 0.16 },
     smg: { url: GLB_MODELS.weapons.smg, scale: 0.15 },
     shotgun: { url: GLB_MODELS.weapons.shotgun, scale: 0.16 },
+    rifle: { url: GLB_MODELS.weapons.smg, scale: 0.21 },
+    sniper: { url: GLB_MODELS.weapons.railgun, scale: 0.5 },
     railgun: { url: GLB_MODELS.weapons.railgun, scale: 0.44 },
   };
   const spec = urlMap[weapon];
@@ -522,6 +534,16 @@ export function triggerHeroFireAnimation(rig: HeroRig, weapon: WeaponId): FireAn
     rig.recoilVelPitch -= 7.8;
     rig.recoilRoll = (Math.random() - 0.5) * 0.24;
     rig.muzzleFlashDuration = 0.075;
+  } else if (weapon === 'rifle') {
+    rig.recoilVelZ -= 1.65;
+    rig.recoilVelPitch -= 3.6;
+    rig.recoilRoll = (Math.random() - 0.5) * 0.1;
+    rig.muzzleFlashDuration = 0.05;
+  } else if (weapon === 'sniper') {
+    rig.recoilVelZ -= 4.2;
+    rig.recoilVelPitch -= 9.5;
+    rig.recoilRoll = (Math.random() - 0.5) * 0.16;
+    rig.muzzleFlashDuration = 0.088;
   } else if (weapon === 'railgun') {
     rig.recoilVelZ -= 3.6;
     rig.recoilVelPitch -= 6.5;
@@ -609,7 +631,8 @@ export function animateHeroRig(
   reloading = false,
   reloadProgress = 0,
   aimWorldDist = 45,
-  adsActive = false
+  adsActive = false,
+  isSwimming = false
 ) {
   // Update spring-damped recoil kickback & recovery
   const springK = 185;
@@ -634,17 +657,30 @@ export function animateHeroRig(
     rig.muzzleLight.intensity = 0;
   }
 
-  // Smooth aiming stance blend
-  const targetAim = aimingGun && !reloading && !swinging ? 1 : 0;
+  // Smooth aiming stance blend (disable aiming/weapons while swimming!)
+  const targetAim = aimingGun && !reloading && !swinging && !isSwimming ? 1 : 0;
   rig.aimBlend = THREE.MathUtils.lerp(rig.aimBlend, targetAim, 1 - Math.exp(-14 * dt));
 
   // Reload arc (sin wave dip & magazine tilt)
-  const reloadArc = reloading ? Math.sin(THREE.MathUtils.clamp(reloadProgress, 0, 1) * Math.PI) : 0;
+  const reloadArc = reloading && !isSwimming ? Math.sin(THREE.MathUtils.clamp(reloadProgress, 0, 1) * Math.PI) : 0;
 
-  // Drive rigged PBR GLB character animation mixer + procedural Mixamo upper-body aiming/firing pose
+  // Hide weapon completely while swimming in deep water
+  if (isSwimming) {
+    rig.weaponMount.visible = false;
+    rig.muzzleFlashGroup.visible = false;
+    rig.muzzleLight.intensity = 0;
+    rig.adsLaser.visible = false;
+  } else if (rig.activeWeaponId !== 'rope') {
+    rig.weaponMount.visible = true;
+  }
+
+  // Drive rigged PBR GLB character animation mixer + procedural Mixamo upper-body aiming/firing/swimming pose
   if (rig.activeGlb) {
-    const desired: HeroAnimKey =
-      !grounded || swinging
+    const desired: HeroAnimKey = isSwimming
+      ? speed > 0.6
+        ? 'sprint'
+        : 'idle'
+      : !grounded || swinging
         ? 'jump'
         : speed > 8.5
           ? 'sprint'
@@ -652,7 +688,35 @@ export function animateHeroRig(
             ? 'walk'
             : 'idle';
     switchHeroGlbAnim(rig, desired);
-    rig.activeGlb.mixer.update(dt);
+    rig.activeGlb.mixer.update(dt * (isSwimming ? 1.15 : 1.0));
+
+    // Realistic Swimming Posture & Freestyle Crawl / Treading Water!
+    if (isSwimming) {
+      const swimMove = speed > 0.65;
+      const targetPitchX = swimMove ? 1.24 : -0.14; // Horizontal freestyle crawl vs slight upright tread
+      const targetRollZ = swimMove ? Math.sin(time * 4.4) * 0.16 : Math.sin(time * 1.9) * 0.04;
+      const targetOffsetY = swimMove ? -0.22 + Math.sin(time * 4.4) * 0.06 : -0.35 + Math.sin(time * 2.2) * 0.07;
+
+      rig.glbHolder.rotation.x = THREE.MathUtils.lerp(rig.glbHolder.rotation.x, targetPitchX, 1 - Math.exp(-8 * dt));
+      rig.glbHolder.rotation.z = THREE.MathUtils.lerp(rig.glbHolder.rotation.z, targetRollZ, 1 - Math.exp(-8 * dt));
+      rig.glbHolder.position.y = THREE.MathUtils.lerp(rig.glbHolder.position.y, targetOffsetY, 1 - Math.exp(-8 * dt));
+
+      if (swimMove) {
+        const stroke = time * 4.8;
+        applyBoneEulerDelta(rig.bones.rightArm, Math.sin(stroke) * 1.15 + 0.65, 0.25, -0.55 - Math.cos(stroke) * 0.5, 1.0);
+        applyBoneEulerDelta(rig.bones.leftArm, Math.sin(stroke + Math.PI) * 1.15 - 0.65, -0.25, 0.55 + Math.cos(stroke + Math.PI) * 0.5, 1.0);
+        applyBoneEulerDelta(rig.bones.head, -0.95, Math.sin(stroke) * 0.28, 0, 1.0);
+      } else {
+        const scull = time * 2.8;
+        applyBoneEulerDelta(rig.bones.rightArm, 0.3 + Math.sin(scull) * 0.25, 0.35, -0.45, 0.9);
+        applyBoneEulerDelta(rig.bones.leftArm, -0.3 - Math.sin(scull) * 0.25, -0.35, 0.45, 0.9);
+      }
+      return;
+    }
+
+    // Reset swimming transform cleanly when climbing back on land
+    rig.glbHolder.rotation.z = THREE.MathUtils.lerp(rig.glbHolder.rotation.z, 0, 1 - Math.exp(-12 * dt));
+    rig.glbHolder.position.y = THREE.MathUtils.lerp(rig.glbHolder.position.y, 0, 1 - Math.exp(-12 * dt));
 
     const hasGun = rig.activeWeaponId !== 'rope';
     const isTwoHanded = rig.activeWeaponId !== 'pistol';
@@ -742,33 +806,41 @@ export function animateHeroRig(
       1 - Math.exp(-10 * dt)
     );
 
-    // Position tactical weapon along operative's right hand/shoulder sightline
-    const swayX = Math.sin(time * (speed > 0.8 ? 8.5 : 2.1)) * (adsActive ? 0.004 : 0.015);
-    const swayY = Math.cos(time * (speed > 0.8 ? 17.0 : 4.2)) * (adsActive ? 0.004 : 0.014);
+    // Position tactical weapon firmly inside right hand bone (100% locked when idle — zero air gap!)
+    const swayX = Math.sin(time * (speed > 0.8 ? 8.5 : 2.1)) * (adsActive ? 0.004 : 0.008);
+    const swayY = Math.cos(time * (speed > 0.8 ? 17.0 : 4.2)) * (adsActive ? 0.004 : 0.007);
 
-    // Blend subtle right-hand bone tracking when at low-ready so gun follows arm naturally
-    let targetX = THREE.MathUtils.lerp(-0.24, -0.17, rig.aimBlend);
-    let targetY = THREE.MathUtils.lerp(1.16, 1.43, rig.aimBlend) - reloadArc * 0.18;
-    let targetZ = THREE.MathUtils.lerp(0.36, 0.56, rig.aimBlend) - reloadArc * 0.1;
+    let aimX = -0.17 + swayX;
+    let aimY = 1.43 - reloadArc * 0.18 + swayY;
+    let aimZ = 0.56 - reloadArc * 0.1;
 
-    if (rig.bones.rightHand && rig.aimBlend < 0.25 && !reloading) {
+    if (rig.bones.rightHand && !reloading) {
       rig.glbHolder.updateMatrixWorld(true);
       rig.bones.rightHand.getWorldPosition(_handWorld);
       _handLocal.copy(_handWorld);
       rig.root.worldToLocal(_handLocal);
-      const handW = 1 - rig.aimBlend * 4;
-      targetX = THREE.MathUtils.lerp(targetX, THREE.MathUtils.clamp(_handLocal.x, -0.45, 0.1), handW * 0.72);
-      targetY = THREE.MathUtils.lerp(targetY, THREE.MathUtils.clamp(_handLocal.y, 0.85, 1.55), handW * 0.72);
-      targetZ = THREE.MathUtils.lerp(targetZ, THREE.MathUtils.clamp(_handLocal.z + 0.1, 0.1, 0.6), handW * 0.72);
+      // Slight palm grip seat so gun handle sits solidly inside the closed right fist
+      const handX = _handLocal.x;
+      const handY = _handLocal.y - 0.03;
+      const handZ = _handLocal.z + 0.03;
+      rig.weaponMount.position.set(
+        THREE.MathUtils.lerp(handX, aimX, rig.aimBlend),
+        THREE.MathUtils.lerp(handY, aimY, rig.aimBlend),
+        THREE.MathUtils.lerp(handZ, aimZ, rig.aimBlend)
+      );
+    } else {
+      rig.weaponMount.position.set(
+        THREE.MathUtils.lerp(-0.26, aimX, rig.aimBlend),
+        THREE.MathUtils.lerp(0.95, aimY, rig.aimBlend),
+        THREE.MathUtils.lerp(0.18, aimZ, rig.aimBlend)
+      );
     }
 
-    rig.weaponMount.position.set(targetX + swayX, targetY + swayY, targetZ);
-
-    // Align weapon barrel cleanly with aimPitch while aiming, or carry low-ready / angled reload
+    // Idle low-carry angle points slightly downward along relaxed wrist; aiming levels cleanly to aimPitch
     const desiredWeaponPitch = reloading
       ? 0.58 * reloadArc
-      : THREE.MathUtils.lerp(0.24, -clampedPitch, rig.aimBlend);
-    const desiredWeaponYaw = reloading ? 0.55 * reloadArc : THREE.MathUtils.lerp(0.18, 0.0, rig.aimBlend);
+      : THREE.MathUtils.lerp(0.62, -clampedPitch, rig.aimBlend);
+    const desiredWeaponYaw = reloading ? 0.55 * reloadArc : THREE.MathUtils.lerp(0.1, 0.0, rig.aimBlend);
     const desiredWeaponRoll = reloading ? -0.48 * reloadArc : 0;
 
     rig.weaponMount.rotation.order = 'YXZ';
@@ -801,8 +873,33 @@ export function animateHeroRig(
     return;
   }
 
-  // Fallback animation while initial GLB streams
+  // Fallback animation while initial GLB streams (including realistic freestyle swimming & idle hand seating)
   const lerpAlpha = 1 - Math.exp(-14 * dt);
+
+  if (isSwimming) {
+    const swimMove = speed > 0.65;
+    if (swimMove) {
+      const stroke = time * 5.2;
+      rig.fallbackGroup.rotation.x = THREE.MathUtils.lerp(rig.fallbackGroup.rotation.x, 1.32, lerpAlpha);
+      rig.fallbackGroup.rotation.z = Math.sin(stroke) * 0.14;
+      rig.rightArm.rotation.x = -Math.PI * 0.5 + Math.sin(stroke) * 1.4;
+      rig.leftArm.rotation.x = -Math.PI * 0.5 + Math.sin(stroke + Math.PI) * 1.4;
+      rig.leftLeg.rotation.x = Math.sin(stroke * 2.2) * 0.42;
+      rig.rightLeg.rotation.x = -Math.sin(stroke * 2.2) * 0.42;
+    } else {
+      const scull = time * 2.8;
+      rig.fallbackGroup.rotation.x = THREE.MathUtils.lerp(rig.fallbackGroup.rotation.x, -0.1, lerpAlpha);
+      rig.fallbackGroup.rotation.z = 0;
+      rig.rightArm.rotation.x = -0.35 + Math.sin(scull) * 0.35;
+      rig.leftArm.rotation.x = -0.35 - Math.sin(scull) * 0.35;
+      rig.leftLeg.rotation.x = Math.sin(scull * 1.6) * 0.25;
+      rig.rightLeg.rotation.x = -Math.sin(scull * 1.6) * 0.25;
+    }
+    rig.adsLaser.visible = false;
+    return;
+  }
+  rig.fallbackGroup.rotation.x = THREE.MathUtils.lerp(rig.fallbackGroup.rotation.x, 0, lerpAlpha);
+  rig.fallbackGroup.rotation.z = THREE.MathUtils.lerp(rig.fallbackGroup.rotation.z, 0, lerpAlpha);
 
   if (swinging && ropeDirLocal) {
     rig.rightArm.rotation.x = THREE.MathUtils.lerp(rig.rightArm.rotation.x, -Math.PI * 0.82, lerpAlpha);
@@ -851,6 +948,13 @@ export function animateHeroRig(
     rig.torso.rotation.x = THREE.MathUtils.lerp(rig.torso.rotation.x, 0, lerpAlpha);
   }
 
+  // Keep fallback gun seated directly at right hand tip
+  rig.weaponMount.position.set(
+    -0.35,
+    aimingGun ? 1.48 : 0.94,
+    aimingGun ? 0.52 : 0.08
+  );
+  rig.weaponMount.rotation.set(aimingGun ? -aimPitch : 1.1, 0, 0);
   rig.weaponRecoilPivot.position.set(0, -rig.recoilPitch * 0.04, rig.recoilPosZ);
   rig.weaponRecoilPivot.rotation.set(rig.recoilPitch, 0, rig.recoilRoll);
   rig.adsLaser.visible = false;

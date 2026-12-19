@@ -49,6 +49,8 @@ pub(crate) struct SoundBank {
     pistol: Handle<AudioSource>,
     smg: Handle<AudioSource>,
     shotgun: Handle<AudioSource>,
+    rifle: Handle<AudioSource>,
+    sniper: Handle<AudioSource>,
     railgun: Handle<AudioSource>,
     reload: Handle<AudioSource>,
     grapple: Handle<AudioSource>,
@@ -188,6 +190,29 @@ fn build_procedural_sound_bank(
             let blast = noise_lcg(&mut seed) * 0.82;
             let boom = (TAU * (150.0 * (-t * 9.0).exp() + 42.0) * t).sin() * 0.85;
             (blast + boom).clamp(-1.0, 1.0) * env * 0.96
+        })
+        .collect();
+
+    // 6b. M4 Tactical Carbine crack
+    let rifle_samples: Vec<f32> = (0..(sr / 5))
+        .map(|i| {
+            let t = i as f32 / sr_f;
+            let env = (-t * 24.0).exp();
+            let crack = noise_lcg(&mut seed) * 0.84;
+            let body = (TAU * (210.0 * (-t * 16.0).exp() + 62.0) * t).sin() * 0.65;
+            (crack + body).clamp(-1.0, 1.0) * env * 0.92
+        })
+        .collect();
+
+    // 6c. LR-308 Marksman Sniper heavy crack + tail
+    let sniper_samples: Vec<f32> = (0..((sr as f32 * 0.48) as u32))
+        .map(|i| {
+            let t = i as f32 / sr_f;
+            let env = (-t * 7.8).exp();
+            let crack = noise_lcg(&mut seed) * 0.92 * (-t * 10.0).exp();
+            let boom = (TAU * (145.0 * (-t * 8.0).exp() + 34.0) * t).sin() * 0.90;
+            let tail = noise_lcg(&mut seed) * (-t * 4.5).exp() * 0.25;
+            (crack + boom + tail).clamp(-1.0, 1.0) * env * 0.98
         })
         .collect();
 
@@ -356,6 +381,8 @@ fn build_procedural_sound_bank(
         pistol: make_source(&mut sources, &pistol_samples, sr),
         smg: make_source(&mut sources, &smg_samples, sr),
         shotgun: make_source(&mut sources, &shotgun_samples, sr),
+        rifle: make_source(&mut sources, &rifle_samples, sr),
+        sniper: make_source(&mut sources, &sniper_samples, sr),
         railgun: make_source(&mut sources, &railgun_samples, sr),
         reload: make_source(&mut sources, &reload_samples, sr),
         grapple: make_source(&mut sources, &grapple_samples, sr),
@@ -477,6 +504,8 @@ fn play_queued_sfx(
             SfxEvent::Gunshot(WeaponKind::Pistol) => (&bank.pistol, 0.58, 1.0),
             SfxEvent::Gunshot(WeaponKind::Smg) => (&bank.smg, 0.46, 1.05),
             SfxEvent::Gunshot(WeaponKind::Shotgun) => (&bank.shotgun, 0.68, 1.0),
+            SfxEvent::Gunshot(WeaponKind::Rifle) => (&bank.rifle, 0.58, 1.0),
+            SfxEvent::Gunshot(WeaponKind::Sniper) => (&bank.sniper, 0.82, 0.95),
             SfxEvent::Gunshot(WeaponKind::Railgun) => (&bank.railgun, 0.62, 1.0),
             SfxEvent::Gunshot(WeaponKind::Rope) => (&bank.grapple, 0.45, 1.0),
             SfxEvent::Reload => (&bank.reload, 0.45, 1.0),

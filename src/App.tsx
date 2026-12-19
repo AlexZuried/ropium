@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Backpack,
   Code2,
+  Lock,
   Maximize2,
+  Menu,
   Minimize2,
   Moon,
   Play,
@@ -17,6 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import { BevyDrawer } from './components/BevyDrawer';
+import { GameMenuModal, type GameMenuTab } from './components/GameMenuModal';
+import { InventoryModal } from './components/InventoryModal';
 import { Minimap } from './components/Minimap';
 import { TouchControls } from './components/TouchControls';
 import {
@@ -29,10 +34,12 @@ import {
   type CharacterId,
   type RopiumSettings,
   type StorylineId,
+  type WeaponId,
 } from './game/gameConfig';
 import type { AssetLoadProgress } from './game/glbLoader';
 import type { InputControls } from './game/physics';
 import { RopeHeroEngine, type TelemetrySnapshot } from './game/RopeHeroEngine';
+import { getBiomeAt } from './game/worldMapData';
 
 type GamePhase = 'loading' | 'menu' | 'playing';
 
@@ -84,7 +91,7 @@ export default function App() {
     loaded: 0,
     total: 1,
     percent: 0,
-    stage: 'INIT // STREAMING 8×8 GTA METROPOLIS...',
+    stage: 'INIT // STREAMING 24×24 KM OPEN WORLD...',
     done: false,
   });
   const [settings, setSettings] = useState<RopiumSettings>(loadSavedSettings);
@@ -93,6 +100,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
+  const [gameMenuOpen, setGameMenuOpen] = useState(false);
+  const [gameMenuTab, setGameMenuTab] = useState<GameMenuTab>('menu');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [contextLost, setContextLost] = useState(false);
 
@@ -117,8 +127,26 @@ export default function App() {
     damageFlash: 0,
     wasted: false,
     activeWeapon: 'pistol',
+    ownedWeapons: {
+      rope: WEAPONS.rope.startingOwned,
+      pistol: WEAPONS.pistol.startingOwned,
+      smg: WEAPONS.smg.startingOwned,
+      shotgun: WEAPONS.shotgun.startingOwned,
+      rifle: WEAPONS.rifle.startingOwned,
+      sniper: WEAPONS.sniper.startingOwned,
+      railgun: WEAPONS.railgun.startingOwned,
+    },
     ammo: WEAPONS.pistol.magSize,
     maxAmmo: WEAPONS.pistol.magSize,
+    reserveAmmo: {
+      rope: WEAPONS.rope.startingReserve,
+      pistol: WEAPONS.pistol.startingReserve,
+      smg: WEAPONS.smg.startingReserve,
+      shotgun: WEAPONS.shotgun.startingReserve,
+      rifle: WEAPONS.rifle.startingReserve,
+      sniper: WEAPONS.sniper.startingReserve,
+      railgun: WEAPONS.railgun.startingReserve,
+    },
     reloading: false,
     reloadProgress: 0,
     aimActive: false,
@@ -246,8 +274,10 @@ export default function App() {
   }, [phase]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(drawerOpen || mapOpen || settingsOpen);
-  }, [drawerOpen, mapOpen, settingsOpen]);
+    engineRef.current?.setPaused(
+      drawerOpen || mapOpen || settingsOpen || inventoryOpen || gameMenuOpen
+    );
+  }, [drawerOpen, mapOpen, settingsOpen, inventoryOpen, gameMenuOpen]);
 
   const selectCharacter = useCallback((id: CharacterId) => {
     setSelectedChar(id);
@@ -278,6 +308,29 @@ export default function App() {
     engineRef.current?.triggerReload();
   }, []);
 
+  const openGameMenu = useCallback((tab: GameMenuTab = 'menu') => {
+    setGameMenuTab(tab);
+    setInventoryOpen(false);
+    setMapOpen(false);
+    setSettingsOpen(false);
+    setGameMenuOpen(true);
+  }, []);
+
+  const handleEquipWeapon = useCallback(
+    (id: WeaponId) => {
+      engineRef.current?.unlockAudio();
+      if (telemetry.ownedWeapons[id]) {
+        engineRef.current?.setWeapon(id);
+      } else {
+        setInventoryOpen(true);
+      }
+    },
+    [telemetry.ownedWeapons]
+  );
+
+  const inVehicleRef = useRef(false);
+  inVehicleRef.current = Boolean(telemetry.activeVehicle);
+
   // Desktop keyboard controls
   useEffect(() => {
     const pressed = new Set<string>();
@@ -300,14 +353,29 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (phase !== 'playing' || drawerOpen) return;
       if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (mapOpen) {
+        if (inventoryOpen) {
+          setInventoryOpen(false);
+        } else if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (mapOpen) {
           setMapOpen(false);
+        } else if (gameMenuOpen) {
+          setGameMenuOpen(false);
         } else {
-          setSettingsOpen((prev) => !prev);
+          setGameMenuTab('menu');
+          setGameMenuOpen(true);
         }
         return;
       }
-      if (settingsOpen) return;
+      if (e.code === 'KeyI' || e.code === 'Tab') {
+        if (!settingsOpen && !mapOpen && !gameMenuOpen && !pressed.has(e.code)) {
+          e.preventDefault();
+          setInventoryOpen((prev) => !prev);
+          pressed.add(e.code);
+        }
+        return;
+      }
+      if (settingsOpen || inventoryOpen || gameMenuOpen) return;
       if (e.code === 'KeyM' && !pressed.has('KeyM')) {
         e.preventDefault();
         setMapOpen((prev) => !prev);
@@ -315,6 +383,13 @@ export default function App() {
         return;
       }
       if (mapOpen) return;
+      if (e.code === 'KeyC' && !inVehicleRef.current && !pressed.has('KeyC')) {
+        e.preventDefault();
+        setGameMenuTab('characters');
+        setGameMenuOpen(true);
+        pressed.add(e.code);
+        return;
+      }
 
       engineRef.current?.unlockAudio();
       if (!pressed.has(e.code)) {
@@ -327,21 +402,21 @@ export default function App() {
         if (e.code === 'KeyR') inputRef.current.reloadQueued = true;
         if (e.code === 'KeyH') inputRef.current.hornQueued = true;
         if (e.code === 'KeyQ') inputRef.current.aimHeld = !inputRef.current.aimHeld;
-        if (e.code === 'Tab') {
-          e.preventDefault();
-          inputRef.current.weaponSwitchQueued = true;
-        }
         if (e.code === 'Digit1') engineRef.current?.setWeapon(WEAPON_ORDER[0]);
         if (e.code === 'Digit2') engineRef.current?.setWeapon(WEAPON_ORDER[1]);
         if (e.code === 'Digit3') engineRef.current?.setWeapon(WEAPON_ORDER[2]);
         if (e.code === 'Digit4') engineRef.current?.setWeapon(WEAPON_ORDER[3]);
         if (e.code === 'Digit5') engineRef.current?.setWeapon(WEAPON_ORDER[4]);
+        if (e.code === 'Digit6') engineRef.current?.setWeapon(WEAPON_ORDER[5]);
+        if (e.code === 'Digit7') engineRef.current?.setWeapon(WEAPON_ORDER[6]);
       }
       pressed.add(e.code);
       if (e.code === 'KeyE') inputRef.current.ropeHeld = true;
       if (e.code === 'KeyJ') inputRef.current.fireHeld = true;
       if (e.code === 'Space') inputRef.current.ascendHeld = true;
-      if (e.code === 'KeyF' || e.code === 'KeyC') inputRef.current.descendHeld = true;
+      if (e.code === 'KeyF' || (e.code === 'KeyC' && inVehicleRef.current)) {
+        inputRef.current.descendHeld = true;
+      }
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         inputRef.current.reelHeld = true;
       }
@@ -377,13 +452,29 @@ export default function App() {
     };
 
     const onContextMenu = (e: MouseEvent) => {
-      if (phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen) {
+      if (
+        phase === 'playing' &&
+        !drawerOpen &&
+        !mapOpen &&
+        !settingsOpen &&
+        !inventoryOpen &&
+        !gameMenuOpen
+      ) {
         e.preventDefault();
       }
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (phase !== 'playing' || drawerOpen || mapOpen || settingsOpen) return;
+      if (
+        phase !== 'playing' ||
+        drawerOpen ||
+        mapOpen ||
+        settingsOpen ||
+        inventoryOpen ||
+        gameMenuOpen
+      ) {
+        return;
+      }
       if (e.button === 2) {
         engineRef.current?.unlockAudio();
         inputRef.current.aimHeld = true;
@@ -410,7 +501,7 @@ export default function App() {
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [phase, drawerOpen, mapOpen, settingsOpen]);
+  }, [phase, drawerOpen, mapOpen, settingsOpen, inventoryOpen, gameMenuOpen]);
 
   const toggleSound = () => {
     engineRef.current?.unlockAudio();
@@ -429,6 +520,22 @@ export default function App() {
   const activeCharProfile = getCharacterProfile(telemetry.characterId);
   const hpPct = Math.max(0, Math.min(100, (telemetry.health / Math.max(1, telemetry.maxHealth)) * 100));
   const arPct = Math.max(0, Math.min(100, (telemetry.armor / Math.max(1, telemetry.maxArmor)) * 100));
+  const overlayBlocking = drawerOpen || mapOpen || settingsOpen || inventoryOpen || gameMenuOpen;
+  const activeBiome = getBiomeAt(telemetry.minimap.heroX, telemetry.minimap.heroZ);
+  const biomeLabel =
+    activeBiome === 'urban'
+      ? 'SAN VERANO'
+      : activeBiome === 'beach'
+        ? 'GOLDEN PALM BEACH'
+        : activeBiome === 'countryside'
+          ? 'BAY COUNTRYSIDE'
+          : activeBiome === 'desert'
+            ? 'REDROCK DESERT'
+            : activeBiome === 'mountains'
+              ? 'SIERRA PEAKS'
+              : activeBiome === 'island'
+                ? 'OUTER ISLAND'
+                : 'OPEN OCEAN';
 
   const loadProgress = assetLoad.percent;
   const bootLog = assetLoad.stage;
@@ -695,8 +802,27 @@ export default function App() {
         />
       )}
 
+      {/* Sniper Scope Vignette Overlay */}
+      {phase === 'playing' &&
+        !overlayBlocking &&
+        !telemetry.activeVehicle &&
+        !telemetry.isSwimming &&
+        telemetry.aimActive &&
+        telemetry.activeWeapon === 'sniper' && (
+          <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center bg-slate-950/65">
+            <div className="relative h-[min(78vw,78vh)] w-[min(78vw,78vh)] rounded-full border-4 border-slate-900 shadow-[0_0_0_9999px_rgba(2,6,23,0.92)]">
+              <div className="absolute inset-x-0 top-1/2 h-[1px] -translate-y-1/2 bg-emerald-400/75" />
+              <div className="absolute inset-y-0 left-1/2 w-[1px] -translate-x-1/2 bg-emerald-400/75" />
+              <div className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-emerald-400 bg-rose-500/80" />
+              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] font-bold tracking-widest text-emerald-300">
+                LR-308 · 4.0×
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* Center Dynamic Tactical GTA Crosshair, Bloom, Reload Ring & Headshot Hit Marker */}
-      {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (() => {
+      {phase === 'playing' && !overlayBlocking && (() => {
         const isGunEquipped =
           !telemetry.activeVehicle && !telemetry.isSwimming && WEAPONS[telemetry.activeWeapon].isGun;
         const gapPx = Math.round(
@@ -940,7 +1066,7 @@ export default function App() {
                   ? 'Swimming'
                   : `${WEAPONS[telemetry.activeWeapon].label}${
                       WEAPONS[telemetry.activeWeapon].isGun
-                        ? ` ${telemetry.ammo}/${telemetry.maxAmmo}`
+                        ? ` ${telemetry.ammo}/${telemetry.reserveAmmo[telemetry.activeWeapon] ?? 0}`
                         : ''
                     }`}
             </span>
@@ -950,10 +1076,30 @@ export default function App() {
           <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => setInventoryOpen(true)}
+              aria-label="Open inventory and armory"
+              title="Inventory & Shop (I / Tab)"
+              className="flex h-10 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-slate-950/90 px-2.5 text-xs font-mono font-bold text-emerald-300 transition-colors hover:bg-emerald-950/80"
+            >
+              <Backpack className="h-4 w-4" />
+              <span className="hidden sm:inline">ARMORY</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openGameMenu('menu')}
+              aria-label="Open game menu"
+              title="Game Menu / Switch Character (Esc)"
+              className="flex h-10 items-center gap-1.5 rounded-lg border border-white/25 bg-slate-950/90 px-2.5 text-xs font-mono font-bold text-slate-100 transition-colors hover:bg-slate-800"
+            >
+              <Menu className="h-4 w-4" />
+              <span className="hidden sm:inline">MENU</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label="Open settings"
-              title="Settings (Esc)"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800"
+              title="Settings"
+              className="hidden h-10 w-10 items-center justify-center rounded-lg border border-white/20 bg-slate-950/85 text-slate-200 transition-colors hover:bg-slate-800 sm:flex"
             >
               <Settings className="h-4 w-4" />
             </button>
@@ -1022,7 +1168,7 @@ export default function App() {
       )}
 
       {/* Clickable City Radar Minimap + Full-Screen Interactive City Map */}
-      {phase === 'playing' && !drawerOpen && !settingsOpen && (
+      {phase === 'playing' && !drawerOpen && !settingsOpen && !inventoryOpen && !gameMenuOpen && (
         <Minimap
           data={telemetry.minimap}
           expanded={mapOpen}
@@ -1034,15 +1180,55 @@ export default function App() {
         />
       )}
 
+      {/* Desktop Weapon Strip (owned & locked prices) */}
+      {phase === 'playing' && !overlayBlocking && !telemetry.activeVehicle && (
+        <div className="pointer-events-auto fixed bottom-12 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-lg border border-white/15 bg-slate-950/85 p-1 font-mono text-[10px] xl:flex">
+          {WEAPON_ORDER.map((id, idx) => {
+            const spec = WEAPONS[id];
+            const owned = telemetry.ownedWeapons[id] ?? spec.startingOwned;
+            const active = telemetry.activeWeapon === id;
+            const reserve = telemetry.reserveAmmo[id] ?? 0;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleEquipWeapon(id)}
+                className={`flex items-center gap-1 rounded px-2 py-1 transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-emerald-500 font-black text-slate-950'
+                    : owned
+                      ? 'text-slate-200 hover:bg-slate-800'
+                      : 'text-amber-300/80 hover:bg-slate-900'
+                }`}
+              >
+                <span className="opacity-65">{idx + 1}</span>
+                <span>{spec.label}</span>
+                {owned ? (
+                  spec.isGun && (
+                    <span className="font-mono-tabular opacity-80">
+                      {active ? `${telemetry.ammo}/${reserve}` : reserve}
+                    </span>
+                  )
+                ) : (
+                  <span className="inline-flex items-center gap-0.5 text-[9px]">
+                    <Lock className="h-2.5 w-2.5" />${spec.price}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Desktop Controls Hint */}
-      {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (
+      {phase === 'playing' && !overlayBlocking && (
         <div className="pointer-events-none fixed bottom-4 left-1/2 z-10 hidden -translate-x-1/2 rounded-lg border border-white/10 bg-slate-950/80 px-3.5 py-1.5 font-mono text-[11px] text-slate-300 xl:block whitespace-nowrap">
-          WASD move/drive · J fire · RMB / Q aim · 1-5/Tab weapon · R reload · E rope · V vehicle · H horn · M map · Esc settings
+          WASD move/drive · J fire · RMB/Q aim · 1-7 weapon · I/Tab armory · C character · R reload · E rope · V vehicle · M map · Esc menu
         </div>
       )}
 
       {/* Touch Controls (On-Foot Guns/Rope + GTA Pedals / Joystick Driving) */}
-      {phase === 'playing' && !drawerOpen && !mapOpen && !settingsOpen && (
+      {phase === 'playing' && !overlayBlocking && (
         <TouchControls
           inputRef={inputRef}
           ropeActive={telemetry.ropeActive}
@@ -1278,6 +1464,74 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <InventoryModal
+        open={phase === 'playing' && inventoryOpen}
+        isDark={isDark}
+        cash={telemetry.cash}
+        health={telemetry.health}
+        maxHealth={telemetry.maxHealth}
+        armor={telemetry.armor}
+        maxArmor={telemetry.maxArmor}
+        activeWeapon={telemetry.activeWeapon}
+        ownedWeapons={telemetry.ownedWeapons}
+        ammo={telemetry.ammo}
+        reserveAmmo={telemetry.reserveAmmo}
+        onEquip={(id) => engineRef.current?.setWeapon(id)}
+        onBuyWeapon={(id) => {
+          engineRef.current?.unlockAudio();
+          engineRef.current?.buyWeapon(id);
+        }}
+        onBuyAmmo={(id) => {
+          engineRef.current?.unlockAudio();
+          engineRef.current?.buyAmmo(id);
+        }}
+        onBuyArmor={() => {
+          engineRef.current?.unlockAudio();
+          engineRef.current?.buyArmorVest();
+        }}
+        onBuyMedkit={() => {
+          engineRef.current?.unlockAudio();
+          engineRef.current?.buyMedkit();
+        }}
+        onClose={() => setInventoryOpen(false)}
+      />
+
+      <GameMenuModal
+        open={phase === 'playing' && gameMenuOpen}
+        initialTab={gameMenuTab}
+        isDark={isDark}
+        characterId={telemetry.characterId}
+        cash={telemetry.cash}
+        kills={telemetry.kills}
+        wantedStars={telemetry.wantedStars}
+        biomeLabel={biomeLabel}
+        onResume={() => setGameMenuOpen(false)}
+        onSelectCharacter={selectCharacter}
+        onOpenInventory={() => {
+          setGameMenuOpen(false);
+          setInventoryOpen(true);
+        }}
+        onOpenMap={() => {
+          setGameMenuOpen(false);
+          setMapOpen(true);
+        }}
+        onOpenSettings={() => {
+          setGameMenuOpen(false);
+          setSettingsOpen(true);
+        }}
+        onRespawn={() => {
+          setGameMenuOpen(false);
+          resetHero();
+        }}
+        onExitToMenu={() => {
+          setGameMenuOpen(false);
+          setInventoryOpen(false);
+          setMapOpen(false);
+          setPhase('menu');
+        }}
+        onClose={() => setGameMenuOpen(false)}
+      />
 
       <BevyDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
     </div>

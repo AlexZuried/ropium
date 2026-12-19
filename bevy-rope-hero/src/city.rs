@@ -23,8 +23,48 @@ use crate::game_state::{
 use crate::hero::Hero;
 use crate::physics::ActiveVehicle;
 
-pub const MAP_HALF_EXTENT: f32 = 720.0;
+pub const MAP_HALF_EXTENT: f32 = 12_000.0;
+pub const RADAR_HALF_EXTENT: f32 = 720.0;
+pub const WATER_LEVEL_OCEAN: f32 = -0.35;
 const TRAFFIC_WRAP_EXTENT: f32 = 438.0;
+
+pub const OUTER_ISLAND_SPECS: [(&str, f32, f32, f32, f32); 5] = [
+    ("PALM ATOLL", -4600.0, 2600.0, 950.0, 18.0),
+    ("LIGHTHOUSE CAY", -2200.0, 5200.0, 620.0, 32.0),
+    ("OBSIDIAN ISLE", 4900.0, 4800.0, 1100.0, 135.0),
+    ("EMERALD REEF", -6200.0, -3400.0, 820.0, 54.0),
+    ("FORT BASTION", 1900.0, -6800.0, 760.0, 28.0),
+];
+
+/// Returns true when `(x, z)` is over open ocean outside San Verano, the desert causeway/peninsula,
+/// the northern Sierra highlands, and all 5 outer Pacific islands.
+pub fn is_in_deep_water(x: f32, z: f32) -> bool {
+    // San Verano core city mainland
+    if (-555.0..=600.0).contains(&x) && (-610.0..=565.0).contains(&z) {
+        return false;
+    }
+    // Redrock Desert Causeway Bridge
+    if (550.0..=1140.0).contains(&x) && z.abs() <= 14.0 {
+        return false;
+    }
+    // Redrock Mojave Desert peninsula (East)
+    if (1110.0..=6400.0).contains(&x) && (-2100.0..=2600.0).contains(&z) {
+        return false;
+    }
+    // Northern Sierra Alpine Range
+    if (-4400.0..=3600.0).contains(&x) && (-8200.0..=-600.0).contains(&z) {
+        return false;
+    }
+    // Outer Pacific Islands
+    for &(_, ix, iz, rad, _) in &OUTER_ISLAND_SPECS {
+        let dx = x - ix;
+        let dz = z - iz;
+        if dx * dx + dz * dz <= rad * rad {
+            return false;
+        }
+    }
+    true
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum VehicleStyle {
@@ -1007,19 +1047,136 @@ fn build_san_verano_macro_landscape(
         ..default()
     });
 
-    // Surrounding Pacific Ocean wings outside the main island silhouette
-    let ocean_wings: [(f32, f32, f32, f32); 4] = [
-        (-920.0, 0.0, 740.0, 2600.0),  // West Pacific
-        (980.0, 0.0, 740.0, 2600.0),   // East Bay
-        (0.0, -960.0, 2600.0, 700.0),  // Far North Sea
-        (0.0, 920.0, 2600.0, 700.0),   // South Harbor Channel
-    ];
-    for &(ox, oz, ow, od) in &ocean_wings {
+    // 24 km x 24 km surrounding Pacific Ocean plane (30 km extent)
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(ocean_mat.clone()),
+        Transform::from_xyz(0.0, WATER_LEVEL_OCEAN - 0.15, 0.0)
+            .with_scale(Vec3::new(30_000.0, 0.30, 30_000.0)),
+    ));
+
+    // Great Redrock Causeway Bridge (connects Port Verano east directly to the Mojave Desert!)
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(concrete_mat.clone()),
+        Transform::from_xyz(840.0, -0.5, 0.0).with_scale(Vec3::new(580.0, 1.0, 26.0)),
+        RigidBody::Static,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+
+    // Redrock Mojave Desert Peninsula (East, X = 1110..6400, Z = -2100..2600)
+    let desert_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.76, 0.56, 0.36),
+        perceptual_roughness: 0.96,
+        ..default()
+    });
+    let mesa_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.60, 0.32, 0.22),
+        perceptual_roughness: 0.94,
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(desert_mat),
+        Transform::from_xyz(3755.0, -0.5, 250.0).with_scale(Vec3::new(5290.0, 1.0, 4700.0)),
+        RigidBody::Static,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+    // Mojave Interstate + Desert Oasis Airstrip
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(runway_mat.clone()),
+        Transform::from_xyz(2760.0, 0.06, 0.0).with_scale(Vec3::new(3300.0, 0.08, 22.0)),
+    ));
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(runway_mat.clone()),
+        Transform::from_xyz(2450.0, 0.08, 85.0).with_scale(Vec3::new(520.0, 0.08, 32.0)),
+    ));
+    // Redrock Sandstone Mesas
+    for &(mx, mz, mw, mh, md) in &[
+        (2850.0_f32, -880.0_f32, 520.0_f32, 74.0_f32, 420.0_f32),
+        (4300.0, 620.0, 640.0, 96.0, 500.0),
+        (5100.0, -1100.0, 580.0, 88.0, 460.0),
+    ] {
         commands.spawn((
             Mesh3d(unit_cube.clone()),
-            MeshMaterial3d(ocean_mat.clone()),
-            Transform::from_xyz(ox, 0.01, oz).with_scale(Vec3::new(ow, 0.04, od)),
+            MeshMaterial3d(mesa_mat.clone()),
+            Transform::from_xyz(mx, mh * 0.5, mz).with_scale(Vec3::new(mw, mh, md)),
+            RigidBody::Static,
+            Collider::cuboid(1.0, 1.0, 1.0),
         ));
+    }
+
+    // Northern Sierra Alpine Range (Z = -8200..-600, peaks up to 440m)
+    commands.spawn((
+        Mesh3d(unit_cube.clone()),
+        MeshMaterial3d(grass_mat.clone()),
+        Transform::from_xyz(-400.0, -0.5, -4400.0).with_scale(Vec3::new(8000.0, 1.0, 7600.0)),
+        RigidBody::Static,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+    let sierra_cone = meshes.add(Cone::new(1.0, 1.0));
+    for &(px, pz, rad, h) in &[
+        (-2100.0_f32, -3200.0_f32, 950.0_f32, 340.0_f32),
+        (-250.0, -4900.0, 1200.0, 440.0),
+        (1850.0, -3900.0, 1000.0, 380.0),
+        (-3100.0, -6100.0, 880.0, 310.0),
+    ] {
+        commands.spawn((
+            Mesh3d(sierra_cone.clone()),
+            MeshMaterial3d(rock_mat.clone()),
+            Transform::from_xyz(px, h * 0.5, pz).with_scale(Vec3::new(rad, h, rad)),
+        ));
+        commands.spawn((
+            Mesh3d(sierra_cone.clone()),
+            MeshMaterial3d(snow_mat.clone()),
+            Transform::from_xyz(px, h * 0.84, pz).with_scale(Vec3::new(rad * 0.34, h * 0.34, rad * 0.34)),
+        ));
+    }
+
+    // 5 Outer Pacific Islands (walkable/landable discs + Lighthouse Cay beacon)
+    let island_cyl = meshes.add(Cylinder::new(1.0, 1.0));
+    for &(name, ix, iz, rad, peak_h) in &OUTER_ISLAND_SPECS {
+        let top_mat = if name == "OBSIDIAN ISLE" {
+            rock_mat.clone()
+        } else if name == "FORT BASTION" {
+            concrete_mat.clone()
+        } else {
+            grass_mat.clone()
+        };
+        commands.spawn((
+            Mesh3d(island_cyl.clone()),
+            MeshMaterial3d(sand_mat.clone()),
+            Transform::from_xyz(ix, -0.2, iz).with_scale(Vec3::new(rad, 1.4, rad)),
+            RigidBody::Static,
+            Collider::cylinder(1.0, 1.0),
+        ));
+        commands.spawn((
+            Mesh3d(island_cyl.clone()),
+            MeshMaterial3d(top_mat),
+            Transform::from_xyz(ix, 0.5, iz).with_scale(Vec3::new(rad * 0.82, 1.2, rad * 0.82)),
+        ));
+        if peak_h > 40.0 {
+            commands.spawn((
+                Mesh3d(sierra_cone.clone()),
+                MeshMaterial3d(rock_mat.clone()),
+                Transform::from_xyz(ix, peak_h * 0.5, iz)
+                    .with_scale(Vec3::new(rad * 0.38, peak_h, rad * 0.38)),
+            ));
+        }
+        if name == "LIGHTHOUSE CAY" {
+            commands.spawn((
+                Mesh3d(meshes.add(Cylinder::new(3.5, 42.0))),
+                MeshMaterial3d(stripe_white_mat.clone()),
+                Transform::from_xyz(ix, 21.0, iz),
+            ));
+            commands.spawn((
+                Mesh3d(unit_cube.clone()),
+                MeshMaterial3d(sodium_glow_mat.clone()),
+                Transform::from_xyz(ix, 43.0, iz).with_scale(Vec3::splat(6.5)),
+            ));
+        }
     }
 
     // 2. Golden Palm Beach (West Coast X = -555..-455) & Del Verano Pier
@@ -2074,6 +2231,25 @@ pub(crate) fn update_citizens_and_hostiles(
     }
     let dt = time.delta_secs().min(0.05);
     let hero_pos = hero_q.single().map(|t| t.translation).ok();
+    let wanted_stars = vitals.wanted_stars;
+
+    // Count responding hostile officers already near the player when wanted
+    let mut near_officers = 0_usize;
+    if wanted_stars >= 1 {
+        if let Some(hp) = hero_pos {
+            for (npc, tf, _) in npcs_q.iter() {
+                if npc.hostile && npc.health > 0.0 {
+                    let dx = hp.x - tf.translation.x;
+                    let dz = hp.z - tf.translation.z;
+                    if dx * dx + dz * dz < 85.0 * 85.0 {
+                        near_officers += 1;
+                    }
+                }
+            }
+        }
+    }
+    let desired_officers = (1 + wanted_stars as usize).min(4);
+    let mut redeploy_idx = 0_usize;
 
     for (mut npc, mut tf, mut vis) in &mut npcs_q {
         if npc.health <= 0.0 {
@@ -2096,6 +2272,23 @@ pub(crate) fn update_citizens_and_hostiles(
             npc.panic_timer = (npc.panic_timer - dt).max(0.0);
         }
 
+        // Dynamic Police Response: redeploy distant officers in a pursuit ring around wanted player
+        if npc.hostile && wanted_stars >= 1 && near_officers < desired_officers {
+            if let Some(hp) = hero_pos {
+                let d_sq = (hp.x - tf.translation.x).powi(2) + (hp.z - tf.translation.z).powi(2);
+                if d_sq > 95.0 * 95.0 && !is_in_deep_water(hp.x, hp.z) {
+                    let angle = (redeploy_idx as f32 * 2.1 + wanted_stars as f32) % std::f32::consts::TAU;
+                    let rx = hp.x + angle.cos() * 44.0;
+                    let rz = hp.z + angle.sin() * 44.0;
+                    if !is_in_deep_water(rx, rz) {
+                        tf.translation = Vec3::new(rx, 0.0, rz);
+                        near_officers += 1;
+                        redeploy_idx += 1;
+                    }
+                }
+            }
+        }
+
         let mut move_dir = if npc.axis_z {
             Vec3::new(0.0, 0.0, npc.dir)
         } else {
@@ -2108,22 +2301,23 @@ pub(crate) fn update_citizens_and_hostiles(
             let dist = to_hero.length();
 
             if npc.hostile {
-                if dist < 36.0 && hp.y < 14.0 {
-                    // Hostile Syndicate Guard faces hero, strafes, and fires red plasma shots
+                let aggro_range = if wanted_stars >= 1 { 165.0 } else { 36.0 };
+                if dist < aggro_range && hp.y < 18.0 {
+                    // Hostile SWAT / Police Officer faces hero, closes in, and fires
                     if dist > 0.1 {
                         let aim_dir = to_hero / dist;
                         let yaw = aim_dir.x.atan2(aim_dir.z);
                         tf.rotation = Quat::from_rotation_y(yaw + std::f32::consts::PI);
                         if dist > 14.0 {
                             move_dir = aim_dir;
-                            move_speed = 3.8;
+                            move_speed = if wanted_stars >= 1 { 5.4 } else { 3.8 };
                         } else {
                             move_speed = 0.0;
                         }
                     }
                     npc.fire_cooldown -= dt;
                     if npc.fire_cooldown <= 0.0 {
-                        npc.fire_cooldown = 1.45;
+                        npc.fire_cooldown = if wanted_stars >= 3 { 1.05 } else { 1.45 };
                         let origin = tf.translation + Vec3::Y * 1.35;
                         let target = hp + Vec3::Y * 0.2;
                         weapons.tracers.push(BulletTracer {
@@ -2132,7 +2326,7 @@ pub(crate) fn update_citizens_and_hostiles(
                             color: Color::srgb(1.0, 0.16, 0.24),
                             timer: 0.14,
                         });
-                        if dist < 30.0 {
+                        if dist < 32.0 {
                             vitals.apply_damage(6.0);
                         }
                     }

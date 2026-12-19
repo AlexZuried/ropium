@@ -14,6 +14,7 @@ import {
   DEFAULT_SETTINGS,
   getCharacterProfile,
   getStorylineSpec,
+  SHOP_PRICES,
   WEAPONS,
   type CharacterId,
   type RopiumSettings,
@@ -78,7 +79,9 @@ export interface TelemetrySnapshot {
   damageFlash: number;
   wasted: boolean;
   activeWeapon: WeaponId;
+  ownedWeapons: Record<WeaponId, boolean>;
   ammo: number;
+  reserveAmmo: Record<WeaponId, number>;
   maxAmmo: number;
   reloading: boolean;
   reloadProgress: number;
@@ -272,10 +275,10 @@ export class RopeHeroEngine {
     this.scene = new THREE.Scene();
     const horizonFogColor = 0xc2d2e0;
     this.scene.background = new THREE.Color(horizonFogColor);
-    this.scene.fog = new THREE.FogExp2(horizonFogColor, 0.00062);
+    this.scene.fog = new THREE.FogExp2(horizonFogColor, 0.00018);
 
     // Fallback atmospheric sky dome (visible before Poly Haven HDRI loads & during night cycle)
-    const skyGeo = new THREE.SphereGeometry(1750, 24, 16);
+    const skyGeo = new THREE.SphereGeometry(14500, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -318,8 +321,8 @@ export class RopeHeroEngine {
     this.camera = new THREE.PerspectiveCamera(
       66,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
-      0.2,
-      1950
+      0.45,
+      16500
     );
 
     // Zero-frame fallback IBL, immediately upgraded with real Poly Haven CC0 Coastal Daylight HDRI
@@ -601,12 +604,32 @@ export class RopeHeroEngine {
       damageFlash: 0,
       wastedTimer: 0,
       activeWeapon: 'pistol',
+      ownedWeapons: {
+        rope: true,
+        pistol: WEAPONS.pistol.startingOwned,
+        smg: WEAPONS.smg.startingOwned,
+        shotgun: WEAPONS.shotgun.startingOwned,
+        rifle: WEAPONS.rifle.startingOwned,
+        sniper: WEAPONS.sniper.startingOwned,
+        railgun: WEAPONS.railgun.startingOwned,
+      },
       ammo: {
         rope: 0,
         pistol: WEAPONS.pistol.magSize,
         smg: WEAPONS.smg.magSize,
         shotgun: WEAPONS.shotgun.magSize,
+        rifle: WEAPONS.rifle.magSize,
+        sniper: WEAPONS.sniper.magSize,
         railgun: WEAPONS.railgun.magSize,
+      },
+      reserveAmmo: {
+        rope: 0,
+        pistol: WEAPONS.pistol.startingReserve,
+        smg: WEAPONS.smg.startingReserve,
+        shotgun: WEAPONS.shotgun.startingReserve,
+        rifle: WEAPONS.rifle.startingReserve,
+        sniper: WEAPONS.sniper.startingReserve,
+        railgun: WEAPONS.railgun.startingReserve,
       },
       fireCooldown: 0,
       reloadTimer: 0,
@@ -687,10 +710,81 @@ export class RopeHeroEngine {
   }
 
   public setWeapon(id: WeaponId) {
+    if (!this.physics.ownedWeapons[id]) return;
     this.physics.activeWeapon = id;
     this.physics.reloadTimer = 0;
     syncHeroWeaponVisual(this.heroRig, id);
     this.audio.playReload();
+  }
+
+  public buyWeapon(id: WeaponId): boolean {
+    const spec = WEAPONS[id];
+    if (this.physics.ownedWeapons[id]) {
+      this.setWeapon(id);
+      return true;
+    }
+    if (this.physics.cash < spec.price) {
+      this.physics.bannerText = `NEED $${spec.price} FOR ${spec.label}`;
+      this.physics.bannerTimer = 2.0;
+      return false;
+    }
+    this.physics.cash -= spec.price;
+    this.physics.ownedWeapons[id] = true;
+    this.physics.ammo[id] = spec.magSize;
+    this.physics.reserveAmmo[id] = Math.max(this.physics.reserveAmmo[id], spec.startingReserve);
+    this.physics.activeWeapon = id;
+    this.physics.reloadTimer = 0;
+    syncHeroWeaponVisual(this.heroRig, id);
+    this.audio.playCorePickup();
+    this.physics.bannerText = `PURCHASED ${spec.fullName.toUpperCase()} (-$${spec.price})`;
+    this.physics.bannerTimer = 2.4;
+    return true;
+  }
+
+  public buyAmmo(id: WeaponId): boolean {
+    const spec = WEAPONS[id];
+    if (!spec.isGun || !this.physics.ownedWeapons[id]) return false;
+    if (this.physics.cash < spec.ammoPackPrice) {
+      this.physics.bannerText = `NEED $${spec.ammoPackPrice} FOR ${spec.label} AMMO`;
+      this.physics.bannerTimer = 2.0;
+      return false;
+    }
+    this.physics.cash -= spec.ammoPackPrice;
+    this.physics.reserveAmmo[id] = (this.physics.reserveAmmo[id] ?? 0) + spec.ammoPackSize;
+    this.audio.playReload();
+    this.physics.bannerText = `+${spec.ammoPackSize} ${spec.label} ROUNDS (-$${spec.ammoPackPrice})`;
+    this.physics.bannerTimer = 1.9;
+    return true;
+  }
+
+  public buyArmorVest(): boolean {
+    if (this.physics.armor >= this.physics.maxArmor) return false;
+    if (this.physics.cash < SHOP_PRICES.armorVest) {
+      this.physics.bannerText = `NEED $${SHOP_PRICES.armorVest} FOR ARMOR`;
+      this.physics.bannerTimer = 2.0;
+      return false;
+    }
+    this.physics.cash -= SHOP_PRICES.armorVest;
+    this.physics.armor = this.physics.maxArmor;
+    this.audio.playCorePickup();
+    this.physics.bannerText = `ARMOR RESTORED (-$${SHOP_PRICES.armorVest})`;
+    this.physics.bannerTimer = 2.0;
+    return true;
+  }
+
+  public buyMedkit(): boolean {
+    if (this.physics.health >= this.physics.maxHealth) return false;
+    if (this.physics.cash < SHOP_PRICES.medkit) {
+      this.physics.bannerText = `NEED $${SHOP_PRICES.medkit} FOR MEDKIT`;
+      this.physics.bannerTimer = 2.0;
+      return false;
+    }
+    this.physics.cash -= SHOP_PRICES.medkit;
+    this.physics.health = this.physics.maxHealth;
+    this.audio.playCorePickup();
+    this.physics.bannerText = `HEALTH RESTORED (-$${SHOP_PRICES.medkit})`;
+    this.physics.bannerTimer = 2.0;
+    return true;
   }
 
   public triggerReload() {
@@ -1327,7 +1421,8 @@ export class RopeHeroEngine {
           reloading,
           reloadProgress,
           this.physics.aimTargetDist,
-          this.physics.aimActive
+          this.physics.aimActive,
+          this.physics.isSwimming
         );
 
         const heightAboveGround = Math.max(0, this.physics.position.y - this.physics.groundY);
@@ -1487,9 +1582,11 @@ export class RopeHeroEngine {
       this.skyDome.position.copy(this.camera.position);
 
       const targetFov = adsOn
-        ? this.physics.activeWeapon === 'railgun'
-          ? 36
-          : 48
+        ? this.physics.activeWeapon === 'sniper'
+          ? 20
+          : this.physics.activeWeapon === 'railgun'
+            ? 34
+            : 48
         : 66 + Math.min(22, speed * 0.5);
       if (Math.abs(this.camera.fov - targetFov) > 0.05) {
         this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, camAlpha);
@@ -1531,7 +1628,9 @@ export class RopeHeroEngine {
           damageFlash: this.physics.damageFlash,
           wasted: this.physics.wastedTimer > 0,
           activeWeapon: this.physics.activeWeapon,
+          ownedWeapons: { ...this.physics.ownedWeapons },
           ammo: this.physics.ammo[this.physics.activeWeapon],
+          reserveAmmo: { ...this.physics.reserveAmmo },
           maxAmmo: weaponSpec.magSize,
           reloading: this.physics.reloadTimer > 0,
           reloadProgress:

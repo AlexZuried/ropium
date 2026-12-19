@@ -8,6 +8,7 @@ use crate::assets_loader::{
     TrackedGlbAssets, GLB_CHAR_HERO, GLB_CHAR_HERO_BRUTUS, GLB_CHAR_HERO_KIRA, GLB_CHAR_HERO_NOVA,
     GLB_WEAPON_PISTOL, GLB_WEAPON_RAILGUN, GLB_WEAPON_SHOTGUN, GLB_WEAPON_SMG,
 };
+use crate::city::is_in_deep_water;
 use crate::explosions::CameraShake;
 use crate::game_state::{
     CharacterId, GamePhase, GameSession, GameSettings, PlayerVitals, SelectedCharacter, WeaponKind,
@@ -128,29 +129,41 @@ fn spawn_hero_and_camera(
 
                 // Real 3D `.glb` GTA Weapons mounted at the hero's right-hand holster/aim position
                 // Weapons are oriented along +X in source GLB; rotate +PI/2 around Y so barrel points -Z (forward)
-                let weapon_specs: [(WeaponKind, &str, Vec3, f32); 4] = [
+                let weapon_specs: [(WeaponKind, &str, Vec3, f32); 6] = [
                     (
                         WeaponKind::Pistol,
                         GLB_WEAPON_PISTOL,
-                        Vec3::new(0.38, 1.12, -0.34),
+                        Vec3::new(0.28, 0.96, -0.14),
                         0.15,
                     ),
                     (
                         WeaponKind::Smg,
                         GLB_WEAPON_SMG,
-                        Vec3::new(0.38, 1.12, -0.44),
+                        Vec3::new(0.28, 0.96, -0.18),
                         0.14,
                     ),
                     (
                         WeaponKind::Shotgun,
                         GLB_WEAPON_SHOTGUN,
-                        Vec3::new(0.38, 1.12, -0.50),
+                        Vec3::new(0.28, 0.96, -0.22),
                         0.15,
+                    ),
+                    (
+                        WeaponKind::Rifle,
+                        GLB_WEAPON_SMG,
+                        Vec3::new(0.29, 0.97, -0.24),
+                        0.19,
+                    ),
+                    (
+                        WeaponKind::Sniper,
+                        GLB_WEAPON_RAILGUN,
+                        Vec3::new(0.29, 0.98, -0.28),
+                        0.48,
                     ),
                     (
                         WeaponKind::Railgun,
                         GLB_WEAPON_RAILGUN,
-                        Vec3::new(0.40, 1.14, -0.52),
+                        Vec3::new(0.29, 0.98, -0.25),
                         0.42,
                     ),
                 ];
@@ -183,13 +196,13 @@ fn spawn_hero_and_camera(
             directional_light_color: Color::srgba(1.0, 0.92, 0.78, 0.45),
             directional_light_exponent: 20.0,
             falloff: FogFalloff::Linear {
-                start: 380.0,
-                end: 1180.0,
+                start: 1800.0,
+                end: 13_500.0,
             },
         },
         Projection::Perspective(PerspectiveProjection {
             fov: 66.0_f32.to_radians(),
-            far: 1480.0,
+            far: 16_500.0,
             ..default()
         }),
         Transform::from_xyz(0.0, 5.5, 10.5).looking_at(Vec3::Y * 1.6, Vec3::Y),
@@ -206,6 +219,7 @@ fn sync_character_appearance(
     mut graphs: Option<ResMut<Assets<AnimationGraph>>>,
     rig_q: Query<Entity, With<HeroVisualRoot>>,
     old_char_q: Query<Entity, With<HeroGlbCharacter>>,
+    hero_tf_q: Query<&Transform, With<Hero>>,
     mut gun_q: Query<(&HeroWeaponGlb, &mut Visibility)>,
 ) {
     if selected.dirty {
@@ -229,8 +243,13 @@ fn sync_character_appearance(
         }
     }
 
+    let swimming = hero_tf_q
+        .single()
+        .map(|tf| is_in_deep_water(tf.translation.x, tf.translation.z) && tf.translation.y < 1.2)
+        .unwrap_or(false);
+
     for (w_glb, mut vis) in &mut gun_q {
-        let should_show = weapons.active == w_glb.0;
+        let should_show = !swimming && weapons.active == w_glb.0;
         let target = if should_show {
             Visibility::Inherited
         } else {
@@ -287,24 +306,34 @@ pub(crate) fn update_hero_visibility_and_orientation(
 }
 
 pub(crate) fn animate_hero_limbs(
+    time: Res<Time>,
     rope: Res<RopeState>,
     vehicle: Res<ActiveVehicle>,
     weapons: Res<WeaponLoadout>,
     cam_q: Query<&HeroCamera>,
-    hero_q: Query<&LinearVelocity, With<Hero>>,
+    hero_q: Query<(&Transform, &LinearVelocity), With<Hero>>,
+    mut rig_q: Query<&mut Transform, (With<HeroVisualRoot>, Without<Hero>, Without<HeroWeaponGlb>)>,
     mut anim_q: Query<&mut GlbCharacterAnim, With<HeroGlbCharacter>>,
-    mut gun_q: Query<(&HeroWeaponGlb, &mut Transform)>,
+    mut gun_q: Query<(&HeroWeaponGlb, &mut Transform), (Without<Hero>, Without<HeroVisualRoot>)>,
 ) {
     if vehicle.entity.is_some() {
         return;
     }
-    let Ok(vel) = hero_q.single() else {
+    let Ok((hero_tf, vel)) = hero_q.single() else {
         return;
     };
     let planar_speed = Vec2::new(vel.x, vel.z).length();
-    let airborne = vel.y.abs() > 2.1 || rope.active;
+    let swimming =
+        is_in_deep_water(hero_tf.translation.x, hero_tf.translation.z) && hero_tf.translation.y < 1.2;
+    let airborne = !swimming && (vel.y.abs() > 2.1 || rope.active);
 
-    let desired = if airborne {
+    let desired = if swimming {
+        if planar_speed > 0.6 {
+            CharAnimState::Walk
+        } else {
+            CharAnimState::Idle
+        }
+    } else if airborne {
         CharAnimState::Jump
     } else if planar_speed > 11.5 {
         CharAnimState::Run
@@ -318,12 +347,36 @@ pub(crate) fn animate_hero_limbs(
         anim.desired_state = desired;
     }
 
-    // Dynamic 3D weapon aim pitch, firing recoil kickback/muzzle rise, and reload tilt
+    // Realistic freestyle crawl / treading-water body posture on the visual rig
+    if let Ok(mut rig_tf) = rig_q.single_mut() {
+        if swimming {
+            let t = time.elapsed_secs();
+            let stroke = if planar_speed > 0.6 {
+                (t * 5.2).sin()
+            } else {
+                (t * 2.4).sin()
+            };
+            let target_y = if planar_speed > 0.6 {
+                -0.62 + stroke.abs() * 0.08
+            } else {
+                -0.88 + stroke * 0.08
+            };
+            rig_tf.translation.y += (target_y - rig_tf.translation.y) * 0.16;
+            let (yaw, _, _) = rig_tf.rotation.to_euler(EulerRot::YXZ);
+            let swim_pitch = if planar_speed > 0.6 { -1.18 } else { -0.14 };
+            let swim_roll = if planar_speed > 0.6 { stroke * 0.18 } else { 0.0 };
+            rig_tf.rotation = Quat::from_euler(EulerRot::YXZ, yaw, swim_pitch, swim_roll);
+        } else {
+            rig_tf.translation.y += (-1.0 - rig_tf.translation.y) * 0.22;
+        }
+    }
+
+    // Dynamic 3D weapon aim pitch, tight hand-locked idle carry, recoil kickback, and reload tilt
     let aim_pitch = cam_q
         .single()
         .map(|c| c.pitch.clamp(-0.65, 0.55))
         .unwrap_or(0.0);
-    let aiming = weapons.aim_held || weapons.muzzle_flash_timer > 0.0;
+    let aiming = !swimming && (weapons.aim_held || weapons.muzzle_flash_timer > 0.0);
     let recoil_t = (weapons.muzzle_flash_timer / 0.08).clamp(0.0, 1.0);
     let reloading = weapons.reload_timer > 0.0;
     let reload_dip = if reloading {
@@ -336,24 +389,35 @@ pub(crate) fn animate_hero_limbs(
         if weapons.active != w_glb.0 {
             continue;
         }
-        let base_z = match w_glb.0 {
+        let idle_z = match w_glb.0 {
+            WeaponKind::Pistol => -0.12,
+            WeaponKind::Smg => -0.16,
+            WeaponKind::Shotgun => -0.20,
+            WeaponKind::Rifle => -0.22,
+            WeaponKind::Sniper => -0.26,
+            WeaponKind::Railgun => -0.24,
+            WeaponKind::Rope => -0.12,
+        };
+        let ads_z = match w_glb.0 {
             WeaponKind::Pistol => -0.34,
             WeaponKind::Smg => -0.44,
             WeaponKind::Shotgun => -0.50,
+            WeaponKind::Rifle => -0.48,
+            WeaponKind::Sniper => -0.56,
             WeaponKind::Railgun => -0.52,
             WeaponKind::Rope => -0.34,
         };
         let recoil_kick_z = match w_glb.0 {
-            WeaponKind::Shotgun | WeaponKind::Railgun => 0.14 * recoil_t,
+            WeaponKind::Shotgun | WeaponKind::Sniper | WeaponKind::Railgun => 0.14 * recoil_t,
             _ => 0.08 * recoil_t,
         };
         let recoil_rise = match w_glb.0 {
-            WeaponKind::Shotgun | WeaponKind::Railgun => 0.24 * recoil_t,
+            WeaponKind::Shotgun | WeaponKind::Sniper | WeaponKind::Railgun => 0.24 * recoil_t,
             _ => 0.14 * recoil_t,
         };
-        let x_pos = if aiming { 0.24 } else { 0.34 };
-        let y_pos = if aiming { 1.38 } else { 1.14 } - reload_dip * 0.18;
-        let z_pos = base_z + (if aiming { -0.10 } else { 0.0 }) + recoil_kick_z + reload_dip * 0.12;
+        let x_pos = if aiming { 0.24 } else { 0.28 };
+        let y_pos = if aiming { 1.38 } else { 0.96 } - reload_dip * 0.18;
+        let z_pos = (if aiming { ads_z } else { idle_z }) + recoil_kick_z + reload_dip * 0.12;
         tf.translation = Vec3::new(x_pos, y_pos, z_pos);
 
         let pitch_rot = if reloading {
@@ -361,7 +425,7 @@ pub(crate) fn animate_hero_limbs(
         } else if aiming {
             aim_pitch + recoil_rise
         } else {
-            -0.22 + recoil_rise
+            -0.62 + recoil_rise
         };
         let roll_rot = if reloading { 0.45 * reload_dip } else { 0.0 };
         tf.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
@@ -489,7 +553,9 @@ pub(crate) fn update_third_person_camera(
     if let Projection::Perspective(ref mut perspective) = *proj {
         let speed = hero_vel.length();
         let target_fov = if aiming {
-            if weapons.active == WeaponKind::Railgun {
+            if weapons.active == WeaponKind::Sniper {
+                20.0_f32.to_radians()
+            } else if weapons.active == WeaponKind::Railgun {
                 36.0_f32.to_radians()
             } else {
                 48.0_f32.to_radians()
