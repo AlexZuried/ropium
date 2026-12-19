@@ -1,8 +1,10 @@
 # ROPIUM — Open-World 3D Rope Hero Sandbox
 
-**ROPIUM** is a dual-target 3D open-world GTA-style Rope Hero physics sandbox featuring:
-1. **Native Rust / Bevy 0.20 + Avian3D 0.8 Engine (`/bevy-rope-hero/`)** — builds to **Android APK (`arm64-v8a`)** and **WebAssembly (GitHub Pages)** via GitHub Actions.
-2. **Interactive Three.js + React WebGL Preview (`/src/`)** — instant browser sandbox running the same 8×8 city layout, 3D `.glb` assets, vehicles, weapons, and touch/keyboard controls.
+**ROPIUM** is an early mobile-first open-world prototype with two currently separate game runtimes:
+1. **Rust / Bevy + Avian3D (`/bevy-rope-hero/`)** — the intended authoritative game runtime; GitHub Actions builds an Android APK and a WebAssembly GitHub Pages app.
+2. **React + Three.js (`/src/`)** — a separate browser prototype with its own simulation, UI, and largely mirrored assets. It is not currently a frontend connected to Bevy.
+
+The runtimes duplicate gameplay and world data today. New game systems should target Bevy unless the prototype is intentionally being changed. The declared map bounds and generated playable terrain are also not yet equivalent. See [`architecture.md`](architecture.md) for current boundaries and [`roadmap.md`](roadmap.md) for phased implementation and verification. Do not interpret roadmap items below as verified complete features.
 
 ---
 
