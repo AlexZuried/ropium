@@ -10,6 +10,10 @@ The workflow `.github/workflows/build-android-apk.yml` compiles the Rust crate i
 2. Open the completed **Build Bevy Android APK** workflow run in GitHub → **Actions**.
 3. Scroll to **Artifacts** and download **`apex-rope-hero-android-apk`** (contains `app-debug.apk`), transfer to your Android phone, and install.
 
-## 2. Playing on GitHub Pages (Bevy → WebAssembly)
+## 2. Sandbox construction foundation
+
+`src/construction.rs` starts the player-facing build loop: tap **BUILD** in the HUD (or press **B**), then tap/press the primary action to place a Stone block two grid cells ahead. Pieces snap to a 2 m grid, have static collision, reject occupied/out-of-world cells, and are spawned at most eight per frame. Stone, Wood, and Glass share three cached material handles and one cube mesh; currently the player control places Stone only. Build previews, material selection, removal, terrain-aware placement, persistence, and save/load remain follow-up work.
+
+## 3. Playing on GitHub Pages (Bevy → WebAssembly)
 
 The workflow `.github/workflows/deploy-bevy-pages.yml` compiles the exact same Bevy 0.20 Rust game to WebAssembly (`wasm32-unknown-unknown`) and deploys it to GitHub Pages for instant browser testing on mobile and desktop.

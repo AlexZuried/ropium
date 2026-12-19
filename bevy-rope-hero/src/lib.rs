@@ -7,6 +7,7 @@ use bevy::window::WindowResolution;
 mod assets_loader;
 mod audio;
 mod city;
+pub mod construction;
 mod explosions;
 mod game_state;
 mod hero;
@@ -17,6 +18,7 @@ mod world_streaming;
 use assets_loader::GlbAssetsPlugin;
 use audio::RopiumAudioPlugin;
 use city::CityPlugin;
+use construction::ConstructionPlugin;
 use explosions::ExplosionPlugin;
 use game_state::GameStatePlugin;
 use hero::HeroPlugin;
@@ -100,6 +102,7 @@ pub fn run_app() {
             ExplosionPlugin,
             TouchControlsPlugin,
             CityPlugin,
+            ConstructionPlugin,
             HeroPlugin,
             RopePhysicsPlugin,
             WorldStreamingPlugin,
@@ -275,6 +278,10 @@ mod tests {
             assert_eq!(
                 classify_hud_touch(Vec2::new(w - 156.0, 34.0), w, h, true, false, true),
                 TouchZoneHit::SettingsToggle
+            );
+            assert_eq!(
+                classify_hud_touch(Vec2::new(w - 228.0, 34.0), w, h, true, false, true),
+                TouchZoneHit::BuildToggle
             );
             // Vehicle Drive/Exit button cleanly separated from minimap and JUMP
             assert_eq!(

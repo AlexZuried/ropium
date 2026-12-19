@@ -35,6 +35,8 @@ pub struct TouchInputState {
     pub reload_queued: bool,
     pub horn_queued: bool,
     pub map_open: bool,
+    pub build_mode: bool,
+    pub build_queued: bool,
     map_pin_mode: bool,
     joystick_touch_id: Option<u64>,
     joystick_mouse_drag: bool,
@@ -46,6 +48,7 @@ pub struct TouchInputState {
 pub enum TouchZoneHit {
     MapToggle,
     SettingsToggle,
+    BuildToggle,
     VehicleToggle,
     WeaponCycle,
     Primary,
@@ -86,6 +89,7 @@ pub(crate) enum OverlayKind {
     MapModal,
     VehicleBtn,
     WeaponBtn,
+    BuildBtn,
     DamageVignette,
 }
 
@@ -96,6 +100,7 @@ pub(crate) enum HudTextKind {
     Banner,
     VehicleBtn,
     WeaponBtn,
+    BuildBtn,
     MapMode,
     LoadingPct,
     MenuChar,
@@ -177,6 +182,10 @@ pub fn classify_hud_touch(
     // Top-right Settings button (64x34 at right: 124, top: 18)
     if pos.x >= w - 192.0 && pos.x <= w - 120.0 && pos.y >= 10.0 && pos.y <= 58.0 {
         return TouchZoneHit::SettingsToggle;
+    }
+    // Construction toggle, separated from settings and the radar.
+    if pos.x >= w - 264.0 && pos.x <= w - 198.0 && pos.y >= 10.0 && pos.y <= 58.0 {
+        return TouchZoneHit::BuildToggle;
     }
 
     // Contextual DRIVE / FLY / EXIT button (118x38 at right: 22, bottom: 186)
@@ -887,6 +896,32 @@ fn spawn_touch_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             Text::new("9MM 15"),
             TextFont::from_font_size(11.0),
             TextColor(Color::srgb(0.92, 0.98, 1.0)),
+        ));
+
+    // Construction mode toggle, top-right beside settings.
+    commands
+        .spawn((
+            OverlayKind::BuildBtn,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(198.0),
+                top: Val::Px(18.0),
+                width: Val::Px(58.0),
+                height: Val::Px(34.0),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(9.0)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BorderColor::all(Color::srgba(0.94, 0.74, 0.25, 0.9)),
+            BackgroundColor(Color::srgba(0.08, 0.14, 0.20, 0.92)),
+        ))
+        .with_child((
+            HudTextKind::BuildBtn,
+            Text::new("BUILD"),
+            TextFont::from_font_size(11.0),
+            TextColor(Color::srgb(0.96, 0.90, 0.70)),
         ));
 
     // Bottom-right non-overlapping thumb-zone action buttons
@@ -2450,6 +2485,9 @@ fn gather_mobile_touch_and_keyboard_input(
     if keys.just_pressed(KeyCode::KeyM) {
         state.map_open = !state.map_open;
     }
+    if keys.just_pressed(KeyCode::KeyB) {
+        state.build_mode = !state.build_mode;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         if state.map_open {
             state.map_open = false;
@@ -2486,6 +2524,10 @@ fn gather_mobile_touch_and_keyboard_input(
             state.map_open = !state.map_open;
             continue;
         }
+        if zone == TouchZoneHit::BuildToggle {
+            state.build_mode = !state.build_mode;
+            continue;
+        }
         if state.map_open {
             handle_map_tap(pos, w, h, &mut state, &mut waypoint);
             continue;
@@ -2514,10 +2556,14 @@ fn gather_mobile_touch_and_keyboard_input(
                 touch_low = true;
             }
             TouchZoneHit::Primary => {
-                if active_vehicle.kind == Some(VehicleKind::Tank) && !pedals_active {
-                    state.slam_queued = true;
+                if state.build_mode && active_vehicle.entity.is_none() {
+                    state.build_queued = true;
+                } else {
+                    if active_vehicle.kind == Some(VehicleKind::Tank) && !pedals_active {
+                        state.slam_queued = true;
+                    }
+                    touch_primary = true;
                 }
-                touch_primary = true;
             }
             TouchZoneHit::Mid => {
                 if on_foot_gun {
@@ -2538,7 +2584,7 @@ fn gather_mobile_touch_and_keyboard_input(
                     state.look_touch_id = Some(touch.id());
                 }
             }
-            TouchZoneHit::MapToggle | TouchZoneHit::SettingsToggle => {}
+            TouchZoneHit::MapToggle | TouchZoneHit::SettingsToggle | TouchZoneHit::BuildToggle => {}
         }
     }
 
@@ -2561,7 +2607,8 @@ fn gather_mobile_touch_and_keyboard_input(
                     pedals_active,
                     weapon_btn_visible,
                 ) {
-                    TouchZoneHit::Primary => touch_primary = true,
+                    TouchZoneHit::Primary if !state.build_mode => touch_primary = true,
+                    TouchZoneHit::Primary => {}
                     TouchZoneHit::Mid => touch_mid = true,
                     TouchZoneHit::Top => touch_top = true,
                     TouchZoneHit::Low => touch_low = true,
@@ -2592,6 +2639,8 @@ fn gather_mobile_touch_and_keyboard_input(
                 return;
             } else if zone == TouchZoneHit::MapToggle {
                 state.map_open = !state.map_open;
+            } else if zone == TouchZoneHit::BuildToggle {
+                state.build_mode = !state.build_mode;
             } else if state.map_open {
                 handle_map_tap(cursor, w, h, &mut state, &mut waypoint);
             } else {
@@ -2617,7 +2666,9 @@ fn gather_mobile_touch_and_keyboard_input(
                         }
                     }
                     TouchZoneHit::Primary => {
-                        if active_vehicle.kind == Some(VehicleKind::Tank) && !pedals_active {
+                        if state.build_mode && active_vehicle.entity.is_none() {
+                            state.build_queued = true;
+                        } else if active_vehicle.kind == Some(VehicleKind::Tank) && !pedals_active {
                             state.slam_queued = true;
                         }
                     }
@@ -2643,7 +2694,8 @@ fn gather_mobile_touch_and_keyboard_input(
                 joy_vec.y = -joy_vec.y;
             } else {
                 match zone {
-                    TouchZoneHit::Primary => touch_primary = true,
+                    TouchZoneHit::Primary if !state.build_mode => touch_primary = true,
+                    TouchZoneHit::Primary => {}
                     TouchZoneHit::Mid => touch_mid = true,
                     TouchZoneHit::Top => touch_top = true,
                     TouchZoneHit::Low => touch_low = true,
@@ -2894,6 +2946,7 @@ pub(crate) fn update_joystick_and_minimap_hud(
 pub(crate) fn update_buttons_and_map_hud(
     mut last_crosshair_mode: Local<u8>,
     state: Res<TouchInputState>,
+    session: Res<GameSession>,
     settings: Res<GameSettings>,
     rope: Res<RopeState>,
     weapons: Res<WeaponLoadout>,
@@ -2931,6 +2984,24 @@ pub(crate) fn update_buttons_and_map_hud(
                     }
                 } else if *vis != Visibility::Hidden {
                     *vis = Visibility::Hidden;
+                }
+            }
+            OverlayKind::BuildBtn => {
+                let target = if state.build_mode {
+                    Color::srgba(0.18, 0.72, 0.48, 0.96)
+                } else {
+                    Color::srgba(0.08, 0.14, 0.20, 0.92)
+                };
+                if bg.0 != target {
+                    bg.0 = target;
+                }
+                let target_vis = if session.phase == GamePhase::Playing {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *vis != target_vis {
+                    *vis = target_vis;
                 }
             }
             OverlayKind::WeaponBtn => {
@@ -2976,6 +3047,12 @@ pub(crate) fn update_buttons_and_map_hud(
                 };
                 if !next_lbl.is_empty() && **text != next_lbl {
                     **text = next_lbl;
+                }
+            }
+            HudTextKind::BuildBtn => {
+                let next_lbl = if state.build_mode { "BUILD ON" } else { "BUILD" };
+                if **text != next_lbl {
+                    **text = next_lbl.into();
                 }
             }
             HudTextKind::WeaponBtn => {
@@ -3031,6 +3108,7 @@ pub(crate) fn update_buttons_and_map_hud(
             (Some(k), false, _, ActionButtonLabel::Low) if k.is_ground_car() => "DRIFT",
             (Some(k), false, _, ActionButtonLabel::Mid) if k.is_ground_car() => "TURBO",
             (Some(k), false, _, ActionButtonLabel::Top) if k.is_ground_car() => "HORN",
+            (None, _, _, ActionButtonLabel::Primary) if state.build_mode => "PLACE",
             (None, _, true, ActionButtonLabel::Primary) => "FIRE",
             (None, _, true, ActionButtonLabel::Mid) => {
                 if weapons.aim_held {
